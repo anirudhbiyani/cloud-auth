@@ -2,6 +2,7 @@ package aws
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
@@ -170,5 +171,37 @@ func TestDenyStatementsAreIgnored(t *testing.T) {
 	}
 	if len(tp.SubjectConditions()) != 1 {
 		t.Errorf("got %d subject conditions, want 1", len(tp.SubjectConditions()))
+	}
+}
+
+const (
+	fedPrincipal = `"Principal": {"Federated": "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com"}`
+	pinnedStmt   = `{"Effect": "Allow", ` + fedPrincipal + `, "Action": "sts:AssumeRoleWithWebIdentity",
+	  "Condition": {"StringEquals": {
+	    "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+	    "token.actions.githubusercontent.com:sub": "repo:myorg/myrepo:ref:refs/heads/main"}}}`
+)
+
+// Statements grant independently: a second one that pins only the audience admits every subject, whatever the first pins.
+func TestTrustPolicySeesAnAudienceOnlyStatement(t *testing.T) {
+	tp := readPolicy(t, `{"Statement": [`+pinnedStmt+`, {"Effect": "Allow", `+fedPrincipal+`,
+	  "Action": "sts:AssumeRoleWithWebIdentity",
+	  "Condition": {"StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com"}}}]}`)
+
+	if !slices.Contains(tp.Subjects, "*") {
+		t.Errorf("subjects = %v, want the unpinned statement reported as \"*\"", tp.Subjects)
+	}
+}
+
+// StringNotEquals names who is kept out; reading its value as the granted subject reports a wide-open trust as exact.
+func TestTrustPolicyDoesNotReadANegationAsAGrant(t *testing.T) {
+	tp := readPolicy(t, `{"Statement": [{"Effect": "Allow", `+fedPrincipal+`,
+	  "Action": "sts:AssumeRoleWithWebIdentity",
+	  "Condition": {
+	    "StringEquals":    {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com"},
+	    "StringNotEquals": {"token.actions.githubusercontent.com:sub": "repo:myorg/myrepo:ref:refs/heads/main"}}}]}`)
+
+	if len(tp.Subjects) != 1 || tp.Subjects[0] != "*" {
+		t.Errorf("subjects = %v, want [*]: a negated subject admits everything else", tp.Subjects)
 	}
 }

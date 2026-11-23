@@ -37,7 +37,7 @@ TARGETS="$STATE_DIR/targets.json"
 BIN="$STATE_DIR/verifier-linux-amd64"
 NS=cloud-auth-test
 SA=verifier
-# ponytail: one kube context per k8s runtime via EKS_CONTEXT / AKS_CONTEXT / GKE_CONTEXT; unset = current context.
+# ponytail: one kube context per k8s runtime via EKS_CONTEXT / AKS_CONTEXT / GKE_CONTEXT; required, the current context is never used.
 CTX=""
 kubectl() { command kubectl ${CTX:+--context "$CTX"} "$@"; }
 FAILED=0
@@ -138,8 +138,8 @@ run_lambda() {
   local rt=aws-lambda
   need_bin aws "AWS CLI is needed to invoke the Lambda source."
   local fn region
-  fn="$(jq -r '.lambda_function_name.value // empty' "$STATE_DIR/aws-lambda.json" 2>/dev/null)"
-  region="$(jq -r '.region.value // empty' "$STATE_DIR/aws-lambda.json" 2>/dev/null)"
+  fn="$(jq -r '.lambda_function_name.value // empty' "$STATE_DIR/aws-lambda.json" 2>/dev/null || true)"
+  region="$(jq -r '.region.value // empty' "$STATE_DIR/aws-lambda.json" 2>/dev/null || true)"
   [[ -n "$fn" ]] || { warn "no aws-lambda.json (set LAMBDA=1 on up.sh); skipping $rt"; return; }
   info "$rt: refreshing code and invoking $fn in $region"
   # up.sh deployed the zip; refresh so a rebuilt verifier is what runs.
@@ -181,16 +181,16 @@ for rt in "${ACTIVE[@]}"; do
   fi
   case "$rt" in
     aws-eks-irsa)
-      CTX="${EKS_CONTEXT:-}"
+      CTX="${EKS_CONTEXT:?set EKS_CONTEXT to the kube context of the test cluster; the current context is never used}"
       role="$(jq -r '.role_arn_for_gcp_source.value // empty' "$STATE_DIR/aws-stage2.json" 2>/dev/null)"
       # IRSA: the annotation is what makes the webhook project a web-identity token; any role ARN triggers it.
       run_k8s "$rt" cloud-auth-verify-irsa "$(jq -n --arg r "$role" '{sa_annotations:{"eks.amazonaws.com/role-arn":$r}}')" ;;
     azure-aks-workload-identity)
-      CTX="${AKS_CONTEXT:-}"
+      CTX="${AKS_CONTEXT:?set AKS_CONTEXT to the kube context of the test cluster; the current context is never used}"
       cid="$(jq -r '.client_id_for_gcp_source.value // empty' "$STATE_DIR/azure-stage2.json" 2>/dev/null)"
       run_k8s "$rt" cloud-auth-verify-aks "$(jq -n --arg c "$cid" '{labels:{"azure.workload.identity/use":"true"}, sa_annotations:{"azure.workload.identity/client-id":$c}}')" ;;
     gcp-gke)
-      CTX="${GKE_CONTEXT:-}"
+      CTX="${GKE_CONTEXT:?set GKE_CONTEXT to the kube context of the test cluster; the current context is never used}"
       gsa="$(jq -r '.source_sa_email.value // empty' "$STATE_DIR/gcp-stage1.json" 2>/dev/null)"
       # GKE Workload Identity: this annotation is what makes the pod's metadata server mint tokens for the source SA.
       run_k8s "$rt" cloud-auth-verify-gke "$(jq -n --arg g "$gsa" '{sa_annotations:{"iam.gke.io/gcp-service-account":$g}}')" ;;

@@ -74,8 +74,16 @@ type ClientOption func(*restClient)
 
 // WithHTTPClient overrides the HTTP client.
 func WithHTTPClient(c *http.Client) ClientOption {
-	return func(r *restClient) { r.http = c }
+	return func(r *restClient) {
+		// nil keeps the default client rather than arming a panic for the first request.
+		if c != nil {
+			r.http = c
+		}
+	}
 }
+
+// Address returns the Vault address this client talks to.
+func (c *restClient) Address() string { return c.address }
 
 // WithAddress sets the Vault address, overriding VAULT_ADDR.
 func WithAddress(addr string) ClientOption {

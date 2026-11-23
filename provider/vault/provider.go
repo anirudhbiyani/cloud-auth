@@ -3,7 +3,9 @@ package vault
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -109,58 +111,58 @@ type AuthMethodConfig struct {
 
 // JWTRole represents a Vault JWT auth role.
 type JWTRole struct {
-	RoleType            string                 `json:"role_type,omitempty"`
-	BoundAudiences      []string               `json:"bound_audiences,omitempty"`
-	BoundSubject        string                 `json:"bound_subject,omitempty"`
-	BoundClaims         map[string]interface{} `json:"bound_claims,omitempty"`
-	ClaimMappings       map[string]string      `json:"claim_mappings,omitempty"`
-	UserClaim           string                 `json:"user_claim,omitempty"`
-	GroupsClaim         string                 `json:"groups_claim,omitempty"`
-	TokenPolicies       []string               `json:"token_policies,omitempty"`
-	TokenTTL            int                    `json:"token_ttl,omitempty"`
-	TokenMaxTTL         int                    `json:"token_max_ttl,omitempty"`
-	TokenBoundCIDRs     []string               `json:"token_bound_cidrs,omitempty"`
-	AllowedRedirectURIs []string               `json:"allowed_redirect_uris,omitempty"`
+	RoleType            string                 `json:"role_type,omitempty" yaml:"role_type,omitempty"`
+	BoundAudiences      []string               `json:"bound_audiences,omitempty" yaml:"bound_audiences,omitempty"`
+	BoundSubject        string                 `json:"bound_subject,omitempty" yaml:"bound_subject,omitempty"`
+	BoundClaims         map[string]interface{} `json:"bound_claims,omitempty" yaml:"bound_claims,omitempty"`
+	ClaimMappings       map[string]string      `json:"claim_mappings,omitempty" yaml:"claim_mappings,omitempty"`
+	UserClaim           string                 `json:"user_claim,omitempty" yaml:"user_claim,omitempty"`
+	GroupsClaim         string                 `json:"groups_claim,omitempty" yaml:"groups_claim,omitempty"`
+	TokenPolicies       []string               `json:"token_policies,omitempty" yaml:"token_policies,omitempty"`
+	TokenTTL            int                    `json:"token_ttl,omitempty" yaml:"token_ttl,omitempty"`
+	TokenMaxTTL         int                    `json:"token_max_ttl,omitempty" yaml:"token_max_ttl,omitempty"`
+	TokenBoundCIDRs     []string               `json:"token_bound_cidrs,omitempty" yaml:"token_bound_cidrs,omitempty"`
+	AllowedRedirectURIs []string               `json:"allowed_redirect_uris,omitempty" yaml:"allowed_redirect_uris,omitempty"`
 }
 
 // JWTAuthConfig contains JWT auth method configuration.
 type JWTAuthConfig struct {
-	OIDCDiscoveryURL     string   `json:"oidc_discovery_url,omitempty"`
-	OIDCClientID         string   `json:"oidc_client_id,omitempty"`
-	OIDCClientSecret     string   `json:"oidc_client_secret,omitempty"`
-	JWKSUrl              string   `json:"jwks_url,omitempty"`
-	JWKSCAPEM            string   `json:"jwks_ca_pem,omitempty"`
-	JWTValidationPubKeys []string `json:"jwt_validation_pubkeys,omitempty"`
-	BoundIssuer          string   `json:"bound_issuer,omitempty"`
-	DefaultRole          string   `json:"default_role,omitempty"`
+	OIDCDiscoveryURL     string   `json:"oidc_discovery_url,omitempty" yaml:"oidc_discovery_url,omitempty"`
+	OIDCClientID         string   `json:"oidc_client_id,omitempty" yaml:"oidc_client_id,omitempty"`
+	OIDCClientSecret     string   `json:"oidc_client_secret,omitempty" yaml:"oidc_client_secret,omitempty"`
+	JWKSUrl              string   `json:"jwks_url,omitempty" yaml:"jwks_url,omitempty"`
+	JWKSCAPEM            string   `json:"jwks_ca_pem,omitempty" yaml:"jwks_ca_pem,omitempty"`
+	JWTValidationPubKeys []string `json:"jwt_validation_pubkeys,omitempty" yaml:"jwt_validation_pubkeys,omitempty"`
+	BoundIssuer          string   `json:"bound_issuer,omitempty" yaml:"bound_issuer,omitempty"`
+	DefaultRole          string   `json:"default_role,omitempty" yaml:"default_role,omitempty"`
 }
 
 // AWSRole represents a Vault AWS auth role.
 type AWSRole struct {
-	AuthType             string   `json:"auth_type,omitempty"`
-	BoundAccountID       []string `json:"bound_account_id,omitempty"`
-	BoundIAMPrincipalARN []string `json:"bound_iam_principal_arn,omitempty"`
-	BoundIAMRoleARN      []string `json:"bound_iam_role_arn,omitempty"`
-	BoundEC2InstanceID   []string `json:"bound_ec2_instance_id,omitempty"`
-	BoundRegion          []string `json:"bound_region,omitempty"`
-	BoundVPCID           []string `json:"bound_vpc_id,omitempty"`
-	BoundSubnetID        []string `json:"bound_subnet_id,omitempty"`
-	InferredAWSRegion    string   `json:"inferred_aws_region,omitempty"`
-	InferredEntityType   string   `json:"inferred_entity_type,omitempty"`
-	TokenPolicies        []string `json:"token_policies,omitempty"`
-	TokenTTL             int      `json:"token_ttl,omitempty"`
-	TokenMaxTTL          int      `json:"token_max_ttl,omitempty"`
-	ResolveAWSUniqueIDs  bool     `json:"resolve_aws_unique_ids,omitempty"`
+	AuthType             string   `json:"auth_type,omitempty" yaml:"auth_type,omitempty"`
+	BoundAccountID       []string `json:"bound_account_id,omitempty" yaml:"bound_account_id,omitempty"`
+	BoundIAMPrincipalARN []string `json:"bound_iam_principal_arn,omitempty" yaml:"bound_iam_principal_arn,omitempty"`
+	BoundIAMRoleARN      []string `json:"bound_iam_role_arn,omitempty" yaml:"bound_iam_role_arn,omitempty"`
+	BoundEC2InstanceID   []string `json:"bound_ec2_instance_id,omitempty" yaml:"bound_ec2_instance_id,omitempty"`
+	BoundRegion          []string `json:"bound_region,omitempty" yaml:"bound_region,omitempty"`
+	BoundVPCID           []string `json:"bound_vpc_id,omitempty" yaml:"bound_vpc_id,omitempty"`
+	BoundSubnetID        []string `json:"bound_subnet_id,omitempty" yaml:"bound_subnet_id,omitempty"`
+	InferredAWSRegion    string   `json:"inferred_aws_region,omitempty" yaml:"inferred_aws_region,omitempty"`
+	InferredEntityType   string   `json:"inferred_entity_type,omitempty" yaml:"inferred_entity_type,omitempty"`
+	TokenPolicies        []string `json:"token_policies,omitempty" yaml:"token_policies,omitempty"`
+	TokenTTL             int      `json:"token_ttl,omitempty" yaml:"token_ttl,omitempty"`
+	TokenMaxTTL          int      `json:"token_max_ttl,omitempty" yaml:"token_max_ttl,omitempty"`
+	ResolveAWSUniqueIDs  bool     `json:"resolve_aws_unique_ids,omitempty" yaml:"resolve_aws_unique_ids,omitempty"`
 }
 
 // AWSAuthConfig contains AWS auth method configuration.
 type AWSAuthConfig struct {
-	AccessKey         string   `json:"access_key,omitempty"`
-	SecretKey         string   `json:"secret_key,omitempty"`
-	IAMServerIDHeader string   `json:"iam_server_id_header_value,omitempty"`
-	STSEndpoint       string   `json:"sts_endpoint,omitempty"`
-	STSRegion         string   `json:"sts_region,omitempty"`
-	AllowedSTSHeaders []string `json:"allowed_sts_header_values,omitempty"`
+	AccessKey         string   `json:"access_key,omitempty" yaml:"access_key,omitempty"`
+	SecretKey         string   `json:"secret_key,omitempty" yaml:"secret_key,omitempty"`
+	IAMServerIDHeader string   `json:"iam_server_id_header_value,omitempty" yaml:"iam_server_id_header_value,omitempty"`
+	STSEndpoint       string   `json:"sts_endpoint,omitempty" yaml:"sts_endpoint,omitempty"`
+	STSRegion         string   `json:"sts_region,omitempty" yaml:"sts_region,omitempty"`
+	AllowedSTSHeaders []string `json:"allowed_sts_header_values,omitempty" yaml:"allowed_sts_header_values,omitempty"`
 }
 
 // SecretsEngineConfig contains secrets engine configuration.
@@ -172,15 +174,15 @@ type SecretsEngineConfig struct {
 
 // AWSSecretsRole represents a Vault AWS secrets engine role.
 type AWSSecretsRole struct {
-	CredentialType      string   `json:"credential_type"`
-	RoleARNs            []string `json:"role_arns,omitempty"`
-	PolicyARNs          []string `json:"policy_arns,omitempty"`
-	PolicyDocument      string   `json:"policy_document,omitempty"`
-	IAMGroups           []string `json:"iam_groups,omitempty"`
-	DefaultSTSTTL       int      `json:"default_sts_ttl,omitempty"`
-	MaxSTSTTL           int      `json:"max_sts_ttl,omitempty"`
-	UserPath            string   `json:"user_path,omitempty"`
-	PermissionsBoundary string   `json:"permissions_boundary_arn,omitempty"`
+	CredentialType      string   `json:"credential_type" yaml:"credential_type"`
+	RoleARNs            []string `json:"role_arns,omitempty" yaml:"role_arns,omitempty"`
+	PolicyARNs          []string `json:"policy_arns,omitempty" yaml:"policy_arns,omitempty"`
+	PolicyDocument      string   `json:"policy_document,omitempty" yaml:"policy_document,omitempty"`
+	IAMGroups           []string `json:"iam_groups,omitempty" yaml:"iam_groups,omitempty"`
+	DefaultSTSTTL       int      `json:"default_sts_ttl,omitempty" yaml:"default_sts_ttl,omitempty"`
+	MaxSTSTTL           int      `json:"max_sts_ttl,omitempty" yaml:"max_sts_ttl,omitempty"`
+	UserPath            string   `json:"user_path,omitempty" yaml:"user_path,omitempty"`
+	PermissionsBoundary string   `json:"permissions_boundary_arn,omitempty" yaml:"permissions_boundary_arn,omitempty"`
 }
 
 // AWSCredentials represents generated AWS credentials.
@@ -343,6 +345,15 @@ func (s *VaultBrokerSpec) Validate() error {
 	if s.RoleName == "" {
 		return fmt.Errorf("role_name is required")
 	}
+	// Both go into request paths. Reserved characters are escaped there; a dot segment is not something escaping can fix, and a "/" in a role name would address a different resource.
+	for _, seg := range strings.Split(strings.Trim(s.AuthMethodPath, "/"), "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("auth_method_path %q is not a valid mount path", s.AuthMethodPath)
+		}
+	}
+	if strings.Contains(s.RoleName, "/") || s.RoleName == "." || s.RoleName == ".." {
+		return fmt.Errorf("role_name %q must be a single path segment", s.RoleName)
+	}
 
 	switch s.AuthMethodType {
 	case "jwt", "oidc":
@@ -441,9 +452,14 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 		}
 	}
 	vaultSpec, ok := spec.(*VaultBrokerSpec)
-	if !ok {
+	if !ok || vaultSpec == nil {
 		return nil, core.ErrValidation(fmt.Sprintf("unsupported spec type: %T", spec)).
 			WithProvider(core.Vault)
+	}
+	if !opts.DryRun {
+		if err := p.checkAddress(vaultSpec.VaultAddress); err != nil {
+			return nil, err
+		}
 	}
 
 	var plan core.Plan
@@ -452,6 +468,24 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 	resourceIDs["vault_address"] = vaultSpec.VaultAddress
 	resourceIDs["auth_path"] = vaultSpec.AuthMethodPath
 	resourceIDs["role_name"] = vaultSpec.RoleName
+	resourceIDs["auth_type"] = vaultSpec.AuthMethodType
+
+	// A failure after this run enabled the mount takes the mount with it (and everything written under it); a mount that was already there is left alone.
+	enabledMount := false
+	fail := func(failure error) error {
+		if !enabledMount {
+			return failure
+		}
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := p.client.DisableAuthMethod(rctx, vaultSpec.AuthMethodPath); err != nil {
+			return &core.RollbackError{
+				OriginalError: failure, RollbackErrors: []error{err},
+				OrphanedResources: []string{"auth/" + vaultSpec.AuthMethodPath},
+			}
+		}
+		return failure
+	}
 
 	// Step 1: Enable auth method if not exists.
 	authExists := false
@@ -478,6 +512,7 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 				return nil, core.ErrPermission("failed to enable auth method").
 					WithCause(err).WithProvider(core.Vault)
 			}
+			enabledMount = true
 		}
 	}
 
@@ -493,8 +528,8 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 
 		if !opts.DryRun {
 			if err := p.client.WriteJWTConfig(ctx, vaultSpec.AuthMethodPath, vaultSpec.JWTConfig); err != nil {
-				return nil, core.ErrPermission("failed to configure JWT auth").
-					WithCause(err).WithProvider(core.Vault)
+				return nil, fail(core.ErrPermission("failed to configure JWT auth").
+					WithCause(err).WithProvider(core.Vault))
 			}
 		}
 	}
@@ -510,8 +545,8 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 
 		if !opts.DryRun {
 			if err := p.client.WriteAWSConfig(ctx, vaultSpec.AuthMethodPath, vaultSpec.AWSConfig); err != nil {
-				return nil, core.ErrPermission("failed to configure AWS auth").
-					WithCause(err).WithProvider(core.Vault)
+				return nil, fail(core.ErrPermission("failed to configure AWS auth").
+					WithCause(err).WithProvider(core.Vault))
 			}
 		}
 	}
@@ -533,15 +568,15 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 		case "jwt", "oidc":
 			if vaultSpec.JWTRole != nil {
 				if err := p.client.WriteJWTRole(ctx, vaultSpec.AuthMethodPath, vaultSpec.RoleName, vaultSpec.JWTRole); err != nil {
-					return nil, core.ErrPermission("failed to create JWT role").
-						WithCause(err).WithProvider(core.Vault)
+					return nil, fail(core.ErrPermission("failed to create JWT role").
+						WithCause(err).WithProvider(core.Vault))
 				}
 			}
 		case "aws":
 			if vaultSpec.AWSRole != nil {
 				if err := p.client.WriteAWSRole(ctx, vaultSpec.AuthMethodPath, vaultSpec.RoleName, vaultSpec.AWSRole); err != nil {
-					return nil, core.ErrPermission("failed to create AWS role").
-						WithCause(err).WithProvider(core.Vault)
+					return nil, fail(core.ErrPermission("failed to create AWS role").
+						WithCause(err).WithProvider(core.Vault))
 				}
 			}
 		}
@@ -560,8 +595,8 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 
 		if !opts.DryRun {
 			if err := p.client.WritePolicy(ctx, policyName, vaultSpec.PolicyDocument); err != nil {
-				return nil, core.ErrPermission("failed to create policy").
-					WithCause(err).WithProvider(core.Vault)
+				return nil, fail(core.ErrPermission("failed to create policy").
+					WithCause(err).WithProvider(core.Vault))
 			}
 			resourceIDs["policy_name"] = policyName
 		}
@@ -630,24 +665,46 @@ func (p *Provider) Delete(ctx context.Context, ref core.MechanismRef, opts core.
 		return err
 	}
 
+	// The ref records which Vault it was created on; VAULT_ADDR may point somewhere else today.
+	if err := p.checkAddress(ref.ResourceIDs["vault_address"]); err != nil {
+		return err
+	}
+
 	authPath := ref.ResourceIDs["auth_path"]
 	roleName := ref.ResourceIDs["role_name"]
 
-	// Delete role first
+	// Delete the role first. A refusal is an error: the role is the trust, and reporting success while it stays is the one thing Delete must not do. Refs that predate auth_type try both kinds; the kind the mount is not answers 404.
 	if authPath != "" && roleName != "" {
-		// Try both JWT and AWS role deletion
-		_ = p.client.DeleteJWTRole(ctx, authPath, roleName)
-		_ = p.client.DeleteAWSRole(ctx, authPath, roleName)
+		var errs []error
+		if t := ref.ResourceIDs["auth_type"]; t == "" || t == "jwt" || t == "oidc" {
+			errs = append(errs, p.client.DeleteJWTRole(ctx, authPath, roleName))
+		}
+		if t := ref.ResourceIDs["auth_type"]; t == "" || t == "aws" {
+			errs = append(errs, p.client.DeleteAWSRole(ctx, authPath, roleName))
+		}
+		for _, err := range errs {
+			if err != nil && !isNotFoundError(err) {
+				return core.ErrPermission("failed to delete auth role").
+					WithCause(err).WithProvider(core.Vault).WithResource("auth-role", authPath+"/"+roleName)
+			}
+		}
 	}
 
 	// Delete policy if we created one
 	if policyName := ref.ResourceIDs["policy_name"]; policyName != "" {
-		_ = p.client.DeletePolicy(ctx, policyName)
+		if err := p.client.DeletePolicy(ctx, policyName); err != nil && !isNotFoundError(err) {
+			return core.ErrPermission("failed to delete policy").
+				WithCause(err).WithProvider(core.Vault).WithResource("policy", policyName)
+		}
 	}
 
-	// Disable auth method if owned
+	// Disable the auth method only if this mechanism enabled it AND nothing else lives on it: a mount is shared by every role on it, and unmounting removes them all. If the roles cannot be listed, the mount stays.
 	if ref.Owned && authPath != "" {
-		if err := p.client.DisableAuthMethod(ctx, authPath); err != nil {
+		remaining, err := p.client.ListRoleNames(ctx, authPath)
+		if err != nil || len(remaining) > 0 {
+			return nil
+		}
+		if err := p.client.DisableAuthMethod(ctx, authPath); err != nil && !isNotFoundError(err) {
 			return core.ErrPermission("failed to disable auth method").WithCause(err)
 		}
 	}
@@ -655,8 +712,32 @@ func (p *Provider) Delete(ctx context.Context, ref core.MechanismRef, opts core.
 	return nil
 }
 
+// checkAddress refuses to act when the mechanism names one Vault and the client talks to another. A client that does not report its address (an injected fake) is not checked.
+func (p *Provider) checkAddress(want string) error {
+	c, ok := p.client.(interface{ Address() string })
+	if !ok || want == "" {
+		return nil
+	}
+	if got := c.Address(); strings.TrimRight(got, "/") != strings.TrimRight(want, "/") {
+		return core.ErrValidation(fmt.Sprintf(
+			"this mechanism is for Vault %s, but the client is configured for %s", want, got)).
+			WithProvider(core.Vault).
+			WithDetail("hint", "set VAULT_ADDR to the mechanism's vault_address")
+	}
+	return nil
+}
+
+// isNotFoundError reports whether err is Vault saying the thing is absent.
+func isNotFoundError(err error) bool {
+	var nf interface{ NotFound() bool }
+	return errors.As(err, &nf) && nf.NotFound()
+}
+
 // GenerateAWSCredentials generates AWS credentials using Vault's AWS secrets engine.
 func (p *Provider) GenerateAWSCredentials(ctx context.Context, input *GenerateAWSCredentialsInput) (*CrossCloudTokenOutput, error) {
+	if input == nil {
+		return nil, core.ErrValidation("input is required").WithProvider(core.Vault)
+	}
 	if p.client == nil {
 		return nil, core.ErrValidation("Vault client not configured").
 			WithProvider(core.Vault).
@@ -707,6 +788,9 @@ func (p *Provider) GenerateAWSCredentials(ctx context.Context, input *GenerateAW
 
 // GenerateGCPCredentials generates GCP credentials using Vault's GCP secrets engine.
 func (p *Provider) GenerateGCPCredentials(ctx context.Context, input *GenerateGCPCredentialsInput) (*CrossCloudTokenOutput, error) {
+	if input == nil {
+		return nil, core.ErrValidation("input is required").WithProvider(core.Vault)
+	}
 	if p.client == nil {
 		return nil, core.ErrValidation("Vault client not configured").
 			WithProvider(core.Vault).
@@ -775,6 +859,9 @@ func (p *Provider) GenerateGCPCredentials(ctx context.Context, input *GenerateGC
 
 // GenerateAzureCredentials generates Azure credentials using Vault's Azure secrets engine.
 func (p *Provider) GenerateAzureCredentials(ctx context.Context, input *GenerateAzureCredentialsInput) (*CrossCloudTokenOutput, error) {
+	if input == nil {
+		return nil, core.ErrValidation("input is required").WithProvider(core.Vault)
+	}
 	if p.client == nil {
 		return nil, core.ErrValidation("Vault client not configured").
 			WithProvider(core.Vault).

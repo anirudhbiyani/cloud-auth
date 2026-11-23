@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -178,6 +179,8 @@ func (v *ClockSkewValidator) Validate(ctx context.Context, _ MechanismRef) Valid
 		check.Message = err.Error()
 		return check
 	}
+	// A cached response carries the Date it was generated, not now.
+	req.Header.Set("Cache-Control", "no-cache")
 	sent := v.now()
 	resp, err := v.client.Do(req)
 	if err != nil {
@@ -192,6 +195,10 @@ func (v *ClockSkewValidator) Validate(ctx context.Context, _ MechanismRef) Valid
 		check.Status = CheckStatusSkipped
 		check.Message = "the remote answered without a usable Date header, so skew was not measured"
 		return check
+	}
+	// If a cache answered anyway, Age says how old its Date is.
+	if age, aerr := strconv.Atoi(resp.Header.Get("Age")); aerr == nil && age > 0 {
+		remote = remote.Add(time.Duration(age) * time.Second)
 	}
 	// The Date header has one-second resolution and was stamped mid-request; the midpoint of the request is the fairest local comparison.
 	local := sent.Add(received.Sub(sent) / 2)

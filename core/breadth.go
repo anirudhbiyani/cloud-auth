@@ -161,10 +161,18 @@ func scoreNamespaceWildcard(subject string, segments []string) (BreadthAssessmen
 		return BreadthAssessment{}, false
 	}
 
-	// repo:<org>/<repo>:… — a wildcard in the org/repo segment admits every repository in the organisation.
-	if len(segments) >= 2 && segments[0] == "repo" && strings.ContainsAny(segments[1], "*?") {
+	// <kind>:<owner>/<name>:… (repo:org/repo, project_path:group/project) — the owner is the tenant. A wildcard there, even a partial one ("myorg*" also matches "myorg-evil", which anyone can register), admits other tenants of a shared issuer no matter how tightly the rest is pinned.
+	if len(segments) >= 2 && strings.ContainsAny(segments[1], "*?") {
 		owner, _, hasSlash := strings.Cut(segments[1], "/")
-		if hasSlash && !strings.ContainsAny(owner, "*?") {
+		if strings.ContainsAny(owner, "*?") {
+			return BreadthAssessment{
+				Subject: subject, Breadth: BreadthCritical, BreadthText: BreadthCritical.String(),
+				Admits: "organisations other than yours — the owner segment is a wildcard, and the " +
+					"common issuers run ONE issuer across every tenant on the platform",
+				Advice: "pin the owner exactly: repo:<org>/<repo>:ref:refs/heads/<branch>",
+			}, true
+		}
+		if segments[0] == "repo" && hasSlash {
 			return BreadthAssessment{
 				Subject: subject, Breadth: BreadthHigh, BreadthText: BreadthHigh.String(),
 				Admits: fmt.Sprintf("every repository in the %q organisation, including repositories "+

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -55,7 +56,7 @@ func (p *Provider) HasCapability(c core.Capability) bool {
 }
 
 func (p *Provider) requireClient() error {
-	if !p.client.HasToken() {
+	if p.client == nil || !p.client.HasToken() {
 		return core.ErrValidation("Anthropic Admin API token not configured: export ANTHROPIC_AUTH_TOKEN " +
 			"from `ant auth login --profile admin --scope org:admin`; Admin API keys are not accepted on " +
 			"the federation endpoints, and --dry-run needs no token").WithProvider(core.Anthropic)
@@ -83,6 +84,9 @@ func (p *Provider) Setup(ctx context.Context, in core.MechanismSpec, opts core.S
 	if !ok {
 		return nil, core.ErrValidation(fmt.Sprintf("anthropic: expected *AnthropicFederationSpec, got %T", in))
 	}
+	if spec == nil {
+		return nil, core.ErrValidation("anthropic: spec is nil").WithProvider(core.Anthropic)
+	}
 	if opts.DryRun {
 		// The CLI prints Values["plan"] for a dry run, as the cloud providers do.
 		return &core.Outputs{
@@ -97,6 +101,9 @@ func (p *Provider) Setup(ctx context.Context, in core.MechanismSpec, opts core.S
 	}
 
 	var cleanup []func() error
+	// Cleanup runs on its own context: the failure being rolled back may be the caller's context ending.
+	rctx, cancelRollback := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancelRollback()
 	rollback := func(cause error) error {
 		rb := &core.RollbackError{OriginalError: cause}
 		for i := len(cleanup) - 1; i >= 0; i-- {
@@ -113,7 +120,7 @@ func (p *Provider) Setup(ctx context.Context, in core.MechanismSpec, opts core.S
 		return nil, err
 	}
 	if createdSA {
-		cleanup = append(cleanup, func() error { return p.client.ArchiveServiceAccount(ctx, sa.ID) })
+		cleanup = append(cleanup, func() error { return p.client.ArchiveServiceAccount(rctx, sa.ID) })
 	}
 
 	// 2. Issuer: by URL, or new.
@@ -122,7 +129,7 @@ func (p *Provider) Setup(ctx context.Context, in core.MechanismSpec, opts core.S
 		return nil, rollback(err)
 	}
 	if createdIssuer {
-		cleanup = append(cleanup, func() error { return p.client.ArchiveIssuer(ctx, issuer.ID) })
+		cleanup = append(cleanup, func() error { return p.client.ArchiveIssuer(rctx, issuer.ID) })
 	}
 
 	// 3. Rule: by name under this issuer, or new. Names are unique per organization, so a same-named rule on another issuer is a conflict, not a reuse.
@@ -155,6 +162,13 @@ func (p *Provider) Setup(ctx context.Context, in core.MechanismSpec, opts core.S
 		return nil, rollback(core.ErrValidation(fmt.Sprintf("federation rule %q already exists as %s but binds issuer %s to %s, "+
 			"not %s to %s; pick another rule_name or archive it", spec.RuleName, rule.ID, rule.IssuerID,
 			rule.Target.ServiceAccountID, issuer.ID, sa.ID)).WithProvider(core.Anthropic))
+	default:
+		// Same name, same issuer and account is still not the same trust: a rule with a broader subject_prefix or scope would be reported as this spec set up.
+		if diff := ruleMismatch(rule, spec); diff != "" && !opts.Force {
+			return nil, rollback(core.ErrValidation(fmt.Sprintf(
+				"federation rule %q already exists as %s and differs from the spec: %s; pick another rule_name, archive it, or pass Force to reuse it unchanged",
+				spec.RuleName, rule.ID, diff)).WithProvider(core.Anthropic))
+		}
 	}
 
 	ref := core.MechanismRef{
@@ -386,4 +400,23 @@ func init() {
 	if err := core.Register(New()); err != nil {
 		panic(err)
 	}
+}
+
+// ruleMismatch describes how a live rule differs from what the spec would create, or returns "" when reusing it is safe.
+func ruleMismatch(live *Rule, spec *core.AnthropicFederationSpec) string {
+	switch {
+	case live.Match.SubjectPrefix != spec.SubjectPrefix:
+		return fmt.Sprintf("subject_prefix is %q, spec has %q", live.Match.SubjectPrefix, spec.SubjectPrefix)
+	case live.Match.Audience != spec.Audience:
+		return fmt.Sprintf("audience is %q, spec has %q", live.Match.Audience, spec.Audience)
+	case live.Match.Condition != spec.Condition:
+		return fmt.Sprintf("condition is %q, spec has %q", live.Match.Condition, spec.Condition)
+	case !maps.Equal(live.Match.Claims, spec.Claims):
+		return fmt.Sprintf("claims are %v, spec has %v", live.Match.Claims, spec.Claims)
+	case live.OAuthScope != scopeOf(spec):
+		return fmt.Sprintf("oauth_scope is %q, spec has %q", live.OAuthScope, scopeOf(spec))
+	case live.WorkspaceID != spec.WorkspaceID || live.AppliesToAllWorkspaces != spec.AppliesToAllWorkspaces:
+		return "it applies to a different workspace"
+	}
+	return ""
 }

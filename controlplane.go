@@ -3,8 +3,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -766,6 +768,11 @@ func cmdSetup(ctx context.Context, args []string) error {
 		}
 	}
 
+	// Score the subject BEFORE validation and the API call, so a broad trust is something an operator declines rather than something they discover afterwards, and the refusal names the flags that accept it.
+	if err := warnSubjectBreadth(spec, opts); err != nil {
+		return err
+	}
+
 	// Validate spec
 	if err := spec.Validate(); err != nil {
 		return fmt.Errorf("invalid spec: %w", err)
@@ -803,21 +810,18 @@ func cmdSetup(ctx context.Context, args []string) error {
 		e.DryRun = opts.dryRun
 	})
 
-	// Score the subject BEFORE the API call, so a broad trust is something an operator declines rather than something they discover afterwards.
-	if err := warnSubjectBreadth(spec, opts); err != nil {
-		return aud.finish(err)
-	}
-
 	// Execute setup
 	outputs, err := manager.Setup(ctx, spec, setupOpts)
-	if err != nil {
+	// Created but not recorded: the outputs are real and still printed, and the command then fails.
+	var saveErr *core.StateSaveError
+	if err != nil && !(errors.As(err, &saveErr) && outputs != nil) {
 		return aud.finish(fmt.Errorf("setup failed: %w", err))
 	}
 	aud.with(func(e *audit.Event) {
 		e.MechanismID = outputs.Ref.ID
 		e.Provider = string(outputs.Ref.Provider)
 	})
-	_ = aud.finish(nil)
+	_ = aud.finish(err)
 
 	// Print results
 	if opts.dryRun {
@@ -851,7 +855,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 		}
 	}
 
-	return nil
+	return err
 }
 
 type validateOpts struct {
@@ -1291,38 +1295,38 @@ func loadSpec(path string) (core.MechanismSpec, error) {
 	switch core.MechanismType(mechType) {
 	case core.MechanismAWSRoleTrustOIDC:
 		var s core.AWSRoleTrustOIDCSpec
-		if err := yaml.Unmarshal(data, &s); err != nil {
+		if err := decodeSpecStrict(data, &s); err != nil {
 			return nil, fmt.Errorf("failed to parse AWSRoleTrustOIDCSpec from %s: %w", path, err)
 		}
 		spec = &s
 	case core.MechanismGCPWorkloadIdentityPool:
 		var s core.GCPWorkloadIdentityPoolSpec
-		if err := yaml.Unmarshal(data, &s); err != nil {
+		if err := decodeSpecStrict(data, &s); err != nil {
 			return nil, fmt.Errorf("failed to parse GCPWorkloadIdentityPoolSpec from %s: %w", path, err)
 		}
 		spec = &s
 	case core.MechanismAzureFederatedCredential:
 		var s core.AzureFederatedCredentialSpec
-		if err := yaml.Unmarshal(data, &s); err != nil {
+		if err := decodeSpecStrict(data, &s); err != nil {
 			return nil, fmt.Errorf("failed to parse AzureFederatedCredentialSpec from %s: %w", path, err)
 		}
 		spec = &s
 	case core.MechanismK8sServiceAccountFederation:
 		var s core.K8sServiceAccountFederationSpec
-		if err := yaml.Unmarshal(data, &s); err != nil {
+		if err := decodeSpecStrict(data, &s); err != nil {
 			return nil, fmt.Errorf("failed to parse K8sServiceAccountFederationSpec from %s: %w", path, err)
 		}
 		spec = &s
 	case core.MechanismAnthropicFederation:
 		var s core.AnthropicFederationSpec
-		if err := yaml.Unmarshal(data, &s); err != nil {
+		if err := decodeSpecStrict(data, &s); err != nil {
 			return nil, fmt.Errorf("failed to parse AnthropicFederationSpec from %s: %w", path, err)
 		}
 		spec = &s
 	// vault.VaultBrokerSpec has existed all along; loadSpec simply never knew about it, so examples/vault-jwt-auth.json — shipped documentation — could not be loaded by the tool it documents.
 	case vault.MechanismVaultBroker:
 		var s vault.VaultBrokerSpec
-		if err := yaml.Unmarshal(data, &s); err != nil {
+		if err := decodeSpecStrict(data, &s); err != nil {
 			return nil, fmt.Errorf("failed to parse VaultBrokerSpec from %s: %w", path, err)
 		}
 		spec = &s
@@ -1331,6 +1335,19 @@ func loadSpec(path string) (core.MechanismSpec, error) {
 	}
 
 	return spec, nil
+}
+
+// typedSpec is a spec file as written: the `type` discriminator next to the spec's own fields.
+type typedSpec[T any] struct {
+	Type string `yaml:"type"`
+	Spec *T     `yaml:",inline"`
+}
+
+// decodeSpecStrict decodes a spec file into out and rejects keys the spec does not have: a misspelled field is otherwise dropped silently, and the mechanism is created without it.
+func decodeSpecStrict[T any](data []byte, out *T) error {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	return dec.Decode(&typedSpec[T]{Spec: out})
 }
 
 func truncate(s string, maxLen int) string {
@@ -1365,11 +1382,17 @@ func warnSubjectBreadth(spec core.MechanismSpec, opts *setupOpts) error {
 	}
 
 	// A subject that pins nothing at all is already refused by the spec's own validation, with the --allow-unscoped-subject escape hatch and its required justification.
-	if a.NeedsJustification() && !opts.allowUnscopedSubject {
+	// The opt-in may come from the flag or from the spec file; the spec's own validation requires the justification with it.
+	allowed := opts.allowUnscopedSubject
+	if s, ok := spec.(*core.AWSRoleTrustOIDCSpec); ok && s.AllowUnscopedSubject {
+		allowed = true
+	}
+	if a.NeedsJustification() && !allowed {
 		return fmt.Errorf("subject %q is %s breadth: it admits %s\n"+
 			"  %s\n"+
-			"  Pass --allow-unscoped-subject with --unscoped-justification to accept this "+
-			"deliberately, so the decision is recorded in the spec for the next reader.\n"+
+			"  Pass --allow-unscoped-subject with --unscoped-justification (or set "+
+			"allow_unscoped_subject and unscoped_justification in the spec file) to accept this "+
+			"deliberately, so the decision is recorded for the next reader.\n"+
 			"  Note: %s",
 			subject, a.Breadth, a.Admits, a.Advice, core.SharedIssuerNote)
 	}

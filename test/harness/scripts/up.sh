@@ -108,7 +108,7 @@ fi
 # The SigV4 provider trusts ONE role: the Lambda's when present, else the EC2 instance's, else a
 # placeholder that matches nothing (the module requires a non-empty name).
 # ponytail: single role; make gcp/stage2 take a list if both runtimes must pass in one run.
-sigv4_role="$(jq -r '.lambda_role_name.value // empty' "$STATE_DIR/aws-lambda.json" 2>/dev/null)"
+sigv4_role="$(jq -r '.lambda_role_name.value // empty' "$STATE_DIR/aws-lambda.json" 2>/dev/null || true)"
 [[ -n "$sigv4_role" ]] || sigv4_role="$(fact aws ec2_role_name)"
 [[ -n "$sigv4_role" ]] || sigv4_role="cloud-auth-test-no-sigv4-source"
 

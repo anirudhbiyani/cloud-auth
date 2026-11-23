@@ -107,9 +107,12 @@ func (p *Provider) TrustPolicy(ctx context.Context, ref core.MechanismRef) (*cor
 		if st.Effect != "" && !strings.EqualFold(st.Effect, "Allow") {
 			continue
 		}
-		if fed := stringOrSlice(st.Principal.Federated); len(fed) > 0 && tp.Issuer == "" {
+		fed := stringOrSlice(st.Principal.Federated)
+		if len(fed) > 0 && tp.Issuer == "" {
 			tp.Issuer = issuerFromFederatedPrincipal(fed[0])
 		}
+		// Each statement grants on its own. One that pins no subject admits every subject, whatever a sibling statement pins.
+		pinsSubject := false
 		// Condition keys are "<provider>:aud" / ":sub" / ":oaud", across any operator (StringEquals, StringLike, ForAllValues:StringEquals, ...).
 		for operator, kv := range st.Condition {
 			for key, raw := range kv {
@@ -124,6 +127,9 @@ func (p *Provider) TrustPolicy(ctx context.Context, ref core.MechanismRef) (*cor
 					for _, v := range values {
 						tp.Conditions = append(tp.Conditions,
 							core.TrustCondition{Operator: operator, Claim: claim, Value: v})
+						if negatedOperator(operator) {
+							continue
+						}
 						if !seenAud[v] {
 							seenAud[v] = true
 							tp.Audiences = append(tp.Audiences, v)
@@ -133,6 +139,11 @@ func (p *Provider) TrustPolicy(ctx context.Context, ref core.MechanismRef) (*cor
 					for _, v := range values {
 						tp.Conditions = append(tp.Conditions,
 							core.TrustCondition{Operator: operator, Claim: claim, Value: v})
+						// StringNotEquals/StringNotLike name who is kept OUT; the value is not a grant.
+						if negatedOperator(operator) {
+							continue
+						}
+						pinsSubject = true
 						if !seenSub[v] {
 							seenSub[v] = true
 							tp.Subjects = append(tp.Subjects, v)
@@ -149,6 +160,10 @@ func (p *Provider) TrustPolicy(ctx context.Context, ref core.MechanismRef) (*cor
 					}
 				}
 			}
+		}
+		if len(fed) > 0 && !pinsSubject && !seenSub["*"] {
+			seenSub["*"] = true
+			tp.Subjects = append(tp.Subjects, "*")
 		}
 	}
 	// Deterministic order: the operator map above iterates randomly, and a diff that reorders itself between runs is unreadable.
@@ -197,4 +212,12 @@ func urlDecodeIfNeeded(doc string) (string, error) {
 		return doc, nil
 	}
 	return url.QueryUnescape(doc)
+}
+
+// negatedOperator reports whether an IAM condition operator excludes its values rather than admitting them (StringNotEquals, ForAnyValue:StringNotLike, …).
+func negatedOperator(operator string) bool {
+	if i := strings.LastIndex(operator, ":"); i >= 0 {
+		operator = operator[i+1:]
+	}
+	return strings.Contains(operator, "Not")
 }

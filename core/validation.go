@@ -264,10 +264,8 @@ func (v *TrustPolicyMatchValidator) unexpectedGrants(live *TrustPolicy) []string
 
 	if v.expectedSubject != "" {
 		for _, s := range live.Subjects {
-			// A live subject is expected if it is the configured one, if the configured pattern covers it, or if it is a pattern that covers the configured subject — the last case being an operator who authored a wildcard while setup recorded a concrete example of it.
-			if s == v.expectedSubject ||
-				wildcardMatch(v.expectedSubject, s) ||
-				wildcardMatch(s, v.expectedSubject) {
+			// A live subject is expected if it is the configured one or the configured pattern covers it. Setup records the subject it wrote, so a live pattern that merely covers it was put there afterwards: "repo:org/repo:*" over a pinned ref admits every ref and event, pull_request from a fork included. A wildcard that is intended belongs in the recorded subject.
+			if s == v.expectedSubject || wildcardMatch(v.expectedSubject, s) {
 				continue
 			}
 			problems = append(problems, fmt.Sprintf(

@@ -260,3 +260,35 @@ func TestAnthropicIsDispatched(t *testing.T) {
 		t.Errorf("got %T, want *AnthropicExchanger", ex)
 	}
 }
+
+// The assertion is single-use, so a failed attempt must not be re-sent: the second request would be refused as jti_reused and mask the real, transient failure.
+func TestAnthropicNeverResendsTheAssertion(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srv.Close()
+
+	_, err := NewAnthropicExchanger(WithAnthropicEndpoint(srv.URL)).Exchange(context.Background(),
+		&core.SourceToken{Kind: core.OIDC, Value: "h.p.s", Audience: "aud"},
+		core.AnthropicTarget{FederationRuleID: "fdrl_x", OrganizationID: "o", ServiceAccountID: "svac_x", TokenAudience: "aud"})
+	if err == nil {
+		t.Fatal("want the 502 surfaced")
+	}
+	if requests != 1 {
+		t.Errorf("assertion sent %d times, want exactly 1", requests)
+	}
+}
+
+// Retry-After is a hint, honoured only up to maxBackoff.
+func TestRetryAfterIsCapped(t *testing.T) {
+	he := &httpError{status: http.StatusTooManyRequests, header: http.Header{"Retry-After": {"3600"}}}
+	if d := backoffFor(time.Millisecond, 1, he); d > maxBackoff {
+		t.Errorf("backoff = %v, want at most %v", d, maxBackoff)
+	}
+	he.header.Set("Retry-After", "1")
+	if d := backoffFor(time.Millisecond, 1, he); d != time.Second {
+		t.Errorf("backoff = %v, want the server's 1s honoured", d)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
+	"github.com/anirudhbiyani/cloud-auth/internal/redact"
 )
 
 // DefaultBaseURL is the Admin API host.
@@ -35,7 +36,14 @@ func WithBaseURL(u string) ClientOption { return func(c *Client) { c.baseURL = u
 func WithToken(t string) ClientOption { return func(c *Client) { c.token = t } }
 
 // WithHTTPClient overrides the HTTP client.
-func WithHTTPClient(h *http.Client) ClientOption { return func(c *Client) { c.http = h } }
+func WithHTTPClient(h *http.Client) ClientOption {
+	return func(c *Client) {
+		// nil keeps the default client rather than arming a panic for the first request.
+		if h != nil {
+			c.http = h
+		}
+	}
+}
 
 // NewClient builds a client; the token comes from ANTHROPIC_AUTH_TOKEN unless given.
 func NewClient(opts ...ClientOption) *Client {
@@ -130,7 +138,8 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return &APIError{Status: resp.StatusCode, Body: string(raw)}
+		// The body ends up in logs and terminals: capped, and scrubbed of anything token-shaped the API may echo back.
+		return &APIError{Status: resp.StatusCode, Body: redact.Body(string(raw), 512)}
 	}
 	if out != nil && len(raw) > 0 {
 		return json.Unmarshal(raw, out)

@@ -73,7 +73,8 @@ exposed two more bugs, both fixed in cloud-auth:
 `aws-lambda-sigv4-to-gcp` pass, `aws-lambda-to-azure-gap` pass (`ErrNoFirstClassPath`),
 `harness fully destroyed`, no `cloud-auth-test` Lambda functions or IAM roles left. That
 run proved the token exchange only. The verifier has since gained a `gcs-get-object` probe
-on every GCP success row; it has not yet been run live.
+on every GCP success row, proven live on 2026-11-23 from EKS and AKS (and from Lambda on
+2026-11-14): each read the probe object with HTTP 200.
 
 **Likely failure to watch for.** The Lambda's CloudWatch log (tail is appended to
 `state/results-aws-lambda.log`) saying `no supported runtime detected` means detection

@@ -324,6 +324,17 @@ func cmdExchange(ctx context.Context, args []string, defaultFormat string) error
 		return fmt.Errorf("--audience is required (pinned per target)")
 	}
 
+	// Checked before anything is minted: a format that cannot carry the credential would otherwise print an empty one.
+	switch *format {
+	case "env", "json":
+	case "credential-process":
+		if target.Cloud() != core.AWS {
+			return fmt.Errorf("--format credential-process is the AWS SDK contract and cannot carry a %s token; use --format json or env", target.Cloud())
+		}
+	default:
+		return fmt.Errorf("unknown --format %q: want env, json or credential-process", *format)
+	}
+
 	// credential-process is the same operation as exchange wearing a different output contract, but a SIEM should be able to tell them apart: one is a person or a script, the other is an SDK refreshing on its own schedule.
 	op := audit.OpExchange
 	if *format == "credential-process" {
@@ -344,15 +355,21 @@ func cmdExchange(ctx context.Context, args []string, defaultFormat string) error
 	aud.with(func(e *audit.Event) { e.STSRequestID = creds.STSRequestID })
 	_ = aud.finish(nil)
 
-	switch *format {
-	case "json", "credential-process":
+	switch {
+	case *format == "env":
+		fmt.Print(formatEnv(creds))
+	case creds.Cloud == core.AWS:
 		out, err := credentialProcessJSON(creds)
 		if err != nil {
 			return err
 		}
 		fmt.Println(string(out))
 	default:
-		fmt.Print(formatEnv(creds))
+		out, err := bearerTokenJSON(creds)
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(out))
 	}
 	return nil
 }

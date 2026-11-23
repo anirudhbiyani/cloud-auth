@@ -117,7 +117,8 @@ func retryAfter(he *httpError) (time.Duration, bool) {
 // backoffFor returns how long to wait before attempt n (1-based).
 func backoffFor(base time.Duration, attempt int, he *httpError) time.Duration {
 	if d, ok := retryAfter(he); ok {
-		return d
+		// The server's hint is honoured up to the cap, never beyond: "Retry-After: 3600" must not park a caller that has no deadline of its own.
+		return min(d, maxBackoff)
 	}
 	if base <= 0 {
 		return 0

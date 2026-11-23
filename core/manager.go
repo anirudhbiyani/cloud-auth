@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -69,12 +70,23 @@ func (m *DefaultManager) Setup(ctx context.Context, spec MechanismSpec, opts Set
 
 	// Store reference in state store (unless dry-run).
 	if !opts.DryRun {
+		// A provider with deterministic IDs returns the same ID on a re-run, where it finds everything in place and so reports having created nothing. Saving that as-is would overwrite the first run's record and orphan what it created; ownership once recorded is kept.
+		if prev, err := m.stateStore.Get(ctx, outputs.Ref.ID); err == nil && prev != nil {
+			outputs.Ref.Owned = outputs.Ref.Owned || prev.Owned
+			for k, v := range prev.ResourceIDs {
+				if strings.HasPrefix(k, "created_") && v == "true" && outputs.Ref.ResourceIDs != nil {
+					outputs.Ref.ResourceIDs[k] = v
+				}
+			}
+		}
 		if err := m.stateStore.Save(ctx, outputs.Ref); err != nil {
 			outputs.Instructions = append(outputs.Instructions, fmt.Sprintf(
 				"WARNING: the resources were created but could not be recorded in the state "+
 					"store: %v. `delete` will refuse to remove them as not-owned; either fix the "+
 					"state store and re-run setup, or delete them manually. Resource IDs: %v",
 				err, outputs.Ref.ResourceIDs))
+			// The outputs are returned WITH the error: the resources exist and the caller needs their IDs, but "created and unrecorded" is not success, and a caller that only checks err must not mistake it for one.
+			return outputs, &StateSaveError{Ref: outputs.Ref, Err: err}
 		}
 	}
 
@@ -167,6 +179,9 @@ func (m *DefaultManager) Delete(ctx context.Context, ref MechanismRef, opts Dele
 		} else if !storedRef.Owned && !opts.Force {
 			return ErrPermission("mechanism not owned by cloud-auth; use Force to override").
 				WithResource("mechanism", ref.ID)
+		} else {
+			// Ownership was established for the STORED record, so that is what gets deleted: the caller's copy carries the same ID but may name other resources.
+			ref = *storedRef
 		}
 	}
 

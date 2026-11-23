@@ -24,6 +24,12 @@ func TestScoreSubject(t *testing.T) {
 		{"all segments wild", "*:*:*", BreadthCritical, "every workload"},
 		{"repo colon star", "repo:*", BreadthCritical, "every repository of every organisation"},
 		{"wildcard leading segment", "*:myorg/myrepo:ref:refs/heads/main", BreadthCritical, "any tenant"},
+		{"wildcard owner and repo", "repo:*/*:*", BreadthCritical, "organisations other than yours"},
+		{"wildcard owner segment", "repo:*:*", BreadthCritical, "organisations other than yours"},
+		{"wildcard owner, ref pinned", "repo:*/*:ref:refs/heads/main", BreadthCritical, "organisations other than yours"},
+		{"wildcard owner, repo pinned", "repo:*/myrepo:ref:refs/heads/main", BreadthCritical, "organisations other than yours"},
+		{"owner prefix wildcard", "repo:myorg*/myrepo:ref:refs/heads/main", BreadthCritical, "organisations other than yours"},
+		{"gitlab wildcard group", "project_path:*:ref_type:branch:ref:main", BreadthCritical, "organisations other than yours"},
 
 		// High: every repo in an org, every ServiceAccount in a cluster.
 		{"every repo in an org", "repo:myorg/*", BreadthHigh, "organisation"},

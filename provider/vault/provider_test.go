@@ -23,6 +23,11 @@ type fakeVault struct {
 	awsCreds      *AWSCredentials
 	genCredsErr   error
 	writePolicyOK bool
+	roles         []string // what ListRoleNames reports as still on the mount
+}
+
+func (f *fakeVault) ListRoleNames(context.Context, string) ([]string, error) {
+	return f.roles, nil
 }
 
 func newFakeVault() *fakeVault {
@@ -376,5 +381,49 @@ func TestVaultDryRunNeedsNoClient(t *testing.T) {
 	}
 	if out == nil || out.Values["plan"] == "" {
 		t.Errorf("a dry run should describe a plan, got %+v", out)
+	}
+}
+
+// The role is the trust. A refused delete must surface, not be reported as a successful Delete with the role still live.
+func TestVaultDeleteReportsARefusedRoleDelete(t *testing.T) {
+	f := newFakeVault()
+	f.deleteErrs["delete-jwt-role"] = errors.New("403 permission denied")
+	ref := core.MechanismRef{Owned: true, ResourceIDs: map[string]string{
+		"auth_path": "jwt-github", "role_name": "r", "auth_type": "jwt",
+	}}
+	if err := New(WithVaultClient(f)).Delete(context.Background(), ref, core.DeleteOptions{}); err == nil {
+		t.Error("Delete succeeded although the role could not be deleted")
+	}
+	if contains(f.order, "disable-auth") {
+		t.Errorf("Delete went on to disable the mount; calls = %v", f.order)
+	}
+}
+
+// Unmounting removes every role on the mount, so it happens only when none is left.
+func TestVaultDeleteKeepsAMountOtherRolesUse(t *testing.T) {
+	f := newFakeVault()
+	f.roles = []string{"another-teams-role"}
+	ref := core.MechanismRef{Owned: true, ResourceIDs: map[string]string{
+		"auth_path": "jwt-github", "role_name": "r", "auth_type": "jwt",
+	}}
+	if err := New(WithVaultClient(f)).Delete(context.Background(), ref, core.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if contains(f.order, "disable-auth") {
+		t.Errorf("disabled a mount that still carries %v; calls = %v", f.roles, f.order)
+	}
+}
+
+// A "#" in a role name must stay part of the name: unescaped it truncates the path, and a delete of "prod#-staging" becomes a delete of "prod".
+func TestVaultPathsEscapeNames(t *testing.T) {
+	if got, want := authRolePath("jwt/github", "prod#-staging"), "auth/jwt/github/role/prod%23-staging"; got != want {
+		t.Errorf("authRolePath = %q, want %q", got, want)
+	}
+	if got, want := mountPath("/jwt/git?hub/"), "jwt/git%3Fhub"; got != want {
+		t.Errorf("mountPath = %q, want %q", got, want)
+	}
+	spec := &VaultBrokerSpec{VaultAddress: "https://v", AuthMethodPath: "jwt/../sys", AuthMethodType: "jwt", RoleName: "r", JWTRole: &JWTRole{}}
+	if err := spec.Validate(); err == nil {
+		t.Error("a mount path with a dot segment validated")
 	}
 }

@@ -25,6 +25,18 @@ func credentialProcessJSON(c *core.Credentials) ([]byte, error) {
 	return json.Marshal(out)
 }
 
+// bearerTokenJSON renders a bearer credential (GCP, Azure, Anthropic, OpenAI) as JSON. The credential_process shape has no field for one.
+func bearerTokenJSON(c *core.Credentials) ([]byte, error) {
+	out := map[string]any{
+		"cloud":        string(c.Cloud),
+		"access_token": c.Reveal().AccessToken,
+	}
+	if !c.Expiry.IsZero() {
+		out["expiry"] = c.Expiry.UTC().Format(time.RFC3339)
+	}
+	return json.Marshal(out)
+}
+
 // formatEnv renders shell export lines for the credentials.
 func formatEnv(c *core.Credentials) string {
 	plain := c.Reveal()

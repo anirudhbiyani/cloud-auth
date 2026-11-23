@@ -110,7 +110,7 @@ func setupApp(t *testing.T, g *recordingGraph, a ARMClient, spec *core.AzureFede
 
 // A live re-run created a second registration with the same display name, and the first run's cleanup then left it behind.
 func TestSetupAppRegistrationReusesAnExistingApp(t *testing.T) {
-	g := &recordingGraph{listed: []*Application{{ID: "obj-0", AppID: "client-0", DisplayName: "cloud-auth-deploy"}}}
+	g := &recordingGraph{listed: []*Application{{ID: "obj-0", AppID: "client-0", DisplayName: "cloud-auth-deploy", Tags: []string{cloudAuthAppTag}}}}
 	out, err := setupApp(t, g, &recordingARM{}, appSpec(nil), core.SetupOptions{})
 	if err != nil {
 		t.Fatalf("Setup: %v", err)
@@ -129,9 +129,12 @@ func TestSetupAppRegistrationReusesAnExistingApp(t *testing.T) {
 
 	// Second re-run: the credential exists too. Graph refuses a duplicate name, so it has to be found, not created.
 	g = &recordingGraph{
-		listed: []*Application{{ID: "obj-0", AppID: "client-0", DisplayName: "cloud-auth-deploy"}},
+		listed: []*Application{{ID: "obj-0", AppID: "client-0", DisplayName: "cloud-auth-deploy", Tags: []string{cloudAuthAppTag}}},
 		sp:     &ServicePrincipal{ID: "sp-0", AppID: "client-0"},
-		ficsOn: []*FederatedIdentityCredential{{ID: "fic-0", Name: "github-main"}},
+		ficsOn: []*FederatedIdentityCredential{{
+			ID: "fic-0", Name: "github-main", Issuer: appSpec(nil).Issuer, Subject: appSpec(nil).Subject,
+			Audiences: []string{"api://AzureADTokenExchange"},
+		}},
 	}
 	out, err = setupApp(t, g, &recordingARM{}, appSpec(nil), core.SetupOptions{})
 	if err != nil {
@@ -428,4 +431,31 @@ func (c *fakeTokenClient) GetManagedIdentityToken(_ context.Context, in *GetMana
 		return nil, c.err
 	}
 	return &GetManagedIdentityTokenOutput{AccessToken: c.token, ExpiresOn: c.expires}, nil
+}
+
+// A display name is predictable and anyone who can register an application can take it first. Only an application this tool tagged is adopted by name.
+func TestSetupAppRegistrationRefusesAnUntaggedAppOfTheSameName(t *testing.T) {
+	g := &recordingGraph{listed: []*Application{{ID: "obj-x", AppID: "client-x", DisplayName: "cloud-auth-deploy"}}}
+	if _, err := setupApp(t, g, &recordingARM{}, appSpec(nil), core.SetupOptions{}); err == nil {
+		t.Fatal("Setup adopted an application cloud-auth did not create")
+	}
+	if len(g.created) != 0 {
+		t.Errorf("created %v on an application that was refused", g.created)
+	}
+}
+
+// A credential of the same name that trusts a different subject must not be passed off as this spec's.
+func TestSetupAppRegistrationRefusesADifferingCredentialOfTheSameName(t *testing.T) {
+	g := &recordingGraph{
+		listed: []*Application{{ID: "obj-0", AppID: "client-0", DisplayName: "cloud-auth-deploy", Tags: []string{cloudAuthAppTag}}},
+		sp:     &ServicePrincipal{ID: "sp-0", AppID: "client-0"},
+		ficsOn: []*FederatedIdentityCredential{{
+			ID: "fic-0", Name: "github-main", Issuer: appSpec(nil).Issuer, Subject: "repo:someone/else:ref:refs/heads/main",
+			Audiences: []string{"api://AzureADTokenExchange"},
+		}},
+	}
+	_, err := setupApp(t, g, &recordingARM{}, appSpec(nil), core.SetupOptions{})
+	if err == nil || !strings.Contains(err.Error(), "differs from the spec") {
+		t.Fatalf("Setup err = %v, want a conflict", err)
+	}
 }

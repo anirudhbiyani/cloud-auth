@@ -31,6 +31,23 @@ func TestAWSSpecRequiresSubjectScope(t *testing.T) {
 			func(s *AWSRoleTrustOIDCSpec) { s.AllowUnscopedSubject = true },
 			"requires unscoped_justification",
 		},
+		// The bar is the breadth score, not a list of spellings: these leave the tenant open just as "*" does.
+		{"any-repository subject is rejected", func(s *AWSRoleTrustOIDCSpec) { s.Subject = "repo:*" }, "admits any workload"},
+		{"wildcard owner is rejected", func(s *AWSRoleTrustOIDCSpec) { s.Subject = "repo:*/*:ref:refs/heads/main" }, "admits any workload"},
+		{
+			"a tenant-open subject with the opt-in but no justification is rejected",
+			func(s *AWSRoleTrustOIDCSpec) { s.Subject = "repo:*"; s.AllowUnscopedSubject = true },
+			"requires unscoped_justification",
+		},
+		{
+			"a tenant-open subject with the opt-in and a justification is accepted",
+			func(s *AWSRoleTrustOIDCSpec) {
+				s.Subject = "repo:*"
+				s.AllowUnscopedSubject = true
+				s.UnscopedJustification = "public read-only bucket"
+			},
+			"",
+		},
 		{
 			"a real subject is accepted",
 			func(s *AWSRoleTrustOIDCSpec) { s.Subject = "repo:myorg/myrepo:ref:refs/heads/main" },

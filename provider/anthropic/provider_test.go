@@ -332,3 +332,41 @@ func TestSpecValidation(t *testing.T) {
 		}
 	}
 }
+
+// A rule of the same name with a broader match must not be reused as if it were this spec's.
+func TestSetupRefusesAnExistingRuleThatDiffers(t *testing.T) {
+	f := &fakeAdmin{}
+	p := newProvider(t, f)
+	if _, err := p.Setup(context.Background(), spec(), core.SetupOptions{}); err != nil {
+		t.Fatalf("first setup: %v", err)
+	}
+	// An identical re-run reuses the rule.
+	if _, err := p.Setup(context.Background(), spec(), core.SetupOptions{}); err != nil {
+		t.Fatalf("identical re-run: %v", err)
+	}
+
+	f.mu.Lock()
+	f.rules[0].Match.SubjectPrefix = "repo:"
+	f.mu.Unlock()
+	_, err := p.Setup(context.Background(), spec(), core.SetupOptions{})
+	if err == nil || !strings.Contains(err.Error(), "differs from the spec") {
+		t.Fatalf("Setup err = %v, want a conflict naming the difference", err)
+	}
+}
+
+// An error body is capped and scrubbed before it becomes an error string.
+func TestAPIErrorBodyIsRedactedAndCapped(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"echo":"Bearer sk-ant-oat01-` + strings.Repeat("A", 60) + `","pad":"` + strings.Repeat("x ", 100_000) + `"}`))
+	}))
+	defer srv.Close()
+
+	_, err := NewClient(WithBaseURL(srv.URL), WithToken("tok")).ListIssuers(context.Background())
+	if err == nil {
+		t.Fatal("want the 400")
+	}
+	if msg := err.Error(); len(msg) > 2048 || strings.Contains(msg, strings.Repeat("A", 60)) {
+		t.Errorf("error is %d bytes and/or carries the echoed token: %.200s", len(msg), msg)
+	}
+}

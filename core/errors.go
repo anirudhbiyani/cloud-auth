@@ -250,3 +250,20 @@ func (e *RollbackError) Error() string {
 func (e *RollbackError) Unwrap() error {
 	return e.OriginalError
 }
+
+// StateSaveError reports that Setup created the mechanism's resources but could not record them in the state store. Setup returns it together with the Outputs, which stay valid.
+type StateSaveError struct {
+	// Ref identifies what was created, for a retry of the save or a manual cleanup.
+	Ref MechanismRef
+	// Err is the state store's failure.
+	Err error
+}
+
+// Error implements the error interface.
+func (e *StateSaveError) Error() string {
+	return fmt.Sprintf("mechanism %s was created but could not be recorded in the state store "+
+		"(delete will refuse it as not-owned until it is): %v", e.Ref.ID, e.Err)
+}
+
+// Unwrap returns the state store's failure.
+func (e *StateSaveError) Unwrap() error { return e.Err }

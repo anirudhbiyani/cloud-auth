@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"net"
 	neturl "net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -294,7 +296,6 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 	}
 
 	var plan core.Plan
-	var createdResources []string
 	var oidcProviderARN string
 
 	// Determine role name
@@ -303,6 +304,9 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 		parts := strings.Split(spec.RoleARN, "/")
 		roleName = parts[len(parts)-1]
 	}
+
+	// What THIS run created, recorded in the ref so Delete removes only that: a role or OIDC provider that was already there is someone else's.
+	var createdOIDCProvider, createdRole, trustUpdated bool
 
 	// Step 1: Handle OIDC provider
 	switch {
@@ -349,8 +353,20 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 						WithCause(err).WithProvider(core.AWS)
 				}
 				oidcProviderARN = arn
-				createdResources = append(createdResources, oidcProviderARN)
+				createdOIDCProvider = true
 			}
+		}
+	}
+
+	// A provider this run did not create is used as it is. If it does not list the spec's audience, STS rejects every token and setup would report success on a trust nothing can use.
+	if oidcProviderARN != "" && !createdOIDCProvider && p.client != nil {
+		if live, err := p.client.GetOpenIDConnectProvider(ctx, oidcProviderARN); err == nil && live != nil &&
+			!slices.Contains(live.ClientIDList, spec.Audience) {
+			return nil, core.ErrValidation(fmt.Sprintf(
+				"existing OIDC provider does not list audience %q (it has %q)", spec.Audience, live.ClientIDList)).
+				WithProvider(core.AWS).WithResource("iam:oidc-provider", oidcProviderARN).
+				WithDetail("hint", "add it: aws iam add-client-id-to-open-id-connect-provider --open-id-connect-provider-arn "+
+					oidcProviderARN+" --client-id "+spec.Audience)
 		}
 	}
 
@@ -405,6 +421,45 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 				WithDetail("hint", "Configure AWS credentials (env, shared config, or SSO) or use --dry-run")
 		}
 
+		// rollback undoes what THIS run did, in reverse, and returns the failure to report: a created role (detached first, or IAM refuses the delete), a replaced trust policy, policies attached to a role that was already there, a created OIDC provider.
+		var attachedNow []string
+		rollback := func(failure error) error {
+			// The failure may be the caller's context ending; cleanup must still run.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			var errs []error
+			var cleaned, orphaned []string
+			note := func(resource string, err error) {
+				if err != nil && !isNotFoundError(err) {
+					errs = append(errs, err)
+					orphaned = append(orphaned, resource)
+					return
+				}
+				cleaned = append(cleaned, resource)
+			}
+			switch {
+			case createdRole:
+				note("iam:role/"+roleName, p.deleteOwnedRole(ctx, roleName))
+			case roleExists && existingRole != nil:
+				for _, arn := range attachedNow {
+					note("iam:policy-attachment/"+arn, p.client.DetachRolePolicy(ctx, roleName, arn))
+				}
+				if prev := existingRole.AssumeRolePolicyDocument; prev != "" && trustUpdated {
+					note("iam:role-trust-policy/"+roleName, p.client.UpdateAssumeRolePolicy(ctx, roleName, prev))
+				}
+			}
+			if createdOIDCProvider {
+				note(oidcProviderARN, p.client.DeleteOpenIDConnectProvider(ctx, oidcProviderARN))
+			}
+			if len(errs) == 0 {
+				return failure
+			}
+			return &core.RollbackError{
+				OriginalError: failure, RollbackErrors: errs,
+				CleanedResources: cleaned, OrphanedResources: orphaned,
+			}
+		}
+
 		// Build trust policy
 		trustPolicy, err := buildTrustPolicy(oidcProviderARN, spec)
 		if err != nil {
@@ -421,6 +476,7 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 				return nil, core.ErrPermission("failed to update role trust policy").
 					WithCause(err).WithResource("iam:role", roleName)
 			}
+			trustUpdated = true
 			roleARN = existingRole.ARN
 		} else {
 			// Create role
@@ -443,41 +499,26 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 				Tags:                     mergeTags(spec.Tags, opts.Tags),
 			})
 			if err != nil {
-				// Rollback: delete OIDC provider if we created it
-				if len(createdResources) > 0 {
-					for _, res := range createdResources {
-						_ = p.client.DeleteOpenIDConnectProvider(ctx, res)
-					}
-				}
-				return nil, core.ErrPermission("failed to create role").
-					WithCause(err).WithResource("iam:role", roleName)
+				return nil, rollback(core.ErrPermission("failed to create role").
+					WithCause(err).WithResource("iam:role", roleName))
 			}
 			roleARN = role.ARN
-			createdResources = append(createdResources, roleARN)
+			createdRole = true
 		}
 
 		// Step 3: Attach policies
 		for _, policyARN := range spec.PolicyARNs {
 			if err := p.client.AttachRolePolicy(ctx, roleName, policyARN); err != nil {
-				// Rollback on error
-				rollbackErr := p.rollback(ctx, createdResources, roleExists)
-				return nil, &core.RollbackError{
-					OriginalError:     core.ErrPermission("failed to attach policy").WithCause(err),
-					RollbackErrors:    rollbackErr,
-					CleanedResources:  nil, // Would be populated by rollback
-					OrphanedResources: createdResources,
-				}
+				return nil, rollback(core.ErrPermission("failed to attach policy").
+					WithCause(err).WithResource("iam:policy", policyARN))
 			}
+			attachedNow = append(attachedNow, policyARN)
 		}
 
 		// Step 4: Add inline policy if specified
 		if spec.InlinePolicy != "" {
 			if err := p.client.PutRolePolicy(ctx, roleName, "cloud-auth-inline-policy", spec.InlinePolicy); err != nil {
-				rollbackErr := p.rollback(ctx, createdResources, roleExists)
-				return nil, &core.RollbackError{
-					OriginalError:  core.ErrPermission("failed to add inline policy").WithCause(err),
-					RollbackErrors: rollbackErr,
-				}
+				return nil, rollback(core.ErrPermission("failed to add inline policy").WithCause(err))
 			}
 		}
 	}
@@ -489,6 +530,12 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 	}
 	if oidcProviderARN != "" {
 		resourceIDs["oidc_provider_arn"] = oidcProviderARN
+	}
+	resourceIDs["created_role"] = strconv.FormatBool(createdRole)
+	resourceIDs["created_oidc_provider"] = strconv.FormatBool(createdOIDCProvider)
+	if roleExists && existingRole != nil && existingRole.AssumeRolePolicyDocument != "" {
+		// Setup replaced this; Delete puts it back instead of deleting a role it did not create.
+		resourceIDs["previous_trust_policy"] = existingRole.AssumeRolePolicyDocument
 	}
 	// Persist what the trust was SUPPOSED to be, so a later Validate can compare the live policy against the original intent.
 	if spec.OIDCProviderURL != "" {
@@ -616,7 +663,61 @@ func (p *Provider) deleteRoleTrustOIDC(ctx context.Context, ref core.MechanismRe
 		return nil // Would just return the plan
 	}
 
-	// Step 1: Detach all managed policies
+	// Only a role this tool created is deleted. Refs written before created_role was recorded fall back to the managed-by tag CreateRole stamps.
+	created, recorded := ref.ResourceIDs["created_role"]
+	ownRole := created == "true"
+	if !recorded {
+		role, err := p.client.GetRole(ctx, roleName)
+		switch {
+		case err == nil:
+			ownRole = role != nil && role.Tags["managed-by"] == "cloud-auth"
+		case isNotFoundError(err):
+			ownRole = true // already gone; the deletes below are idempotent
+		default:
+			return core.ErrPermission("could not determine whether role was created by cloud-auth").
+				WithCause(err).WithResource("iam:role", roleName)
+		}
+	}
+
+	switch prev := ref.ResourceIDs["previous_trust_policy"]; {
+	case ownRole:
+		if err := p.deleteOwnedRole(ctx, roleName); err != nil {
+			return err
+		}
+	case prev != "":
+		if err := p.client.UpdateAssumeRolePolicy(ctx, roleName, prev); err != nil && !isNotFoundError(err) {
+			return core.ErrPermission("failed to restore the role's previous trust policy").
+				WithCause(err).WithResource("iam:role", roleName)
+		}
+	default:
+		// Succeeding here would report "deleted" while the trust stays live.
+		return core.ErrValidation("role was not created by cloud-auth and its previous trust policy was not recorded; remove the federated statement from the role's trust policy manually").
+			WithResource("iam:role", roleName).WithProvider(core.AWS)
+	}
+
+	// The OIDC provider goes only if this mechanism created it and no other role still trusts it: it is account-wide, and later mechanisms reuse it.
+	oidcARN := ref.ResourceIDs["oidc_provider_arn"]
+	if oidcARN == "" || ref.ResourceIDs["created_oidc_provider"] != "true" {
+		return nil
+	}
+	roles, err := p.client.ListRoles(ctx)
+	if err != nil {
+		return nil // cannot prove it is unused; an orphaned provider is harmless, a deleted shared one is not
+	}
+	for _, r := range roles {
+		if r != nil && strings.Contains(r.AssumeRolePolicyDocument, oidcARN) {
+			return nil
+		}
+	}
+	if err := p.client.DeleteOpenIDConnectProvider(ctx, oidcARN); err != nil && !isNotFoundError(err) {
+		return core.ErrPermission("failed to delete OIDC provider").
+			WithCause(err).WithResource("iam:oidc-provider", oidcARN)
+	}
+	return nil
+}
+
+// deleteOwnedRole detaches and deletes everything on a role this tool created, then the role.
+func (p *Provider) deleteOwnedRole(ctx context.Context, roleName string) error {
 	attachedPolicies, err := p.client.ListAttachedRolePolicies(ctx, roleName)
 	if err == nil {
 		for _, policyARN := range attachedPolicies {
@@ -627,7 +728,6 @@ func (p *Provider) deleteRoleTrustOIDC(ctx context.Context, ref core.MechanismRe
 		}
 	}
 
-	// Step 2: Delete all inline policies
 	inlinePolicies, err := p.client.ListRolePolicies(ctx, roleName)
 	if err == nil {
 		for _, policyName := range inlinePolicies {
@@ -638,27 +738,10 @@ func (p *Provider) deleteRoleTrustOIDC(ctx context.Context, ref core.MechanismRe
 		}
 	}
 
-	// Step 3: Delete the role
-	if err := p.client.DeleteRole(ctx, roleName); err != nil {
-		// Check if already deleted (idempotent)
-		if !isNotFoundError(err) {
-			return core.ErrPermission("failed to delete role").
-				WithCause(err).WithResource("iam:role", roleName)
-		}
+	if err := p.client.DeleteRole(ctx, roleName); err != nil && !isNotFoundError(err) {
+		return core.ErrPermission("failed to delete role").
+			WithCause(err).WithResource("iam:role", roleName)
 	}
-
-	// Step 4: Optionally delete OIDC provider if owned
-	if ref.Owned {
-		if oidcARN := ref.ResourceIDs["oidc_provider_arn"]; oidcARN != "" {
-			if err := p.client.DeleteOpenIDConnectProvider(ctx, oidcARN); err != nil {
-				if !isNotFoundError(err) {
-					return core.ErrPermission("failed to delete OIDC provider").
-						WithCause(err).WithResource("iam:oidc-provider", oidcARN)
-				}
-			}
-		}
-	}
-
 	return nil
 }
 
@@ -773,24 +856,6 @@ func oidcProviderHost(u string) string {
 	u = strings.TrimPrefix(u, "https://")
 	u = strings.TrimPrefix(u, "http://")
 	return strings.TrimSuffix(u, "/")
-}
-
-func (p *Provider) rollback(ctx context.Context, resources []string, roleExisted bool) []error {
-	var errors []error
-	for _, res := range resources {
-		if strings.Contains(res, ":oidc-provider/") {
-			if err := p.client.DeleteOpenIDConnectProvider(ctx, res); err != nil {
-				errors = append(errors, err)
-			}
-		} else if strings.Contains(res, ":role/") && !roleExisted {
-			parts := strings.Split(res, "/")
-			roleName := parts[len(parts)-1]
-			if err := p.client.DeleteRole(ctx, roleName); err != nil {
-				errors = append(errors, err)
-			}
-		}
-	}
-	return errors
 }
 
 // oidcConditionPrefix returns the IAM condition-key prefix for an OIDC issuer: the provider NAME (host plus any path), with the scheme stripped.

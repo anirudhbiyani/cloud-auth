@@ -6,7 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -427,8 +431,17 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 	// Step 2: Create or update provider.
 	var providerExists bool
 	if p.wifClient != nil {
-		_, err := p.wifClient.GetWorkloadIdentityPoolProvider(ctx, providerName)
+		live, err := p.wifClient.GetWorkloadIdentityPoolProvider(ctx, providerName)
 		providerExists = err == nil
+		// A provider that is already there is reused as-is, so it must be the trust the spec asks for: binding the service account to a provider with another issuer or condition hands it to someone else's workloads.
+		if providerExists && live != nil && !opts.Force {
+			if diff := providerMismatch(live, spec); diff != "" {
+				return nil, core.ErrValidation("workload identity provider already exists and differs from the spec: "+diff).
+					WithProvider(core.GCP).
+					WithResource("workload-identity-provider", providerName).
+					WithDetail("hint", "choose a different provider id (for Kubernetes, set a distinct cluster name), or pass Force to reuse the existing provider unchanged")
+			}
+		}
 	}
 
 	if !providerExists {
@@ -488,6 +501,31 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 		}
 	}
 
+	// A failure from here on must take the pool and provider this run created with it: a live run left an ACTIVE pool behind when the binding was refused. A dry run created nothing.
+	rollback := func(failure error) error {
+		// The failure may BE the caller's context ending; cleanup must still run.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		var errs []error
+		var orphaned []string
+		if !providerExists && !opts.DryRun && p.wifClient != nil {
+			if err := p.wifClient.DeleteWorkloadIdentityPoolProvider(ctx, providerName); err != nil {
+				errs = append(errs, err)
+				orphaned = append(orphaned, providerName)
+			}
+		}
+		if createdPool && p.wifClient != nil {
+			if err := p.wifClient.DeleteWorkloadIdentityPool(ctx, poolName); err != nil {
+				errs = append(errs, err)
+				orphaned = append(orphaned, poolName)
+			}
+		}
+		if len(errs) > 0 {
+			return &core.RollbackError{OriginalError: failure, RollbackErrors: errs, OrphanedResources: orphaned}
+		}
+		return failure
+	}
+
 	// Step 3: Create service account if requested
 	if spec.CreateServiceAccount {
 		saEmail := spec.ServiceAccountEmail
@@ -516,8 +554,8 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 			if !opts.DryRun && p.iamClient != nil {
 				_, err := p.iamClient.CreateServiceAccount(ctx, spec.ProjectID, accountID, "Cloud-auth managed SA")
 				if err != nil {
-					return nil, core.ErrPermission("failed to create service account").
-						WithCause(err).WithProvider(core.GCP)
+					return nil, rollback(core.ErrPermission("failed to create service account").
+						WithCause(err).WithProvider(core.GCP))
 				}
 			}
 		}
@@ -538,28 +576,6 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 	if !opts.DryRun && p.iamClient != nil {
 		// Get current policy
 		saResource := fmt.Sprintf("projects/%s/serviceAccounts/%s", spec.ProjectID, spec.ServiceAccountEmail)
-		// A failure here must take the pool and provider this run created with it: a live run left an ACTIVE pool behind when the binding was refused.
-		rollback := func(failure error) error {
-			var errs []error
-			var orphaned []string
-			if !providerExists {
-				if err := p.wifClient.DeleteWorkloadIdentityPoolProvider(ctx, providerName); err != nil {
-					errs = append(errs, err)
-					orphaned = append(orphaned, providerName)
-				}
-			}
-			if createdPool {
-				if err := p.wifClient.DeleteWorkloadIdentityPool(ctx, poolName); err != nil {
-					errs = append(errs, err)
-					orphaned = append(orphaned, poolName)
-				}
-			}
-			if len(errs) > 0 {
-				return &core.RollbackError{OriginalError: failure, RollbackErrors: errs, OrphanedResources: orphaned}
-			}
-			return failure
-		}
-
 		policy, err := p.iamClient.GetIAMPolicy(ctx, saResource)
 		if err != nil {
 			return nil, rollback(core.ErrPermission("failed to get service account IAM policy").WithCause(err))
@@ -605,6 +621,9 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 		"service_account_email": spec.ServiceAccountEmail,
 		"project_id":            spec.ProjectID,
 		"project_number":        spec.ProjectNumber,
+		// What THIS run created and granted, so Delete removes exactly that and not a pool or members other mechanisms share.
+		"created_pool":         strconv.FormatBool(createdPool),
+		"impersonation_member": spec.ImpersonationPrincipal(poolName),
 	}
 
 	// Record what the trust was SUPPOSED to be so a later Validate can compare the live provider against the original intent (a widened attribute condition or a repointed issuer is otherwise undetectable).
@@ -616,9 +635,6 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 	}
 	if spec.AttributeCondition != "" {
 		resourceIDs["expected_attribute_condition"] = spec.AttributeCondition
-	}
-	if len(spec.ServiceAccountRoles) > 0 {
-		resourceIDs["expected_roles"] = strings.Join(spec.ServiceAccountRoles, ",")
 	}
 
 	ref := core.CreateMechanismRef(core.MechanismGCPWorkloadIdentityPool, core.GCP, resourceIDs)
@@ -647,6 +663,7 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 			"credentials_config": credentialsConfig,
 			"impersonate_sa":     spec.ServiceAccountEmail,
 		},
+		Instructions: roleGrantInstructions(spec),
 	}, nil
 }
 
@@ -693,11 +710,12 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 			validators = append(validators, core.NewSubjectBreadthValidator(p))
 		}
 
-		if raw := ref.ResourceIDs["expected_roles"]; raw != "" && saEmail != "" {
-			validators = append(validators, core.NewPermissionsValidator(
-				strings.Split(raw, ","),
-				core.WithGrantedPolicySource(p)))
+		// The literal-based match above cannot see a condition rewritten around the same literal (`… || true`); the recorded condition is compared whole.
+		if cond, ok := ref.ResourceIDs["expected_attribute_condition"]; ok && providerName != "" {
+			validators = append(validators, &attributeConditionValidator{client: p.wifClient, name: providerName, expected: cond})
 		}
+
+		// expected_roles in older refs is deliberately not checked: Setup never granted those roles (see roleGrantInstructions), so the check could only ever fail.
 
 		// An aws-type provider records no issuer, and both checks report skipped for it rather than inventing one.
 		validators = append(validators,
@@ -733,27 +751,22 @@ func (p *Provider) deleteWorkloadIdentityPool(ctx context.Context, ref core.Mech
 		return err
 	}
 
-	// Delete in reverse order: binding -> provider -> pool -> optionally SA
-
-	// Step 0: Revoke impersonation first. Setup added a workloadIdentityUser member for this pool on the service account, and a live run left those behind: a soft-deleted pool can be undeleted, and the member would be live again.
 	poolName := ref.ResourceIDs["pool_name"]
-	if sa := ref.ResourceIDs["service_account_email"]; sa != "" && poolName != "" {
-		if err := p.requireClients(ctx, false, true); err != nil {
-			return err
-		}
-		saResource := fmt.Sprintf("projects/%s/serviceAccounts/%s", ref.ResourceIDs["project_id"], sa)
-		policy, err := p.iamClient.GetIAMPolicy(ctx, saResource)
-		if err != nil && !isNotFoundError(err) {
-			return core.ErrPermission("failed to get service account IAM policy").WithCause(err)
-		}
-		if policy != nil && removePoolMembers(policy, poolName) {
-			if err := p.iamClient.SetIAMPolicy(ctx, saResource, policy); err != nil {
-				return core.ErrPermission("failed to revoke impersonation on the service account").WithCause(err)
-			}
+
+	// These go into request paths. A ref is data, and one naming a service account or another API's resource here must not turn Delete into a delete of that.
+	if poolName != "" && !poolNameRE.MatchString(poolName) {
+		return core.ErrValidation(fmt.Sprintf("pool_name %q is not a workload identity pool resource name", poolName)).WithProvider(core.GCP)
+	}
+	if pn := ref.ResourceIDs["provider_name"]; pn != "" && (!providerNameRE.MatchString(pn) || !strings.HasPrefix(pn, poolName+"/providers/")) {
+		return core.ErrValidation(fmt.Sprintf("provider_name %q is not a provider of pool %q", pn, poolName)).WithProvider(core.GCP)
+	}
+	if sa := ref.ResourceIDs["service_account_email"]; sa != "" {
+		if err := core.ValidateGCPServiceAccountEmail(sa); err != nil {
+			return core.ErrValidation(err.Error()).WithProvider(core.GCP)
 		}
 	}
 
-	// Step 1: Delete provider
+	// Step 1: Delete this mechanism's provider.
 	if providerName := ref.ResourceIDs["provider_name"]; providerName != "" {
 		if err := p.wifClient.DeleteWorkloadIdentityPoolProvider(ctx, providerName); err != nil {
 			if !isNotFoundError(err) {
@@ -762,13 +775,52 @@ func (p *Provider) deleteWorkloadIdentityPool(ctx context.Context, ref core.Mech
 		}
 	}
 
-	// Step 2: Delete pool (if owned)
-	if ref.Owned {
-		if poolName := ref.ResourceIDs["pool_name"]; poolName != "" {
-			if err := p.wifClient.DeleteWorkloadIdentityPool(ctx, poolName); err != nil {
-				if !isNotFoundError(err) {
-					return core.ErrPermission("failed to delete workload identity pool").WithCause(err)
-				}
+	// A pool is shared when other providers still live in it (one pool per cluster, one provider per ServiceAccount): then neither the pool nor pool-wide members are this mechanism's to remove.
+	shared := false
+	if poolName != "" {
+		others, err := p.wifClient.ListWorkloadIdentityPoolProviders(ctx, poolName)
+		if err != nil && !isNotFoundError(err) {
+			return core.ErrPermission("failed to list the pool's remaining providers").WithCause(err)
+		}
+		for _, o := range others {
+			if o != nil && o.State != "DELETED" {
+				shared = true
+				break
+			}
+		}
+	}
+
+	// Step 2: Revoke the impersonation Setup granted; a soft-deleted pool can be undeleted, and a member left behind would be live again. Refs written before the member was recorded fall back to every member of the pool, which is only safe once the pool is empty.
+	member, recorded := ref.ResourceIDs["impersonation_member"]
+	var drop func(m string) bool
+	switch {
+	case recorded && !(shared && strings.HasSuffix(member, "/"+poolName+"/*")):
+		drop = func(m string) bool { return m == member }
+	case !recorded && !shared:
+		drop = func(m string) bool { return strings.Contains(m, "/"+poolName+"/") }
+	}
+	if sa := ref.ResourceIDs["service_account_email"]; sa != "" && poolName != "" && drop != nil {
+		if err := p.requireClients(ctx, false, true); err != nil {
+			return err
+		}
+		saResource := fmt.Sprintf("projects/%s/serviceAccounts/%s", ref.ResourceIDs["project_id"], sa)
+		policy, err := p.iamClient.GetIAMPolicy(ctx, saResource)
+		if err != nil && !isNotFoundError(err) {
+			return core.ErrPermission("failed to get service account IAM policy").WithCause(err)
+		}
+		if policy != nil && removeMembers(policy, drop) {
+			if err := p.iamClient.SetIAMPolicy(ctx, saResource, policy); err != nil {
+				return core.ErrPermission("failed to revoke impersonation on the service account").WithCause(err)
+			}
+		}
+	}
+
+	// Step 3: Delete the pool only if this mechanism created it and nothing else uses it. Older refs did not record who created the pool; for those, Owned is all there is.
+	created, known := ref.ResourceIDs["created_pool"]
+	if poolName != "" && !shared && (created == "true" || (!known && ref.Owned)) {
+		if err := p.wifClient.DeleteWorkloadIdentityPool(ctx, poolName); err != nil {
+			if !isNotFoundError(err) {
+				return core.ErrPermission("failed to delete workload identity pool").WithCause(err)
 			}
 		}
 	}
@@ -778,15 +830,15 @@ func (p *Provider) deleteWorkloadIdentityPool(ctx context.Context, ref core.Mech
 	return nil
 }
 
-// removePoolMembers drops every member that federates through poolName from the policy's workloadIdentityUser bindings, reporting whether anything changed.
-func removePoolMembers(policy *IAMPolicy, poolName string) bool {
+// removeMembers drops the workloadIdentityUser members drop selects, reporting whether anything changed.
+func removeMembers(policy *IAMPolicy, drop func(member string) bool) bool {
 	changed := false
 	kept := policy.Bindings[:0]
 	for _, b := range policy.Bindings {
 		if b.Role == "roles/iam.workloadIdentityUser" {
 			members := b.Members[:0]
 			for _, m := range b.Members {
-				if strings.Contains(m, "/"+poolName+"/") {
+				if drop(m) {
 					changed = true
 					continue
 				}
@@ -801,6 +853,38 @@ func removePoolMembers(policy *IAMPolicy, poolName string) bool {
 	}
 	policy.Bindings = kept
 	return changed
+}
+
+// providerMismatch describes how a live provider differs from the trust the spec asks for, or returns "" when reusing it is safe.
+func providerMismatch(live *WorkloadIdentityPoolProvider, spec *core.GCPWorkloadIdentityPoolSpec) string {
+	switch spec.ProviderType {
+	case "oidc":
+		if live.OIDC == nil {
+			return "it is not an OIDC provider"
+		}
+		if strings.TrimSuffix(live.OIDC.IssuerURI, "/") != strings.TrimSuffix(spec.OIDCIssuerURL, "/") {
+			return fmt.Sprintf("issuer is %q, spec has %q", live.OIDC.IssuerURI, spec.OIDCIssuerURL)
+		}
+		have, want := slices.Sorted(slices.Values(live.OIDC.AllowedAudiences)), slices.Sorted(slices.Values(spec.AllowedAudiences))
+		if !slices.Equal(have, want) {
+			return fmt.Sprintf("allowed audiences are %q, spec has %q", have, want)
+		}
+	case "aws":
+		if live.AWS == nil {
+			return "it is not an AWS provider"
+		}
+		if live.AWS.AccountID != spec.AWSAccountID {
+			return fmt.Sprintf("AWS account is %q, spec has %q", live.AWS.AccountID, spec.AWSAccountID)
+		}
+	}
+	if live.AttributeCondition != spec.AttributeCondition {
+		return fmt.Sprintf("attribute condition is %q, spec has %q", live.AttributeCondition, spec.AttributeCondition)
+	}
+	// GCP fills in a default mapping when none is given, so only a mapping the spec states is compared.
+	if len(spec.AttributeMapping) > 0 && !maps.Equal(live.AttributeMapping, spec.AttributeMapping) {
+		return fmt.Sprintf("attribute mapping is %v, spec has %v", live.AttributeMapping, spec.AttributeMapping)
+	}
+	return ""
 }
 
 // GenerateAWSRoleAssumptionToken creates an OIDC identity token that can be used to assume an AWS IAM role via AssumeRoleWithWebIdentity.
@@ -985,17 +1069,63 @@ func isNotFoundError(err error) bool {
 	if core.IsCategory(err, core.ErrCategoryNotFound) {
 		return true
 	}
+	// Typed checks only. Matching "404" or "not found" in the text also matches a 403 whose message quotes a project number or resource name containing it, and Delete would then report success on a resource it was refused.
 	var apiErr interface{ NotFound() bool }
-	if errors.As(err, &apiErr) && apiErr.NotFound() {
-		return true
+	return errors.As(err, &apiErr) && apiErr.NotFound()
+}
+
+// Resource-name shapes: ids are lowercase letters, digits and hyphens, so nothing in them can add a path segment or a query.
+var (
+	poolNameRE     = regexp.MustCompile(`^projects/[a-z0-9-]+/locations/global/workloadIdentityPools/[a-z0-9-]+$`)
+	providerNameRE = regexp.MustCompile(`^projects/[a-z0-9-]+/locations/global/workloadIdentityPools/[a-z0-9-]+/providers/[a-z0-9-]+$`)
+)
+
+// roleGrantInstructions tells the operator to grant the roles the spec lists. cloud-auth configures who may impersonate the service account; what the account may then do is project IAM, which it does not write.
+func roleGrantInstructions(spec *core.GCPWorkloadIdentityPoolSpec) []string {
+	var out []string
+	for _, role := range spec.ServiceAccountRoles {
+		out = append(out, fmt.Sprintf(
+			"service_account_roles are not granted by cloud-auth; grant %s yourself: gcloud projects add-iam-policy-binding %s --member=serviceAccount:%s --role=%s",
+			role, spec.ProjectID, spec.ServiceAccountEmail, role))
 	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "not found") ||
-		strings.Contains(msg, "notfound") ||
-		strings.Contains(msg, "404")
+	return out
 }
 
 // Validators
+
+// attributeConditionValidator compares the live provider's attribute condition to the one Setup recorded, character for character.
+type attributeConditionValidator struct {
+	client   WorkloadIdentityClient
+	name     string
+	expected string
+}
+
+func (v *attributeConditionValidator) ID() string   { return "gcp_wif_attribute_condition" }
+func (v *attributeConditionValidator) Name() string { return "Attribute Condition Unchanged" }
+func (v *attributeConditionValidator) Description() string {
+	return "Checks that the provider's attribute condition is the one setup recorded"
+}
+
+func (v *attributeConditionValidator) Validate(ctx context.Context, _ core.MechanismRef) core.ValidationCheck {
+	check := core.NewCheck(v, core.SeverityError)
+	check.Evidence["expected_attribute_condition"] = v.expected
+
+	live, err := v.client.GetWorkloadIdentityPoolProvider(ctx, v.name)
+	if err != nil || live == nil {
+		check.Status = core.CheckStatusSkipped
+		check.Message = fmt.Sprintf("could not read the provider: %v", err)
+		return check
+	}
+	check.Evidence["actual_attribute_condition"] = live.AttributeCondition
+	if live.AttributeCondition != v.expected {
+		check.Status = core.CheckStatusFailed
+		check.Message = "the provider's attribute condition has changed since setup"
+		check.Remediation = "Restore the recorded attribute condition, or re-run setup with the condition you intend"
+		return check
+	}
+	check.Status = core.CheckStatusPassed
+	return check
+}
 
 type poolExistsValidator struct {
 	client WorkloadIdentityClient

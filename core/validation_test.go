@@ -147,10 +147,29 @@ func TestTrustPolicyMatchAgainstLivePolicy(t *testing.T) {
 			mentions: "subject",
 		},
 		{
-			// A StringLike wildcard in the deployed policy legitimately admits a concrete expected subject.
-			name: "wildcard pattern admits concrete subject",
-			live: &TrustPolicy{Issuer: iss, Audiences: []string{aud}, Subjects: []string{"repo:myorg/myrepo:*"}},
-			want: CheckStatusPassed,
+			// Setup recorded a pinned ref; a live wildcard that covers it was added afterwards and admits every ref and event of the repository, pull_request from forks included.
+			name:     "covering wildcard on the ref is a widening",
+			live:     &TrustPolicy{Issuer: iss, Audiences: []string{aud}, Subjects: []string{"repo:myorg/myrepo:*"}},
+			want:     CheckStatusFailed,
+			mentions: "widened",
+		},
+		{
+			name:     "covering wildcard that drops the repository is a widening",
+			live:     &TrustPolicy{Issuer: iss, Audiences: []string{aud}, Subjects: []string{"repo:myorg/*"}},
+			want:     CheckStatusFailed,
+			mentions: "widened",
+		},
+		{
+			name:     "covering wildcard that drops the organisation is a widening",
+			live:     &TrustPolicy{Issuer: iss, Audiences: []string{aud}, Subjects: []string{"repo:*"}},
+			want:     CheckStatusFailed,
+			mentions: "widened",
+		},
+		{
+			name:     "covering wildcard on owner and repo is a widening",
+			live:     &TrustPolicy{Issuer: iss, Audiences: []string{aud}, Subjects: []string{"repo:*/*:*"}},
+			want:     CheckStatusFailed,
+			mentions: "widened",
 		},
 		{
 			// An unscoped trust is the confused-deputy hole this check exists for.

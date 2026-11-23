@@ -84,7 +84,9 @@ func (c *Cache) Get(ctx context.Context) (*core.Credentials, error) {
 
 	// Still genuinely valid: return it.
 	if creds := c.serveLocked(now); creds != nil {
-		if c.cached.Expired(now, c.buffer+c.skew) && c.inflight == nil {
+		// Inside the buffer a refresh is started per call, so it must honour the error back-off too: otherwise a failing upstream is hit once per Get.
+		backingOff := c.lastErr != nil && now.Before(c.errUntil)
+		if c.cached.Expired(now, c.buffer+c.skew) && c.inflight == nil && !backingOff {
 			c.startRefreshLocked()
 		}
 		c.mu.Unlock()

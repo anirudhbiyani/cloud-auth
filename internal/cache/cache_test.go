@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -94,5 +95,30 @@ func TestGetSingleFlightOnColdCache(t *testing.T) {
 	wg.Wait()
 	if n := atomic.LoadInt32(&fetches); n != 1 {
 		t.Errorf("fetched %d times under concurrency, want 1 (single-flight)", n)
+	}
+}
+
+// Inside the refresh buffer the cached value is still served, but a failing upstream must be retried at the error back-off, not once per Get.
+func TestFailedRefreshInsideBufferBacksOff(t *testing.T) {
+	base := time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)
+	clk := core.NewFakeClock(base)
+	var fetches int32
+	fetch := func(context.Context) (*core.Credentials, error) {
+		if atomic.AddInt32(&fetches, 1) == 1 {
+			return &core.Credentials{AccessToken: "tok", Expiry: base.Add(2 * time.Minute)}, nil // already inside the buffer
+		}
+		return nil, errors.New("upstream down")
+	}
+	c := New(fetch, WithClock(clk), WithBuffer(5*time.Minute), WithJitter(0))
+
+	for i := 0; i < 200; i++ {
+		if _, err := c.Get(context.Background()); err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		time.Sleep(100 * time.Microsecond) // let a background refresh finish
+	}
+	// One initial fetch, one failed refresh; the clock never moves past the back-off.
+	if n := atomic.LoadInt32(&fetches); n > 2 {
+		t.Errorf("fetched %d times with the clock frozen inside the error back-off, want at most 2", n)
 	}
 }

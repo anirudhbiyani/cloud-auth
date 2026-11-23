@@ -32,3 +32,17 @@ func TestShippedExamplesValidate(t *testing.T) {
 		})
 	}
 }
+
+// A misspelled key must fail the load, not be dropped: the mechanism would be created without the field the operator thought they set.
+func TestLoadSpecRejectsUnknownFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "spec.yaml")
+	body := "type: aws_role_trust_oidc\nrole_name: deploy\naccount_id: \"123456789012\"\n" +
+		"oidc_provider_url: https://token.actions.githubusercontent.com\naudience: sts.amazonaws.com\n" +
+		"subjct: repo:myorg/myrepo:ref:refs/heads/main\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadSpec(path); err == nil {
+		t.Error("loadSpec accepted a spec with the misspelled key `subjct`")
+	}
+}

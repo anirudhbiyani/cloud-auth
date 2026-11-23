@@ -20,6 +20,13 @@ type recordingWIF struct {
 	deleteErr        error
 	deletedPools     []string
 	deletedProviders []string
+
+	liveProvider *WorkloadIdentityPoolProvider   // what an existence probe returns; empty when nil
+	remaining    []*WorkloadIdentityPoolProvider // the pool's other providers, as Delete lists them
+}
+
+func (r *recordingWIF) ListWorkloadIdentityPoolProviders(context.Context, string) ([]*WorkloadIdentityPoolProvider, error) {
+	return r.remaining, nil
 }
 
 func (r *recordingWIF) GetWorkloadIdentityPool(context.Context, string) (*WorkloadIdentityPool, error) {
@@ -33,6 +40,9 @@ func (r *recordingWIF) DeleteWorkloadIdentityPool(_ context.Context, name string
 	return r.deleteErr
 }
 func (r *recordingWIF) GetWorkloadIdentityPoolProvider(context.Context, string) (*WorkloadIdentityPoolProvider, error) {
+	if r.liveProvider != nil {
+		return r.liveProvider, r.providerGetErr
+	}
 	return &WorkloadIdentityPoolProvider{}, r.providerGetErr
 }
 func (r *recordingWIF) CreateWorkloadIdentityPoolProvider(context.Context, string, string, *WorkloadIdentityPoolProvider) (*WorkloadIdentityPoolProvider, error) {
@@ -75,7 +85,7 @@ func scopedSpec() *core.GCPWorkloadIdentityPoolSpec {
 func TestRollbackLeavesAPreexistingPool(t *testing.T) {
 	wif := &recordingWIF{
 		// The pool is visible, so this run does not create it.
-		providerGetErr: errors.New("404 not found"),
+		providerGetErr: core.ErrNotFound("resource", "x"),
 		createProvErr:  errors.New("provider create failed"),
 	}
 	p := New(WithWorkloadIdentityClient(wif), WithIAMClient(&setupIAM{policy: &IAMPolicy{}}))
@@ -94,7 +104,7 @@ func TestRollbackLeavesAPreexistingPool(t *testing.T) {
 
 // A rollback that itself fails must say so.
 func TestFailedRollbackReportsTheOrphan(t *testing.T) {
-	notFound := errors.New("404 not found")
+	notFound := core.ErrNotFound("resource", "x")
 	wif := &recordingWIF{
 		poolGetErr:     notFound,
 		providerGetErr: notFound,
@@ -118,7 +128,7 @@ func TestFailedRollbackReportsTheOrphan(t *testing.T) {
 
 // The legitimate case: the probe says clearly that the pool was absent, this run created it, and then the provider create failed — so the pool it created is its to clean up.
 func TestRollbackRemovesAPoolItDidCreate(t *testing.T) {
-	notFound := errors.New("404 not found")
+	notFound := core.ErrNotFound("resource", "x")
 	wif := &recordingWIF{
 		poolGetErr:     notFound,
 		providerGetErr: notFound,
@@ -136,7 +146,7 @@ func TestRollbackRemovesAPoolItDidCreate(t *testing.T) {
 
 // A live run had the binding refused after pool and provider were created, and left both ACTIVE: the last step failing must unwind the earlier ones.
 func TestRollbackWhenTheBindingIsRefused(t *testing.T) {
-	notFound := errors.New("404 not found")
+	notFound := core.ErrNotFound("resource", "x")
 	wif := &recordingWIF{poolGetErr: notFound, providerGetErr: notFound}
 	iam := &setupIAM{policy: &IAMPolicy{}, setErr: errors.New("INVALID_ARGUMENT: invalid principalSet member")}
 	p := New(WithWorkloadIdentityClient(wif), WithIAMClient(iam))
@@ -191,7 +201,7 @@ func TestDeleteRevokesImpersonation(t *testing.T) {
 
 // Success must not roll anything back.
 func TestNoRollbackOnSuccess(t *testing.T) {
-	notFound := errors.New("404 not found")
+	notFound := core.ErrNotFound("resource", "x")
 	wif := &recordingWIF{poolGetErr: notFound, providerGetErr: notFound}
 	p := New(WithWorkloadIdentityClient(wif), WithIAMClient(&setupIAM{policy: &IAMPolicy{}}))
 
@@ -200,5 +210,135 @@ func TestNoRollbackOnSuccess(t *testing.T) {
 	}
 	if len(wif.deletedPools) != 0 {
 		t.Errorf("deleted a pool on the success path: %v", wif.deletedPools)
+	}
+}
+
+// One pool serves a whole cluster. Deleting one ServiceAccount's mechanism must leave the pool and every other mechanism's member alone.
+func TestDeleteLeavesASharedPoolAndOtherMembers(t *testing.T) {
+	const pool = "projects/123456789012/locations/global/workloadIdentityPools/k8s-prod"
+	mine := "principal://iam.googleapis.com/" + pool + "/subject/system:serviceaccount:ns:a"
+	theirs := "principal://iam.googleapis.com/" + pool + "/subject/system:serviceaccount:ns:b"
+	iam := &setupIAM{policy: &IAMPolicy{Bindings: []*IAMBinding{
+		{Role: "roles/iam.workloadIdentityUser", Members: []string{mine, theirs}},
+	}}}
+	wif := &recordingWIF{remaining: []*WorkloadIdentityPoolProvider{{Name: pool + "/providers/ns-b", State: "ACTIVE"}}}
+	p := New(WithWorkloadIdentityClient(wif), WithIAMClient(iam))
+
+	ref := core.MechanismRef{Type: core.MechanismGCPWorkloadIdentityPool, Owned: true, ResourceIDs: map[string]string{
+		"pool_name": pool, "provider_name": pool + "/providers/ns-a",
+		"project_id": "proj", "service_account_email": "sa@proj.iam.gserviceaccount.com",
+		"created_pool": "true", "impersonation_member": mine,
+	}}
+	if err := p.Delete(context.Background(), ref, core.DeleteOptions{}); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if len(wif.deletedPools) != 0 {
+		t.Errorf("deleted a pool another provider still uses: %v", wif.deletedPools)
+	}
+	if len(wif.deletedProviders) != 1 || !strings.HasSuffix(wif.deletedProviders[0], "/ns-a") {
+		t.Errorf("deleted providers = %v, want only ns-a", wif.deletedProviders)
+	}
+	if iam.set == nil || len(iam.set.Bindings) != 1 || len(iam.set.Bindings[0].Members) != 1 || iam.set.Bindings[0].Members[0] != theirs {
+		t.Errorf("policy after Delete = %+v, want only the other mechanism's member kept", iam.set)
+	}
+
+	// Once the pool is empty, the mechanism that created it takes it down.
+	wif.remaining = nil
+	if err := p.Delete(context.Background(), ref, core.DeleteOptions{}); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if len(wif.deletedPools) != 1 {
+		t.Errorf("deleted pools = %v, want the now-empty created pool", wif.deletedPools)
+	}
+}
+
+// Reusing a provider that trusts a different issuer would bind the service account to someone else's workloads while reporting success.
+func TestSetupRefusesAnExistingProviderThatDiffers(t *testing.T) {
+	spec := scopedSpec()
+	wif := &recordingWIF{liveProvider: &WorkloadIdentityPoolProvider{
+		OIDC:               &OIDCProviderConfig{IssuerURI: "https://other-cluster.example"},
+		AttributeCondition: spec.AttributeCondition,
+	}}
+	iam := &setupIAM{policy: &IAMPolicy{}}
+	p := New(WithWorkloadIdentityClient(wif), WithIAMClient(iam))
+
+	_, err := p.Setup(context.Background(), spec, core.SetupOptions{})
+	if err == nil || !strings.Contains(err.Error(), "differs from the spec") {
+		t.Fatalf("Setup err = %v, want a conflict", err)
+	}
+	if iam.set != nil {
+		t.Error("the service account was bound despite the conflict")
+	}
+
+	// The same provider, matching the spec, is reused.
+	wif.liveProvider.OIDC.IssuerURI = spec.OIDCIssuerURL
+	if _, err := p.Setup(context.Background(), spec, core.SetupOptions{}); err != nil {
+		t.Fatalf("Setup with a matching provider: %v", err)
+	}
+}
+
+// "404" inside a refusal's text (a project number, a resource name) is not absence.
+func TestNotFoundIsTypedNotTextual(t *testing.T) {
+	if isNotFoundError(errors.New("403 permission denied on projects/140400000000/serviceAccounts/x")) {
+		t.Error("a 403 whose message contains 404 was treated as not-found")
+	}
+	if !isNotFoundError(&apiError{StatusCode: 404}) {
+		t.Error("a typed 404 was not treated as not-found")
+	}
+}
+
+// The first quoted literal survives a rewrite like `… || true`; the whole condition does not.
+func TestAttributeConditionValidatorCatchesARewrite(t *testing.T) {
+	const recorded = `assertion.sub == "system:serviceaccount:ns:a"`
+	wif := &recordingWIF{liveProvider: &WorkloadIdentityPoolProvider{AttributeCondition: recorded + ` || true`}}
+	v := &attributeConditionValidator{client: wif, name: "p", expected: recorded}
+
+	if got := v.Validate(context.Background(), core.MechanismRef{}); got.Status != core.CheckStatusFailed {
+		t.Errorf("status = %s, want failed for a widened condition", got.Status)
+	}
+	wif.liveProvider.AttributeCondition = recorded
+	if got := v.Validate(context.Background(), core.MechanismRef{}); got.Status != core.CheckStatusPassed {
+		t.Errorf("status = %s, want passed for the recorded condition", got.Status)
+	}
+}
+
+type failingSAIAM struct{ setupIAM }
+
+func (f *failingSAIAM) GetServiceAccount(context.Context, string) (*ServiceAccount, error) {
+	return nil, core.ErrNotFound("service-account", "x")
+}
+func (f *failingSAIAM) CreateServiceAccount(context.Context, string, string, string) (*ServiceAccount, error) {
+	return nil, errors.New("quota exceeded")
+}
+
+// A pool and provider created by this run must not outlive a failed service-account step.
+func TestRollbackWhenTheServiceAccountCannotBeCreated(t *testing.T) {
+	notFound := core.ErrNotFound("resource", "x")
+	wif := &recordingWIF{poolGetErr: notFound, providerGetErr: notFound}
+	spec := scopedSpec()
+	spec.CreateServiceAccount = true
+	p := New(WithWorkloadIdentityClient(wif), WithIAMClient(&failingSAIAM{}))
+
+	if _, err := p.Setup(context.Background(), spec, core.SetupOptions{}); err == nil {
+		t.Fatal("want the service-account failure")
+	}
+	if len(wif.deletedProviders) != 1 || len(wif.deletedPools) != 1 {
+		t.Errorf("deleted providers=%v pools=%v, want the created provider and pool rolled back", wif.deletedProviders, wif.deletedPools)
+	}
+}
+
+// A ref is data: one whose provider_name points at another kind of resource must not become a DELETE of it.
+func TestDeleteRefusesAForeignResourceName(t *testing.T) {
+	const pool = "projects/123456789012/locations/global/workloadIdentityPools/prod-pool"
+	wif := &recordingWIF{}
+	p := New(WithWorkloadIdentityClient(wif), WithIAMClient(&setupIAM{policy: &IAMPolicy{}}))
+	ref := core.MechanismRef{Type: core.MechanismGCPWorkloadIdentityPool, ResourceIDs: map[string]string{
+		"pool_name": pool, "provider_name": "projects/proj/serviceAccounts/victim@proj.iam.gserviceaccount.com",
+	}}
+	if err := p.Delete(context.Background(), ref, core.DeleteOptions{}); err == nil {
+		t.Error("Delete accepted a provider_name that is not a provider")
+	}
+	if len(wif.deletedProviders)+len(wif.deletedPools) != 0 {
+		t.Errorf("Delete issued deletes: %v %v", wif.deletedProviders, wif.deletedPools)
 	}
 }

@@ -544,3 +544,14 @@ targets:
 		t.Errorf("a valid azure target should load: %v", err)
 	}
 }
+
+// A misspelled key must be an error: `sorce:` dropped silently lifts the runtime restriction the operator wrote.
+func TestLoadRejectsUnknownKeys(t *testing.T) {
+	typo := strings.Replace(validYAML, "source:", "sorce:", 1)
+	if typo == validYAML {
+		t.Fatal("validYAML has no source: block; the test proves nothing")
+	}
+	if _, err := Load(writeConfig(t, typo)); err == nil {
+		t.Error("Load accepted a config with the misspelled key `sorce:`")
+	}
+}

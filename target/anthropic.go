@@ -28,7 +28,6 @@ const (
 type AnthropicExchanger struct {
 	endpoint   string
 	httpClient *http.Client
-	maxRetries int
 	backoff    time.Duration
 }
 
@@ -50,7 +49,6 @@ func NewAnthropicExchanger(opts ...AnthropicOption) *AnthropicExchanger {
 	e := &AnthropicExchanger{
 		endpoint:   DefaultAnthropicEndpoint,
 		httpClient: httpx.NewSTSClient(defaultExchangeTimeout),
-		maxRetries: defaultMaxRetries,
 		backoff:    defaultBackoff,
 	}
 	for _, o := range opts {
@@ -100,7 +98,8 @@ func (e *AnthropicExchanger) Exchange(ctx context.Context, tok *core.SourceToken
 		return nil, fmt.Errorf("anthropic: encoding the exchange request: %w", err)
 	}
 
-	raw, status, err := doWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff,
+	// One attempt, never a transport retry: the assertion is single-use (jti), so re-sending it after a lost response or a 5xx turns a transient failure into a permanent jti_reused. A retry has to start from a freshly minted proof, which is the caller's to do.
+	raw, status, err := doWithRetry(ctx, e.httpClient, 0, e.backoff,
 		func() (*http.Request, error) {
 			req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, e.endpoint,
 				strings.NewReader(string(encoded)))

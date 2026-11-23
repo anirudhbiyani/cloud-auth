@@ -197,6 +197,12 @@ func (s *FileStateStore) load() error {
 		return fmt.Errorf("invalid state file format: %w", err)
 	}
 
+	// A file written by a newer cloud-auth may carry fields this one does not know; loading it would drop them on the next save. Refuse instead of downgrading.
+	if state.Version > stateStoreVersion {
+		return fmt.Errorf("state file %s has schema version %d, newer than this cloud-auth understands (%d); upgrade cloud-auth",
+			s.filePath, state.Version, stateStoreVersion)
+	}
+
 	// Handle version migration
 	if state.Version != stateStoreVersion {
 		if err := s.migrate(&state); err != nil {

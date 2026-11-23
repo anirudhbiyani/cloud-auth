@@ -17,12 +17,13 @@ type wireApplication struct {
 	DisplayName    string   `json:"displayName,omitempty"`
 	IdentifierUris []string `json:"identifierUris,omitempty"`
 	SignInAudience string   `json:"signInAudience,omitempty"`
+	Tags           []string `json:"tags,omitempty"`
 }
 
 func (a *wireApplication) toDomain() *Application {
 	return &Application{
 		ID: a.ID, AppID: a.AppID, DisplayName: a.DisplayName,
-		IdentifierUris: a.IdentifierUris, SignInAudience: a.SignInAudience,
+		IdentifierUris: a.IdentifierUris, SignInAudience: a.SignInAudience, Tags: a.Tags,
 	}
 }
 
@@ -69,6 +70,7 @@ func (c *restClient) CreateApplication(ctx context.Context, app *Application) (*
 		DisplayName:    app.DisplayName,
 		IdentifierUris: app.IdentifierUris,
 		SignInAudience: app.SignInAudience,
+		Tags:           app.Tags,
 	}
 	if body.SignInAudience == "" {
 		// Single tenant unless asked otherwise.

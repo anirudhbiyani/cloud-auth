@@ -120,11 +120,6 @@ func (s *AWSRoleTrustOIDCSpec) Validate() error {
 	return nil
 }
 
-// unscopedSubjectPatterns are subject values that admit every workload the issuer serves.
-var unscopedSubjectPatterns = map[string]bool{
-	"*": true, "?*": true, "*:*": true, "**": true,
-}
-
 // validateSubjectScope enforces that a mechanism pins the subject claim, or says out loud that it is choosing not to.
 func validateSubjectScope(subject string, allowUnscoped bool, justification string) error {
 	trimmed := strings.TrimSpace(subject)
@@ -143,10 +138,17 @@ func validateSubjectScope(subject string, allowUnscoped bool, justification stri
 		return nil
 	}
 
-	if unscopedSubjectPatterns[trimmed] && !allowUnscoped {
-		return fmt.Errorf("subject %q admits any workload from this issuer, which is the same as "+
-			"pinning no subject at all; narrow it, or set allow_unscoped_subject with "+
-			"unscoped_justification", subject)
+	// The same bar for every subject that leaves the tenant open ("*", "repo:*", "repo:*/*:*", "repo:myorg*/…"), enforced here rather than in the CLI so a spec file and an SDK caller meet it too.
+	if a := ScoreSubject(trimmed); a.NeedsJustification() {
+		if !allowUnscoped {
+			return fmt.Errorf("subject %q admits any workload from this issuer's other tenants (%s), "+
+				"which is the same as pinning no subject at all; narrow it, or set "+
+				"allow_unscoped_subject with unscoped_justification", subject, a.Admits)
+		}
+		if strings.TrimSpace(justification) == "" {
+			return fmt.Errorf("allow_unscoped_subject requires unscoped_justification: record why "+
+				"subject %q, which admits %s, is acceptable here", subject, a.Admits)
+		}
 	}
 	return nil
 }
@@ -251,6 +253,16 @@ func (s *GCPWorkloadIdentityPoolSpec) Validate() error {
 	}
 	if err := ValidateGCPServiceAccountEmail(s.ServiceAccountEmail); err != nil {
 		return err
+	}
+	// These are interpolated into REST paths, so anything outside the id alphabet ("/", "?", "#", "..") is refused here rather than sent.
+	if !gcpProjectNumberRegex.MatchString(s.ProjectNumber) {
+		return fmt.Errorf("project_number must be numeric: %s", s.ProjectNumber)
+	}
+	if !gcpWIFIDRegex.MatchString(s.PoolID) {
+		return fmt.Errorf("pool_id must be 1-32 lowercase letters, digits and hyphens: %s", s.PoolID)
+	}
+	if !gcpWIFIDRegex.MatchString(s.ProviderID) {
+		return fmt.Errorf("provider_id must be 1-32 lowercase letters, digits and hyphens: %s", s.ProviderID)
 	}
 
 	switch s.ProviderType {
@@ -573,8 +585,10 @@ func (s *K8sServiceAccountFederationSpec) TargetProvider() Cloud {
 var (
 	awsAccountIDRegex = regexp.MustCompile(`^\d{12}$`)
 	// Every AWS partition, not just the commercial one: aws-us-gov and aws-cn role ARNs were rejected outright.
-	awsARNRegex       = regexp.MustCompile(`^arn:aws[a-z0-9-]*:iam::\d{12}:role\/[a-zA-Z_0-9+=,.@\-_/]+$`)
-	gcpProjectIDRegex = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
+	awsARNRegex           = regexp.MustCompile(`^arn:aws[a-z0-9-]*:iam::\d{12}:role\/[a-zA-Z_0-9+=,.@\-_/]+$`)
+	gcpProjectIDRegex     = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
+	gcpProjectNumberRegex = regexp.MustCompile(`^[0-9]+$`)
+	gcpWIFIDRegex         = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 	// Google-managed accounts live outside *.iam.gserviceaccount.com: the Compute default is <number>-compute@developer.gserviceaccount.com, App Engine's is <project>@appspot.gserviceaccount.com.
 	gcpSAEmailRegex = regexp.MustCompile(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.gserviceaccount\.com$`)
 	azureUUIDRegex  = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)

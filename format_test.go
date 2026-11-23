@@ -54,3 +54,14 @@ func TestFormatEnvBearer(t *testing.T) {
 		t.Errorf("bearer env missing token; got:\n%s", out)
 	}
 }
+
+// A bearer credential has no place in the credential_process shape; --format json must carry the token itself.
+func TestBearerTokenJSONCarriesTheToken(t *testing.T) {
+	out, err := bearerTokenJSON(&core.Credentials{Cloud: core.GCP, AccessToken: "ya29.token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"access_token":"ya29.token"`) {
+		t.Errorf("output %s does not carry the access token", out)
+	}
+}

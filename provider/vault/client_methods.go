@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -25,18 +26,18 @@ func (c *restClient) EnableAuthMethod(ctx context.Context, path, methodType stri
 			body["config"] = cfg
 		}
 	}
-	return c.do(ctx, http.MethodPost, "sys/auth/"+trimPath(path), body, nil)
+	return c.do(ctx, http.MethodPost, "sys/auth/"+mountPath(path), body, nil)
 }
 
 // DisableAuthMethod unmounts the auth method at path.
 func (c *restClient) DisableAuthMethod(ctx context.Context, path string) error {
-	return c.do(ctx, http.MethodDelete, "sys/auth/"+trimPath(path), nil, nil)
+	return c.do(ctx, http.MethodDelete, "sys/auth/"+mountPath(path), nil, nil)
 }
 
 // ReadAuthMethod reads the auth method mounted at path.
 func (c *restClient) ReadAuthMethod(ctx context.Context, path string) (*AuthMethod, error) {
 	var resp secret
-	if err := c.do(ctx, http.MethodGet, "sys/mounts/auth/"+trimPath(path), nil, &resp); err != nil {
+	if err := c.do(ctx, http.MethodGet, "sys/mounts/auth/"+mountPath(path), nil, &resp); err != nil {
 		return nil, err
 	}
 	var data struct {
@@ -67,7 +68,7 @@ func (c *restClient) TuneAuthMethod(ctx context.Context, path string, config *Au
 	if config == nil {
 		return fmt.Errorf("vault: tune configuration is required")
 	}
-	return c.do(ctx, http.MethodPost, "sys/auth/"+trimPath(path)+"/tune", tuneConfig(config), nil)
+	return c.do(ctx, http.MethodPost, "sys/auth/"+mountPath(path)+"/tune", tuneConfig(config), nil)
 }
 
 // --- JWT/OIDC auth ---
@@ -103,13 +104,13 @@ func (c *restClient) WriteJWTConfig(ctx context.Context, path string, config *JW
 	if config == nil {
 		return fmt.Errorf("vault: config is required")
 	}
-	return c.do(ctx, http.MethodPost, "auth/"+trimPath(path)+"/config", config, nil)
+	return c.do(ctx, http.MethodPost, "auth/"+mountPath(path)+"/config", config, nil)
 }
 
 // ReadJWTConfig reads the JWT auth method's configuration.
 func (c *restClient) ReadJWTConfig(ctx context.Context, path string) (*JWTAuthConfig, error) {
 	var resp secret
-	if err := c.do(ctx, http.MethodGet, "auth/"+trimPath(path)+"/config", nil, &resp); err != nil {
+	if err := c.do(ctx, http.MethodGet, "auth/"+mountPath(path)+"/config", nil, &resp); err != nil {
 		return nil, err
 	}
 	var config JWTAuthConfig
@@ -152,7 +153,7 @@ func (c *restClient) WriteAWSConfig(ctx context.Context, path string, config *AW
 	if config == nil {
 		return fmt.Errorf("vault: config is required")
 	}
-	return c.do(ctx, http.MethodPost, "auth/"+trimPath(path)+"/config/client", config, nil)
+	return c.do(ctx, http.MethodPost, "auth/"+mountPath(path)+"/config/client", config, nil)
 }
 
 // --- Secrets engines ---
@@ -168,12 +169,12 @@ func (c *restClient) EnableSecretsEngine(ctx context.Context, path, engineType s
 			body["config"] = cfg
 		}
 	}
-	return c.do(ctx, http.MethodPost, "sys/mounts/"+trimPath(path), body, nil)
+	return c.do(ctx, http.MethodPost, "sys/mounts/"+mountPath(path), body, nil)
 }
 
 // DisableSecretsEngine unmounts the secrets engine at path.
 func (c *restClient) DisableSecretsEngine(ctx context.Context, path string) error {
-	return c.do(ctx, http.MethodDelete, "sys/mounts/"+trimPath(path), nil, nil)
+	return c.do(ctx, http.MethodDelete, "sys/mounts/"+mountPath(path), nil, nil)
 }
 
 // --- AWS secrets engine ---
@@ -227,7 +228,7 @@ func (c *restClient) GenerateAWSSTSCredentials(ctx context.Context, path, roleNa
 
 // awsCreds reads one of the AWS secrets engine's credential endpoints.
 func (c *restClient) awsCreds(ctx context.Context, kind, path, roleName string, query map[string]string) (*AWSCredentials, error) {
-	endpoint := fmt.Sprintf("%s/%s/%s", trimPath(path), kind, roleName) + encodeQuery(query)
+	endpoint := fmt.Sprintf("%s/%s/%s", mountPath(path), kind, url.PathEscape(roleName)) + encodeQuery(query)
 	var resp secret
 	if err := c.do(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
 		return nil, err
@@ -254,7 +255,7 @@ func (c *restClient) awsCreds(ctx context.Context, kind, path, roleName string, 
 // GenerateGCPAccessToken issues a GCP OAuth access token for a roleset.
 func (c *restClient) GenerateGCPAccessToken(ctx context.Context, path, roleName string) (*GCPAccessToken, error) {
 	var resp secret
-	endpoint := fmt.Sprintf("%s/roleset/%s/token", trimPath(path), roleName)
+	endpoint := fmt.Sprintf("%s/roleset/%s/token", mountPath(path), url.PathEscape(roleName))
 	if err := c.do(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
 		return nil, err
 	}
@@ -278,7 +279,7 @@ func (c *restClient) GenerateGCPAccessToken(ctx context.Context, path, roleName 
 // GenerateGCPServiceAccountKey issues a GCP service account key for a roleset.
 func (c *restClient) GenerateGCPServiceAccountKey(ctx context.Context, path, roleName string) (*GCPServiceAccountKey, error) {
 	var resp secret
-	endpoint := fmt.Sprintf("%s/roleset/%s/key", trimPath(path), roleName)
+	endpoint := fmt.Sprintf("%s/roleset/%s/key", mountPath(path), url.PathEscape(roleName))
 	if err := c.do(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
 		return nil, err
 	}
@@ -304,7 +305,7 @@ func (c *restClient) GenerateGCPServiceAccountKey(ctx context.Context, path, rol
 // GenerateAzureCredentials issues Azure service principal credentials.
 func (c *restClient) GenerateAzureCredentials(ctx context.Context, path, roleName string) (*AzureCredentials, error) {
 	var resp secret
-	endpoint := fmt.Sprintf("%s/creds/%s", trimPath(path), roleName)
+	endpoint := fmt.Sprintf("%s/creds/%s", mountPath(path), url.PathEscape(roleName))
 	if err := c.do(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
 		return nil, err
 	}
@@ -328,18 +329,18 @@ func (c *restClient) GenerateAzureCredentials(ctx context.Context, path, roleNam
 // WritePolicy creates or updates an ACL policy.
 func (c *restClient) WritePolicy(ctx context.Context, name, policy string) error {
 	body := map[string]string{"policy": policy}
-	return c.do(ctx, http.MethodPut, "sys/policies/acl/"+name, body, nil)
+	return c.do(ctx, http.MethodPut, "sys/policies/acl/"+url.PathEscape(name), body, nil)
 }
 
 // DeletePolicy deletes an ACL policy.
 func (c *restClient) DeletePolicy(ctx context.Context, name string) error {
-	return c.do(ctx, http.MethodDelete, "sys/policies/acl/"+name, nil, nil)
+	return c.do(ctx, http.MethodDelete, "sys/policies/acl/"+url.PathEscape(name), nil, nil)
 }
 
 // ReadPolicy reads an ACL policy document.
 func (c *restClient) ReadPolicy(ctx context.Context, name string) (string, error) {
 	var resp secret
-	if err := c.do(ctx, http.MethodGet, "sys/policies/acl/"+name, nil, &resp); err != nil {
+	if err := c.do(ctx, http.MethodGet, "sys/policies/acl/"+url.PathEscape(name), nil, &resp); err != nil {
 		return "", err
 	}
 	var data struct {
@@ -398,14 +399,23 @@ func trimPath(path string) string {
 	return strings.Trim(path, "/")
 }
 
+// mountPath is trimPath for use in a request URL: each segment escaped, so a "#", "?" or ".." in a mount cannot end the path early or climb out of it. Mounts may legitimately contain "/".
+func mountPath(path string) string {
+	segs := strings.Split(trimPath(path), "/")
+	for i, seg := range segs {
+		segs[i] = url.PathEscape(seg)
+	}
+	return strings.Join(segs, "/")
+}
+
 // authRolePath builds auth/<mount>/role/<name>.
 func authRolePath(mount, role string) string {
-	return fmt.Sprintf("auth/%s/role/%s", trimPath(mount), role)
+	return fmt.Sprintf("auth/%s/role/%s", mountPath(mount), url.PathEscape(role))
 }
 
 // secretsRolePath builds <mount>/roles/<name>.
 func secretsRolePath(mount, role string) string {
-	return fmt.Sprintf("%s/roles/%s", trimPath(mount), role)
+	return fmt.Sprintf("%s/roles/%s", mountPath(mount), url.PathEscape(role))
 }
 
 // tuneConfig renders the mount-tuning fields Vault accepts.
@@ -496,7 +506,7 @@ func (c *restClient) ListAuthMethods(ctx context.Context) (map[string]*AuthMetho
 // ListRoleNames lists the role names on one auth mount.
 func (c *restClient) ListRoleNames(ctx context.Context, path string) ([]string, error) {
 	var resp secret
-	endpoint := fmt.Sprintf("auth/%s/role?list=true", trimPath(path))
+	endpoint := fmt.Sprintf("auth/%s/role?list=true", mountPath(path))
 	if err := c.do(ctx, http.MethodGet, endpoint, nil, &resp); err != nil {
 		var apiErr *apiError
 		if errors.As(err, &apiErr) && apiErr.NotFound() {

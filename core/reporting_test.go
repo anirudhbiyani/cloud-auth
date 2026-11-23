@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -44,8 +46,13 @@ func TestSetupReportsAStateStoreFailure(t *testing.T) {
 		Subject:         "repo:o/r:ref:refs/heads/main",
 	}
 	out, err := m.Setup(context.Background(), spec, SetupOptions{})
-	if err != nil {
-		t.Fatalf("Setup should still return the outputs: %v", err)
+	// Created-but-unrecorded is an error a caller can detect, returned with the outputs it still needs.
+	var saveErr *StateSaveError
+	if !errors.As(err, &saveErr) || saveErr.Ref.ID != ref.ID {
+		t.Fatalf("Setup err = %v, want a *StateSaveError for %s", err, ref.ID)
+	}
+	if out == nil {
+		t.Fatal("Setup should still return the outputs")
 	}
 
 	joined := strings.Join(out.Instructions, "\n")
@@ -91,5 +98,85 @@ func TestRunValidationStopsWhenCancelled(t *testing.T) {
 	// The whole point: a truncated run must not look complete.
 	if report.IsComplete() {
 		t.Error("a cancelled validation must not report IsComplete")
+	}
+}
+
+// A state file from a newer cloud-auth must be refused, not rewritten at this version with its unknown fields dropped.
+func TestFileStateStoreRefusesANewerSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := os.WriteFile(path, []byte(`{"version":99,"mechanisms":{},"future_field":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewFileStateStore(path); err == nil || !strings.Contains(err.Error(), "newer") {
+		t.Errorf("NewFileStateStore err = %v, want a refusal naming the newer schema", err)
+	}
+}
+
+type recordingLifecycle struct {
+	stubLifecycle
+	deleted MechanismRef
+}
+
+func (r *recordingLifecycle) Delete(_ context.Context, ref MechanismRef, _ DeleteOptions) error {
+	r.deleted = ref
+	return nil
+}
+
+// Ownership is checked against the stored record, so the stored record is what the provider must be asked to delete — not a caller-built ref that reuses the ID.
+func TestDeleteUsesTheStoredRef(t *testing.T) {
+	reg := NewRegistry()
+	lc := &recordingLifecycle{}
+	if err := reg.Register(lc); err != nil {
+		t.Fatal(err)
+	}
+	store := NewMemoryStateStore()
+	stored := CreateMechanismRef(MechanismAWSRoleTrustOIDC, AWS, map[string]string{"role_name": "mine"})
+	if err := store.Save(context.Background(), stored); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager(WithRegistry(reg), WithStateStore(store))
+
+	forged := stored
+	forged.ResourceIDs = map[string]string{"role_name": "someone-elses"}
+	if err := m.Delete(context.Background(), forged, DeleteOptions{}); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if got := lc.deleted.ResourceIDs["role_name"]; got != "mine" {
+		t.Errorf("provider was asked to delete role %q, want the stored \"mine\"", got)
+	}
+}
+
+// A provider with deterministic IDs reports "created nothing" on a re-run. The record of what the first run created must survive it, or those resources are never cleaned up.
+func TestSetupRerunKeepsRecordedOwnership(t *testing.T) {
+	reg := NewRegistry()
+	lc := &stubLifecycle{ref: MechanismRef{
+		ID: "anthropic-deploy", Type: MechanismAWSRoleTrustOIDC, Provider: AWS, Owned: true,
+		ResourceIDs: map[string]string{"created_issuer": "true"},
+	}}
+	if err := reg.Register(lc); err != nil {
+		t.Fatal(err)
+	}
+	store := NewMemoryStateStore()
+	m := NewManager(WithRegistry(reg), WithStateStore(store))
+	spec := &AWSRoleTrustOIDCSpec{
+		RoleName: "deploy", AccountID: "123456789012",
+		OIDCProviderURL: "https://token.actions.githubusercontent.com",
+		Audience:        "sts.amazonaws.com", Subject: "repo:o/r:ref:refs/heads/main",
+	}
+	if _, err := m.Setup(context.Background(), spec, SetupOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	lc.ref.Owned = false
+	lc.ref.ResourceIDs = map[string]string{"created_issuer": "false"}
+	if _, err := m.Setup(context.Background(), spec, SetupOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.Get(context.Background(), "anthropic-deploy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Owned || got.ResourceIDs["created_issuer"] != "true" {
+		t.Errorf("after the re-run: owned=%v created_issuer=%q, want the first run's ownership kept", got.Owned, got.ResourceIDs["created_issuer"])
 	}
 }

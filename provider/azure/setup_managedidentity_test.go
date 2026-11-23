@@ -22,16 +22,45 @@ type recordingARM struct {
 	createdCreds    []string
 	roleAssignments []string
 
+	deletedCreds []string
+
+	held               []*RoleAssignment // what ListRoleAssignments reports
+	deletedAssignments []string
+
+	getIdentityErr    error
 	createIdentityErr error
 	createCredErr     error
 	roleAssignErr     error
 }
 
 func (r *recordingARM) GetManagedIdentity(_ context.Context, _, _, name string) (*ManagedIdentity, error) {
+	if r.getIdentityErr != nil {
+		return nil, r.getIdentityErr
+	}
 	if r.existing != nil && r.existing.Name == name {
 		return r.existing, nil
 	}
-	return nil, errors.New("not found")
+	return nil, core.ErrNotFound("managed-identity", name)
+}
+
+func (r *recordingARM) ListRoleAssignments(_ context.Context, scope, _ string) ([]*RoleAssignment, error) {
+	var out []*RoleAssignment
+	for _, a := range r.held {
+		if a.Scope == scope {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+func (r *recordingARM) DeleteRoleAssignment(_ context.Context, _, id string) error {
+	r.deletedAssignments = append(r.deletedAssignments, id)
+	return nil
+}
+
+func (r *recordingARM) DeleteManagedIdentityFederatedCredential(_ context.Context, _, _, _, credName string) error {
+	r.deletedCreds = append(r.deletedCreds, credName)
+	return nil
 }
 
 func (r *recordingARM) CreateManagedIdentity(_ context.Context, _, rg, name, location string) (*ManagedIdentity, error) {
@@ -281,4 +310,93 @@ func TestRecordExpectedTrust(t *testing.T) {
 			t.Errorf("expected_audience = %q", ids["expected_audience"])
 		}
 	})
+}
+
+// A pre-existing identity is not deleted, so the federated credential is the only thing standing between "deleted" and "still trusted": Delete must remove it.
+func TestDeleteManagedIdentityRemovesTheFederatedCredential(t *testing.T) {
+	arm := &recordingARM{existing: &ManagedIdentity{Name: "aks-ledger", ClientID: "c", PrincipalID: "p"}}
+	p := New(WithGraphClient(&listingGraph{}), WithARMClient(arm))
+	spec := miSpec(func(s *core.AzureFederatedCredentialSpec) { s.CreateManagedIdentity = false })
+
+	out, err := p.Setup(context.Background(), spec, core.SetupOptions{})
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	if err := p.Delete(context.Background(), out.Ref, core.DeleteOptions{Force: true}); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if len(arm.deletedCreds) != 1 || arm.deletedCreds[0] != spec.FederatedCredentialName {
+		t.Errorf("deleted credentials = %v, want [%s]", arm.deletedCreds, spec.FederatedCredentialName)
+	}
+	if len(arm.deleted) != 0 {
+		t.Errorf("pre-existing identity was deleted: %v", arm.deleted)
+	}
+
+	// A ref written before the name was recorded carries only the ARM id.
+	arm.deletedCreds = nil
+	legacy := out.Ref
+	legacy.ResourceIDs = map[string]string{
+		"identity_name":           "aks-ledger",
+		"federated_credential_id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/aks-ledger/federatedIdentityCredentials/old-cred",
+	}
+	if err := p.Delete(context.Background(), legacy, core.DeleteOptions{Force: true}); err != nil {
+		t.Fatalf("Delete legacy: %v", err)
+	}
+	if len(arm.deletedCreds) != 1 || arm.deletedCreds[0] != "old-cred" {
+		t.Errorf("legacy deleted credentials = %v, want [old-cred]", arm.deletedCreds)
+	}
+}
+
+// A failed lookup is not "absent": creating over an identity that exists would mark it owned and let a later delete or rollback remove it.
+func TestSetupManagedIdentityLookupFailureIsNotAbsence(t *testing.T) {
+	arm := &recordingARM{getIdentityErr: errors.New("429 too many requests")}
+	p := New(WithGraphClient(&listingGraph{}), WithARMClient(arm))
+
+	if _, err := p.Setup(context.Background(), miSpec(nil), core.SetupOptions{}); err == nil {
+		t.Fatal("Setup succeeded although the identity lookup failed")
+	}
+	if len(arm.created) != 0 || len(arm.deleted) != 0 {
+		t.Errorf("created=%v deleted=%v, want neither", arm.created, arm.deleted)
+	}
+}
+
+// Delete removes the role assignments Setup created, and leaves one the identity already held.
+func TestDeleteRevokesOnlyTheRoleAssignmentsSetupCreated(t *testing.T) {
+	const scope = "/subscriptions/sub"
+	arm := &recordingARM{
+		existing: &ManagedIdentity{Name: "aks-ledger", ClientID: "c", PrincipalID: "p"},
+		held:     []*RoleAssignment{{ID: scope + "/providers/Microsoft.Authorization/roleAssignments/pre", RoleDefinitionID: "/roleDefinitions/reader", Scope: scope}},
+	}
+	p := New(WithGraphClient(&listingGraph{}), WithARMClient(arm))
+	out, err := p.Setup(context.Background(), miSpec(func(s *core.AzureFederatedCredentialSpec) {
+		s.CreateManagedIdentity = false
+		s.RoleAssignments = []core.AzureRoleAssignment{
+			{RoleDefinitionID: "/roleDefinitions/reader", Scope: scope},      // already held
+			{RoleDefinitionID: "/roleDefinitions/contributor", Scope: scope}, // new
+		}
+	}), core.SetupOptions{})
+	if err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	if len(arm.roleAssignments) != 1 || !strings.HasPrefix(arm.roleAssignments[0], "/roleDefinitions/contributor") {
+		t.Fatalf("created assignments = %v, want only contributor", arm.roleAssignments)
+	}
+
+	// The live state now holds both.
+	arm.held = append(arm.held, &RoleAssignment{ID: scope + "/providers/Microsoft.Authorization/roleAssignments/new", RoleDefinitionID: "/roleDefinitions/contributor", Scope: scope})
+	if err := p.Delete(context.Background(), out.Ref, core.DeleteOptions{Force: true}); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if len(arm.deletedAssignments) != 1 || arm.deletedAssignments[0] != "new" {
+		t.Errorf("deleted assignments = %v, want only the one Setup created", arm.deletedAssignments)
+	}
+}
+
+// The managed-identity path needs ARM, not Graph; without ARM it must say so rather than dereference a nil client.
+func TestSetupManagedIdentityWithoutARMIsAnErrorNotAPanic(t *testing.T) {
+	p := New(WithGraphClient(&listingGraph{}))
+	p.resolveFailed = errors.New("no ambient credentials") // keep the test off the network
+	if _, err := p.Setup(context.Background(), miSpec(nil), core.SetupOptions{}); err == nil {
+		t.Error("Setup succeeded without an ARM client")
+	}
 }
