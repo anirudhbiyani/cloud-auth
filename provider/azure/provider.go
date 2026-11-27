@@ -40,7 +40,10 @@ func (p *Provider) resolve(ctx context.Context, needGraph, needARM bool) error {
 
 	clients, err := NewClients(ctx)
 	if err != nil {
-		p.resolveFailed = err
+		// A cancelled caller is not a credential failure; caching it would fail every later call for the life of the process.
+		if ctx.Err() == nil {
+			p.resolveFailed = err
+		}
 		return err
 	}
 	if p.graphClient == nil {

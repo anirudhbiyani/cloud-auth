@@ -99,7 +99,7 @@ func (e *AnthropicExchanger) Exchange(ctx context.Context, tok *core.SourceToken
 	}
 
 	// One attempt, never a transport retry: the assertion is single-use (jti), so re-sending it after a lost response or a 5xx turns a transient failure into a permanent jti_reused. A retry has to start from a freshly minted proof, which is the caller's to do.
-	raw, status, err := doWithRetry(ctx, e.httpClient, 0, e.backoff,
+	raw, _, err := doWithRetry(ctx, e.httpClient, 0, e.backoff,
 		func() (*http.Request, error) {
 			req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, e.endpoint,
 				strings.NewReader(string(encoded)))
@@ -112,9 +112,8 @@ func (e *AnthropicExchanger) Exchange(ctx context.Context, tok *core.SourceToken
 			return req, nil
 		})
 	if err != nil {
-		return nil, annotateAnthropicError(err)
+		return nil, categorize(err, annotateAnthropicError(err))
 	}
-	_ = status
 
 	// RFC 6749 §5.1.
 	var out struct {
@@ -128,6 +127,10 @@ func (e *AnthropicExchanger) Exchange(ctx context.Context, tok *core.SourceToken
 	}
 	if out.AccessToken == "" {
 		return nil, fmt.Errorf("anthropic: the token endpoint returned no access_token")
+	}
+	if out.ExpiresIn <= 0 {
+		return nil, fmt.Errorf("anthropic: token endpoint returned no usable expires_in (%d); refusing "+
+			"to cache a token of unknown lifetime", out.ExpiresIn)
 	}
 
 	return &core.Credentials{

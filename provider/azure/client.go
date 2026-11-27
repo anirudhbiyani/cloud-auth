@@ -164,6 +164,25 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 }
 
 // do performs one authenticated JSON call against Graph or ARM.
+// maxPages bounds every paged listing.
+const maxPages = 1000
+
+// nextPage vets a server-supplied nextLink before the bearer token is sent to it: it must stay on the host the listing started on.
+func nextPage(current, next string, page int) (string, error) {
+	if next == "" {
+		return "", nil
+	}
+	if page >= maxPages {
+		return "", fmt.Errorf("azure: listing did not end after %d pages", maxPages)
+	}
+	cur, err1 := url.Parse(current)
+	nxt, err2 := url.Parse(next)
+	if err1 != nil || err2 != nil || nxt.Scheme != cur.Scheme || nxt.Host != cur.Host {
+		return "", fmt.Errorf("azure: refusing a nextLink that leaves %s", cur.Host)
+	}
+	return next, nil
+}
+
 func (c *restClient) do(ctx context.Context, method, endpoint, scope string, body, out any, resource string) error {
 	var reader io.Reader
 	if body != nil {

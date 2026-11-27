@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -61,10 +60,12 @@ func cmdExec(ctx context.Context, args []string) error {
 		return err
 	}
 
-	fs := flag.NewFlagSet("exec", flag.ExitOnError)
+	fs := newFlagSet("exec")
 	getTarget := targetFlags(fs)
 	configPath, targetName := configFlags(fs)
-	fs.Parse(flags)
+	if err := parseOnly(fs, flags); err != nil {
+		return err
+	}
 
 	flagTarget, err := getTarget()
 	if err != nil {

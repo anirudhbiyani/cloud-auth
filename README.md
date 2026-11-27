@@ -856,6 +856,17 @@ targets:
     cloud: aws
     role: arn:aws:iam::123456789012:role/deploy
     session_name: cloud-auth
+  - name: claude
+    cloud: anthropic
+    audience: https://api.anthropic.com
+    federation_rule: fdrl_...
+    organization: 00000000-0000-0000-0000-000000000000
+    service_account_id: svac_...
+    workspace: wrkspc_...
+  - name: openai
+    cloud: openai
+    identity_provider: <workload identity provider id>
+    service_account_id: <service account id>
 ```
 
 The optional `scope` (Azure) and `session_name` (AWS) keys shown above are

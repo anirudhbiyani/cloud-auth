@@ -158,7 +158,7 @@ func doWithRetry(ctx context.Context, client *http.Client, maxRetries int, backo
 			lastErr = err
 			continue // transport error: retryable
 		}
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close()
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			return body, resp.StatusCode, nil
@@ -169,7 +169,12 @@ func doWithRetry(ctx context.Context, client *http.Client, maxRetries int, backo
 		}
 		lastErr = he
 	}
-	return nil, 0, fmt.Errorf("exhausted retries: %w", lastErr)
+	status := 0
+	var he *httpError
+	if errors.As(lastErr, &he) {
+		status = he.status
+	}
+	return nil, status, fmt.Errorf("exhausted retries: %w", lastErr)
 }
 
 // checkAudienceBinding verifies the proof we are about to transmit was minted for the target we are about to transmit it to.

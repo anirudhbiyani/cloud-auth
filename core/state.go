@@ -188,6 +188,11 @@ func NewFileStateStore(filePath string) (*FileStateStore, error) {
 // load reads state from file.
 func (s *FileStateStore) load() error {
 	data, err := os.ReadFile(s.filePath)
+	if os.IsNotExist(err) {
+		// A removed file is an empty store. Keeping the in-memory copy would write deleted records back on the next save.
+		s.state.Mechanisms = make(map[string]MechanismRef)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -234,12 +239,17 @@ func (s *FileStateStore) save() error {
 		return fmt.Errorf("failed to marshal state: %w", err)
 	}
 
-	dir := filepath.Dir(s.filePath)
+	// Write through a symlink, not over it: a state path linked into a synced or shared directory must stay a link.
+	target := s.filePath
+	if resolved, err := filepath.EvalSymlinks(target); err == nil {
+		target = resolved
+	}
+	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("failed to create state directory: %w", err)
 	}
 
-	tmp, err := os.CreateTemp(dir, filepath.Base(s.filePath)+".tmp-*")
+	tmp, err := os.CreateTemp(dir, filepath.Base(target)+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("failed to create temp state file: %w", err)
 	}
@@ -267,7 +277,7 @@ func (s *FileStateStore) save() error {
 		return fmt.Errorf("failed to close temp state file: %w", err)
 	}
 
-	if err := os.Rename(tmpName, s.filePath); err != nil {
+	if err := os.Rename(tmpName, target); err != nil {
 		return fmt.Errorf("failed to rename state file: %w", err)
 	}
 	tmpName = "" // renamed; nothing to clean up
@@ -285,7 +295,7 @@ func syncDir(dir string) error {
 }
 
 // withLock runs fn holding an exclusive advisory lock on the state file's lock sibling, so two cloud-auth processes cannot interleave a read-modify-write and lose each other's ownership records.
-func (s *FileStateStore) withLock(fn func() error) error {
+func (s *FileStateStore) withLock(ctx context.Context, fn func() error) error {
 	dir := filepath.Dir(s.filePath)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("failed to create state directory: %w", err)
@@ -298,7 +308,7 @@ func (s *FileStateStore) withLock(fn func() error) error {
 	}
 	defer func() { _ = f.Close() }()
 
-	if err := lockFile(f); err != nil {
+	if err := lockFile(ctx, f); err != nil {
 		return fmt.Errorf("failed to lock state file: %w", err)
 	}
 	defer func() { _ = unlockFile(f) }()
@@ -311,7 +321,7 @@ func (s *FileStateStore) Save(ctx context.Context, ref MechanismRef) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.withLock(func() error {
+	return s.withLock(ctx, func() error {
 		// Re-read inside the lock: our in-memory copy may predate another process's writes, and saving over them would lose its records — which makes the resources they describe undeletable.
 		if err := s.load(); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("failed to re-read state before save: %w", err)
@@ -373,7 +383,7 @@ func (s *FileStateStore) Delete(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.withLock(func() error {
+	return s.withLock(ctx, func() error {
 		if err := s.load(); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("failed to re-read state before delete: %w", err)
 		}
@@ -402,7 +412,7 @@ func (s *FileStateStore) UpdateOwnership(ctx context.Context, id string, owned b
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return s.withLock(func() error {
+	return s.withLock(ctx, func() error {
 		if err := s.load(); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("failed to re-read state before update: %w", err)
 		}

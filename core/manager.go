@@ -125,13 +125,21 @@ func (m *DefaultManager) Validate(ctx context.Context, ref MechanismRef, opts Va
 	report := RunValidation(ctx, ref, validators)
 
 	// Delegate to the provider as well.
-	if provider, err := m.registry.GetLifecycleProvider(ref.Provider); err == nil && provider != nil {
+	provider, err := m.registry.GetLifecycleProvider(ref.Provider)
+	if err == nil && provider != nil {
 		if pr, perr := provider.Validate(ctx, ref, opts); perr != nil {
 			return nil, perr
 		} else if pr != nil {
 			report.Checks = append(report.Checks, pr.Checks...)
 			report.Summary = summarize(report.Checks)
 		}
+	}
+	// A report with no checks reads as "valid". With no provider and nothing registered, nothing was checked at all.
+	if len(report.Checks) == 0 && len(opts.CheckIDs) == 0 {
+		if err != nil {
+			return nil, fmt.Errorf("cannot validate %s: %w", ref.ID, err)
+		}
+		return nil, fmt.Errorf("cannot validate %s: no check applies to it; the record is missing the identifiers the %s provider validates", ref.ID, ref.Provider)
 	}
 
 	return report, nil
@@ -275,7 +283,7 @@ func (m *storedMechanism) Validate(ctx context.Context, opts ValidateOptions) (*
 
 // generateMechanismID generates a unique ID for a mechanism.
 func generateMechanismID(mechType MechanismType, provider Cloud) string {
-	return fmt.Sprintf("%s-%s-%s", mechType, provider, uuid.New().String()[:8])
+	return fmt.Sprintf("%s-%s-%s", mechType, provider, strings.ReplaceAll(uuid.New().String(), "-", "")[:16])
 }
 
 // CreateMechanismRef creates a new MechanismRef with standard fields populated.

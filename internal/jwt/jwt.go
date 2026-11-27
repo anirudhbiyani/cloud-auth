@@ -34,7 +34,7 @@ type rawClaims struct {
 	Iss string          `json:"iss"`
 	Sub string          `json:"sub"`
 	Aud json.RawMessage `json:"aud"`
-	Exp int64           `json:"exp"`
+	Exp float64         `json:"exp"` // NumericDate: RFC 7519 allows a fraction
 }
 
 // ParseUnverified decodes the payload segment of a compact JWT.
@@ -53,7 +53,7 @@ func ParseUnverified(token string) (Claims, error) {
 	}
 	c := Claims{Issuer: rc.Iss, Subject: rc.Sub}
 	if rc.Exp > 0 {
-		c.Expiry = time.Unix(rc.Exp, 0)
+		c.Expiry = time.Unix(int64(rc.Exp), 0)
 	}
 	c.Audiences = audiences(rc.Aud)
 	if len(c.Audiences) > 0 {

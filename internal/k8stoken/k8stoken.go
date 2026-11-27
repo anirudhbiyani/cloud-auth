@@ -86,7 +86,7 @@ func (c *Client) Mint(ctx context.Context, audience string) (string, error) {
 		return "", fmt.Errorf("k8stoken: calling TokenRequest API: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode/100 != 2 {
 		return "", fmt.Errorf("k8stoken: TokenRequest returned status %d: %s", resp.StatusCode, string(body))
 	}

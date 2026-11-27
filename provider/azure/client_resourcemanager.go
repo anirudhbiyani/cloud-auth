@@ -264,7 +264,7 @@ func (c *restClient) ListManagedIdentities(ctx context.Context, subscriptionID s
 		c.armURL, url.PathEscape(subscriptionID), armIdentityAPIVersion)
 
 	var out []*ManagedIdentity
-	for endpoint != "" {
+	for n := 1; endpoint != ""; n++ {
 		var page struct {
 			Value []wireIdentity `json:"value"`
 			// ARM pages with nextLink, an absolute URL.
@@ -277,7 +277,11 @@ func (c *restClient) ListManagedIdentities(ctx context.Context, subscriptionID s
 			id := page.Value[i]
 			out = append(out, id.toDomain(resourceGroupFromID(id.ID)))
 		}
-		endpoint = page.NextLink
+		next, err := nextPage(endpoint, page.NextLink, n)
+		if err != nil {
+			return nil, err
+		}
+		endpoint = next
 	}
 	return out, nil
 }

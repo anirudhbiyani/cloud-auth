@@ -150,7 +150,7 @@ func brokerFor(sel core.Selector) *broker.Broker {
 }
 
 func cmdDoctor(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
+	fs := newFlagSet("doctor")
 	getTarget := targetFlags(fs)
 	configPath := fs.String("config", "", "config file to resolve a named target (optional)")
 	targetName := fs.String("target", "", "named target from --config to preflight")
@@ -158,7 +158,12 @@ func cmdDoctor(ctx context.Context, args []string) error {
 		"read the target's live trust and diff it against the presented assertion "+
 			"(needs target-side read credentials)")
 	format := fs.String("format", "text", "output format: text|json")
-	fs.Parse(args)
+	if err := parseOnly(fs, args); err != nil {
+		return err
+	}
+	if *format != "text" && *format != "json" {
+		return fmt.Errorf("unknown --format %q: use text or json", *format)
+	}
 
 	prov, rt, detectErr := source.Default().Detect(ctx)
 
@@ -303,11 +308,13 @@ func printRuntime(w io.Writer, rt *core.Runtime, detectErr error) {
 }
 
 func cmdExchange(ctx context.Context, args []string, defaultFormat string) error {
-	fs := flag.NewFlagSet("exchange", flag.ExitOnError)
+	fs := newFlagSet("exchange")
 	getTarget := targetFlags(fs)
 	configPath, targetName := configFlags(fs)
 	format := fs.String("format", defaultFormat, "output format: env|json|credential-process")
-	fs.Parse(args)
+	if err := parseOnly(fs, args); err != nil {
+		return err
+	}
 
 	flagTarget, err := getTarget()
 	if err != nil {
@@ -375,9 +382,11 @@ func cmdExchange(ctx context.Context, args []string, defaultFormat string) error
 }
 
 func cmdConfigValidate(args []string) error {
-	fs := flag.NewFlagSet("config-validate", flag.ExitOnError)
+	fs := newFlagSet("config-validate")
 	path := fs.String("config", "cloud-auth.yaml", "path to the federation config")
-	fs.Parse(args)
+	if err := parseOnly(fs, args); err != nil {
+		return err
+	}
 
 	c, err := config.Load(*path)
 	if err != nil {

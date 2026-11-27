@@ -165,7 +165,7 @@ func NewClients(ctx context.Context, opts ...ClientOption) (*Clients, error) {
 	}
 
 	if c.tokens == nil {
-		creds, err := google.FindDefaultCredentials(ctx, cloudPlatformScope)
+		creds, err := google.FindDefaultCredentials(context.WithoutCancel(ctx), cloudPlatformScope) // the token source outlives this call; it must not die with the first caller's context
 		if err != nil {
 			return nil, fmt.Errorf("gcp: resolving application default credentials: %w", err)
 		}

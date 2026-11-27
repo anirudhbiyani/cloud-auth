@@ -54,7 +54,8 @@ type AWS struct {
 	outbound outboundState
 
 	// The ambient config is resolved once and reused.
-	cfgOnce sync.Once
+	cfgMu   sync.Mutex
+	cfgDone bool
 	cfg     aws.Config
 	cfgErr  error
 }
@@ -122,7 +123,11 @@ func (a *AWS) Detect(ctx context.Context) (*core.Runtime, error) {
 				return nil, fmt.Errorf("%w: %v", core.ErrNotThisRuntime, err2)
 			}
 		} else {
-			rt.Subject = string(arn)
+			// iam/info is a JSON document; the subject is the instance profile inside it, not the whole body.
+			var info struct{ InstanceProfileArn string }
+			if json.Unmarshal(arn, &info) == nil {
+				rt.Subject = info.InstanceProfileArn
+			}
 		}
 	}
 	return rt, nil
@@ -226,13 +231,20 @@ func (a *AWS) mintSigV4(ctx context.Context, audience string) (*core.SourceToken
 
 // ambientConfig loads the SDK's default configuration once.
 func (a *AWS) ambientConfig(ctx context.Context) (aws.Config, error) {
-	a.cfgOnce.Do(func() {
-		// Bound the lookup: the chain ends at link-local IMDS, and off-EC2 nothing answers there.
-		loadCtx, cancel := context.WithTimeout(ctx, credentialResolveTimeout)
-		defer cancel()
-		a.cfg, a.cfgErr = awsconfig.LoadDefaultConfig(loadCtx,
-			awsconfig.WithRetryMaxAttempts(2))
-	})
+	a.cfgMu.Lock()
+	defer a.cfgMu.Unlock()
+	if a.cfgDone {
+		return a.cfg, a.cfgErr
+	}
+	// Bound the lookup: the chain ends at link-local IMDS, and off-EC2 nothing answers there.
+	loadCtx, cancel := context.WithTimeout(ctx, credentialResolveTimeout)
+	defer cancel()
+	cfg, err := awsconfig.LoadDefaultConfig(loadCtx, awsconfig.WithRetryMaxAttempts(2))
+	// The caller's own cancellation is not an answer worth remembering for the life of the process.
+	if ctx.Err() != nil {
+		return cfg, err
+	}
+	a.cfg, a.cfgErr, a.cfgDone = cfg, err, true
 	return a.cfg, a.cfgErr
 }
 

@@ -46,7 +46,10 @@ func (p *Provider) resolve(ctx context.Context, needWIF, needIAM bool) error {
 
 	clients, err := NewClients(ctx)
 	if err != nil {
-		p.resolveFailed = err
+		// A cancelled caller is not a credential failure; caching it would fail every later call for the life of the process.
+		if ctx.Err() == nil {
+			p.resolveFailed = err
+		}
 		return err
 	}
 	if p.iamClient == nil {

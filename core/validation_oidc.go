@@ -54,6 +54,12 @@ func (v *OIDCDiscoveryValidator) Validate(ctx context.Context, _ MechanismRef) V
 	}
 	url := DiscoveryURL(v.issuer)
 	check.Evidence["discovery_url"] = url
+	if !strings.HasPrefix(v.issuer, "https://") {
+		check.Status = CheckStatusFailed
+		check.Message = fmt.Sprintf("issuer %q is not https; no target cloud fetches signing keys over plain http", v.issuer)
+		check.Remediation = "Re-create the trust with the provider's https issuer URL."
+		return check
+	}
 
 	var disc struct {
 		Issuer  string `json:"issuer"`
@@ -121,7 +127,10 @@ func (v *OIDCDiscoveryValidator) getJSON(ctx context.Context, url string, out an
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := v.client.Do(req)
+	// A redirect is reported, not followed: the targets fetch exactly this URL, and "it works via another host" is not the same answer.
+	client := *v.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

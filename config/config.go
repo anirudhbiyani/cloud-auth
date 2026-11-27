@@ -45,6 +45,11 @@ type Target struct {
 	ClientID                  string `yaml:"client_id"`
 	Scope                     string `yaml:"scope"`
 	SessionName               string `yaml:"session_name"`
+	FederationRule            string `yaml:"federation_rule"`
+	Organization              string `yaml:"organization"`
+	Workspace                 string `yaml:"workspace"`
+	ServiceAccountID          string `yaml:"service_account_id"`
+	IdentityProvider          string `yaml:"identity_provider"`
 }
 
 // Load reads, applies environment overrides, and validates a config file.
@@ -170,6 +175,20 @@ func (t Target) resolve(cloud core.Cloud) (core.Target, error) {
 			TokenAudience: t.Audience,
 			Scope:         t.Scope,
 		}
+	case core.Anthropic:
+		out = core.AnthropicTarget{
+			FederationRuleID: t.FederationRule,
+			OrganizationID:   t.Organization,
+			ServiceAccountID: t.ServiceAccountID,
+			WorkspaceID:      t.Workspace,
+			TokenAudience:    t.Audience,
+		}
+	case core.OpenAI:
+		out = core.OpenAITarget{
+			IdentityProviderID: t.IdentityProvider,
+			ServiceAccountID:   t.ServiceAccountID,
+			TokenAudience:      t.Audience,
+		}
 	default:
 		return core.NoTarget{}, fmt.Errorf("unsupported target cloud %q", cloud)
 	}
@@ -199,10 +218,18 @@ func (t Target) rejectForeignFields(cloud core.Cloud) error {
 		{"tenant", t.Tenant, core.Azure},
 		{"client_id", t.ClientID, core.Azure},
 		{"scope", t.Scope, core.Azure},
+		{"federation_rule", t.FederationRule, core.Anthropic},
+		{"organization", t.Organization, core.Anthropic},
+		{"workspace", t.Workspace, core.Anthropic},
+		{"identity_provider", t.IdentityProvider, core.OpenAI},
 	} {
+		// service_account_id is shared by Anthropic and OpenAI, so it is checked below.
 		if f.value != "" && f.owner != cloud {
 			return fmt.Errorf("%q is a %s setting but this target's cloud is %s", f.name, f.owner, cloud)
 		}
+	}
+	if t.ServiceAccountID != "" && cloud != core.Anthropic && cloud != core.OpenAI {
+		return fmt.Errorf("%q is an anthropic or openai setting but this target's cloud is %s", "service_account_id", cloud)
 	}
 	return nil
 }

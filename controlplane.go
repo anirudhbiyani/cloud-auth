@@ -10,8 +10,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -46,9 +48,14 @@ func run(args []string) error {
 		cancel()
 	}()
 
-	cmd := args[0]
-	cmdArgs := args[1:]
+	// `<command> --help` printed that command's flags; asking for help is not a failure.
+	if err := dispatch(ctx, args[0], args[1:]); !errors.Is(err, flag.ErrHelp) {
+		return err
+	}
+	return nil
+}
 
+func dispatch(ctx context.Context, cmd string, cmdArgs []string) error {
 	switch cmd {
 	case "setup":
 		return cmdSetup(ctx, cmdArgs)
@@ -363,13 +370,24 @@ func newFlagSet(name string) *flag.FlagSet {
 
 // parseFlags applies args and rejects leftovers.
 func parseFlags(fs *flag.FlagSet, args []string) error {
-	if err := fs.Parse(args); err != nil {
+	if err := parseOnly(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument: %s", fs.Arg(0))
 	}
 	return nil
+}
+
+// parseOnly applies args, printing the command's flags when help is asked for. Every command parses through here, so a bad flag is exit 1 everywhere.
+func parseOnly(fs *flag.FlagSet, args []string) error {
+	err := fs.Parse(args)
+	if errors.Is(err, flag.ErrHelp) {
+		fmt.Printf("Usage: cloud-auth %s [flags]\n", fs.Name())
+		fs.SetOutput(os.Stdout)
+		fs.PrintDefaults()
+	}
+	return err
 }
 
 func parseSetupOpts(args []string) (*setupOpts, error) {
@@ -837,8 +855,8 @@ func cmdSetup(ctx context.Context, args []string) error {
 
 		if len(outputs.Values) > 0 {
 			fmt.Println("\nOutputs:")
-			for k, v := range outputs.Values {
-				fmt.Printf("  %s: %s\n", k, v)
+			for _, k := range slices.Sorted(maps.Keys(outputs.Values)) {
+				fmt.Printf("  %s: %v\n", k, outputs.Values[k])
 			}
 		}
 
@@ -1039,7 +1057,10 @@ func cmdDelete(ctx context.Context, args []string) error {
 		fmt.Fprint(os.Stderr, "\nAre you sure? [y/N]: ")
 
 		var response string
-		fmt.Scanln(&response)
+		if _, err := fmt.Scanln(&response); err != nil && response == "" {
+			// Closed or empty stdin is not an answer: a script must not read "nothing was deleted" as success.
+			return fmt.Errorf("no confirmation received; pass --yes to delete without a prompt")
+		}
 		if response != "y" && response != "Y" && response != "yes" {
 			fmt.Println("Cancelled")
 			return nil
@@ -1174,19 +1195,29 @@ func cmdList(ctx context.Context, args []string) error {
 }
 
 func cmdDescribe(ctx context.Context, args []string) error {
-	if len(args) == 0 {
-		return fmt.Errorf("mechanism ID required")
-	}
-
-	refID := args[0]
-	statePath := core.DefaultStateStorePath()
-
-	// Check for --state flag
-	for i := 1; i < len(args); i++ {
-		if args[i] == "--state" && i+1 < len(args) {
-			statePath = args[i+1]
-			break
+	refID, statePath := "", core.DefaultStateStorePath()
+	// The ID may come before or after --state, so the flag package (which stops at the first positional) does not fit.
+	for i := 0; i < len(args); i++ {
+		name, value, hasValue := strings.Cut(strings.TrimLeft(args[i], "-"), "=")
+		switch {
+		case strings.HasPrefix(args[i], "-") && name == "state":
+			if !hasValue {
+				if i++; i >= len(args) {
+					return fmt.Errorf("--state needs a path")
+				}
+				value = args[i]
+			}
+			statePath = value
+		case strings.HasPrefix(args[i], "-"):
+			return fmt.Errorf("unknown flag: %s", args[i])
+		case refID == "":
+			refID = args[i]
+		default:
+			return fmt.Errorf("unexpected argument: %s", args[i])
 		}
+	}
+	if refID == "" {
+		return fmt.Errorf("mechanism ID required")
 	}
 
 	// Create state store
@@ -1211,8 +1242,8 @@ func cmdDescribe(ctx context.Context, args []string) error {
 
 	if len(ref.ResourceIDs) > 0 {
 		fmt.Println("\nResources:")
-		for k, v := range ref.ResourceIDs {
-			fmt.Printf("  %s: %s\n", k, v)
+		for _, k := range slices.Sorted(maps.Keys(ref.ResourceIDs)) {
+			fmt.Printf("  %s: %s\n", k, ref.ResourceIDs[k])
 		}
 	}
 
@@ -1258,7 +1289,7 @@ func cmdVersion() error {
 	fmt.Printf("  Commit: %s\n", commit)
 	fmt.Printf("  Built:  %s\n", buildDate)
 	fmt.Println("  Core: lifecycle management support")
-	fmt.Println("  Providers: aws, gcp, azure, vault")
+	fmt.Println("  Providers: aws, gcp, azure, vault, anthropic")
 	return nil
 }
 

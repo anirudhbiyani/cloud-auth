@@ -95,8 +95,11 @@ var ErrRuntimeMismatch = errors.New("cloud-auth: detected runtime does not match
 
 // Match reports whether rt satisfies the selector, and explains why not.
 func (s Selector) Match(rt *Runtime) error {
-	if s.IsAuto() || rt == nil {
+	if s.IsAuto() {
 		return nil
+	}
+	if rt == nil {
+		return fmt.Errorf("%w: nothing was detected but source.detect requires %s", ErrRuntimeMismatch, s)
 	}
 	if s.Cloud != "" && rt.Cloud != s.Cloud {
 		return fmt.Errorf("%w: detected %s/%s but source.detect requires %s; refusing to "+

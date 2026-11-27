@@ -11,6 +11,7 @@ Breaking changes are called out explicitly.
 ## [Unreleased]
 
 ### Added
+- Federation config: `anthropic` and `openai` targets (`federation_rule`, `organization`, `workspace`, `identity_provider`, `service_account_id`), previously reachable only through flags.
 - API reference in the documentation site: every exported identifier of the public packages, generated from the source by `go run ./internal/apidoc` (stdlib `go/doc`, no dependency) on each docs build, with each package linked to the curated page that shows it in use and the packages' `Example_*` tests rendered inline.
 - SDK section of the documentation site: runtime exchange and the AWS/GCP/Azure SDK adapters, control plane, audit inventory, error taxonomy and redaction, and the three extension interfaces. Every Go snippet is a complete program and is compile-checked.
 - Documentation site at https://anirudhbiyani.com/cloud-auth/ (MkDocs Material, deployed by `.github/workflows/docs.yml`). Pages pull their text from README.md by section markers, so the README stays the single source. Includes the integration harness guide and a test plan for the remaining unproven items.
@@ -22,6 +23,14 @@ Breaking changes are called out explicitly.
 - First live proof of all six first-class cross-cloud pairs (GKE/EKS/AKS → AWS/GCP/Azure) through the harness.
 
 ### Changed
+- **Behaviour:** `delete` with no answer on stdin (closed or empty) exits non-zero instead of printing "Cancelled" and exiting 0. `<command> --help` exits 0. A bad flag exits 1 on every command (it was 2 on `doctor`, `exchange`, `exec` and `init`). `audit` and `doctor` reject an unknown `--format`.
+- **Behaviour:** `Manager.Validate` returns an error when no check ran at all (no provider, or a record missing the identifiers its provider validates) instead of an empty report that reads as valid. `Selector.Match(nil)` fails a restrictive selector.
+- **Behaviour:** `audit` resolves the organisation of an org-wide GitHub subject (`repo:org/*`), so a deleted organisation behind one is now reported. Owners are looked up through `/users/<name>`, which covers personal accounts. A renamed or transferred repository is reported as such rather than as a lookup error.
+- **Behaviour:** the OIDC discovery check fails an `http://` issuer and reports a redirect instead of following it. The Anthropic and OpenAI exchangers refuse a token with no lifetime and return categorized errors.
+- New mechanism IDs carry 16 hex characters instead of 8. Existing IDs are unaffected.
+- `golang.org/x/sys` is now a direct dependency (previously indirect), for the Windows state-file lock.
+- Dependencies upgraded again: AWS SDK v2 1.48.1 (IAM 1.68.1, S3 1.116.1, STS 1.53.1, config 1.33.22), smithy-go 1.28.11, x/oauth2 0.38.0, x/sys 0.50.0, x/crypto 0.59.0, x/net 0.63.0 and transitive.
+- Removed the unused Azure managed-identity token minters from `source` (`mintFromIdentityEndpoint`, `mintFromIMDS`); neither was reachable.
 - Dependencies upgraded (AWS SDK v2 1.47.8, azcore 1.24.0, x/net 0.62.0 and transitive). GitHub Actions bumped: checkout v7, setup-go v7, setup-python v7, upload-pages-artifact v5, deploy-pages v5, goreleaser-action v7.3.0, govulncheck v1.9.0, mkdocs-material 9.8.1. Go 1.27.3, golangci-lint v2.15.0 and gosec v2.30.0 were already the latest.
 - **Breaking:** unknown keys in a federation config or a mechanism spec file are now errors. A misspelled `source:` or `impersonate_service_account:` was previously dropped silently.
 - **Breaking:** `validate` fails when the live trust is wider than what setup recorded, including a wildcard that merely covers the recorded subject (`repo:org/repo:*` over a pinned ref). Re-run setup with the wildcard as the subject if it is intended.
@@ -35,6 +44,11 @@ Breaking changes are called out explicitly.
 - The Anthropic exchanger makes one attempt and no transport retry: the assertion is single-use.
 
 ### Fixed
+- File state store: a removed state file is an empty store (stale in-memory records are no longer written back), a symlinked state path is written through rather than replaced, waiting for the lock honours the context, and Windows now takes a real cross-process lock. The S3 store no longer reads a missing bucket as an empty store.
+- A cancelled first call no longer poisons later ones: provider credential resolution and the AWS source's SDK config do not cache a failure caused by the caller's own context, and the GCP token source is no longer bound to the first caller's context.
+- Azure paging refuses a `nextLink` on another host before sending the bearer token; Azure and Anthropic listings are capped at 1000 pages. Responses from STS, metadata and Kubernetes endpoints are read with a 1 MiB bound.
+- JWTs with a fractional `exp` parse. The EC2 runtime subject is the instance profile ARN, not the raw `iam/info` body. Exhausted retries report the last HTTP status instead of "status 0". Categorized errors no longer print their message twice; `WithDetail` on a literal `CloudAuthError` no longer panics.
+- `describe` accepts `--state` before or after the ID. `setup` and `describe` print outputs and resources in key order. `version` lists the anthropic provider.
 - `delete` no longer removes resources it did not create. AWS: a pre-existing role gets its previous trust policy back and is kept, and an OIDC provider is deleted only if this mechanism created it and no other role trusts it. GCP: only this mechanism's member is removed, and the pool only when this mechanism created it and it is empty. Vault: the auth mount is disabled only when no other role is on it. State records from earlier versions carry no ownership markers; AWS falls back to the `managed-by` tag and refuses an untagged role.
 - `delete` no longer reports success while the trust stays live: Azure managed-identity credentials are now deleted, Vault role and policy deletion errors are returned, and a GCP 403 whose message contained "404" is no longer read as "already gone".
 - Azure: a failed managed-identity lookup is an error, not "absent"; role assignments setup created are recorded and removed on delete; the managed-identity path no longer needs Graph or panics without ARM.

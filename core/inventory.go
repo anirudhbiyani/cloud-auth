@@ -108,6 +108,10 @@ func NamespaceFromSubject(subject string) (string, bool) {
 	switch {
 	// repo:<org>/<repo>:… — GitHub Actions.
 	case segments[0] == "repo" && len(segments) >= 2:
+		// repo:org/* has no concrete repository, but the organisation is still a namespace somebody can lose.
+		if owner, _, ok := strings.Cut(segments[1], "/"); ok && strings.ContainsAny(segments[1], "*?") {
+			return namespaceIfConcrete(owner)
+		}
 		return namespaceIfConcrete(segments[1])
 
 	// project_path:<group>/<project>:… — GitLab CI.

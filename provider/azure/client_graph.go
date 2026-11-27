@@ -109,7 +109,7 @@ func (c *restClient) ListApplications(ctx context.Context) ([]*Application, erro
 	var all []*Application
 
 	// Graph pages with @odata.nextLink.
-	for endpoint != "" {
+	for n := 1; endpoint != ""; n++ {
 		var page struct {
 			Value    []wireApplication `json:"value"`
 			NextLink string            `json:"@odata.nextLink"`
@@ -120,7 +120,11 @@ func (c *restClient) ListApplications(ctx context.Context) ([]*Application, erro
 		for i := range page.Value {
 			all = append(all, page.Value[i].toDomain())
 		}
-		endpoint = page.NextLink
+		next, err := nextPage(endpoint, page.NextLink, n)
+		if err != nil {
+			return nil, err
+		}
+		endpoint = next
 	}
 	return all, nil
 }

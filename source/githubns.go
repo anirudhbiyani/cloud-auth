@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -85,15 +86,24 @@ func (r *GitHubNamespaceResolver) Resolve(ctx context.Context, namespace string)
 
 	path := "/repos/" + namespace
 	if !strings.Contains(namespace, "/") {
-		path = "/orgs/" + namespace
+		// /users answers for organisations and user accounts alike; /orgs would call a personal account unregistered.
+		path = "/users/" + namespace
 	}
 
 	status, err := r.head(ctx, path)
+	if errors.Is(err, httpx.ErrRedirect) {
+		status, err = http.StatusMovedPermanently, nil
+	}
 	if err != nil {
 		return core.NamespaceUnknown, "", err
 	}
 
 	switch status {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		// GitHub redirects a renamed or transferred repository. Tokens carry the NEW name, so this trust no longer matches the repository it was written for.
+		return core.NamespaceUnknown,
+			"renamed or transferred on GitHub: tokens now carry the new name, and the old one " +
+				"may become registrable again — update the trust to the current name", nil
 	case http.StatusNotFound:
 		// GitHub answers 404, not 403, for a private repository the caller cannot see, so without a token this is not evidence of absence.
 		if r.token == "" {

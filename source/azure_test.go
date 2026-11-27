@@ -134,12 +134,4 @@ func TestAzureDetectVMViaIMDS(t *testing.T) {
 		t.Fatalf("Mint should refuse with ErrNonFederatableSource, got %v", err)
 	}
 
-	// The IMDS access-token path itself still works — it is just not a federation source.
-	tok, err := a.mintFromIMDS(context.Background(), "https://management.azure.com/")
-	if err != nil {
-		t.Fatalf("mintFromIMDS: %v", err)
-	}
-	if tok.Value == "" {
-		t.Error("the IMDS access token should still be obtainable for same-cloud use")
-	}
 }

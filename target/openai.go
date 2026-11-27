@@ -106,7 +106,7 @@ func (e *OpenAIExchanger) Exchange(ctx context.Context, tok *core.SourceToken, t
 			return req, nil
 		})
 	if err != nil {
-		return nil, annotateOpenAIError(err)
+		return nil, categorize(err, annotateOpenAIError(err))
 	}
 
 	var out struct {
@@ -126,6 +126,10 @@ func (e *OpenAIExchanger) Exchange(ctx context.Context, tok *core.SourceToken, t
 	expiry := time.Now().Add(time.Duration(out.ExpiresIn) * time.Second)
 	if out.ExpiresAt > 0 {
 		expiry = time.Unix(out.ExpiresAt, 0)
+	}
+	if out.ExpiresAt <= 0 && out.ExpiresIn <= 0 {
+		return nil, fmt.Errorf("openai: token endpoint returned no usable expiry; refusing to cache " +
+			"a token of unknown lifetime")
 	}
 	return &core.Credentials{Cloud: core.OpenAI, AccessToken: out.AccessToken, Expiry: expiry}, nil
 }

@@ -1,11 +1,14 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package core
 
-import "os"
+import (
+	"context"
+	"os"
+)
 
 // lockFile is a no-op where flock is unavailable.
-func lockFile(*os.File) error { return nil }
+func lockFile(context.Context, *os.File) error { return nil }
 
 func unlockFile(*os.File) error { return nil }
 

@@ -2,14 +2,10 @@ package source
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
@@ -90,35 +86,11 @@ func (a *Azure) imdsGet(ctx context.Context, path, rawQuery string) ([]byte, err
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("azure imds %s: status %d", path, resp.StatusCode)
 	}
 	return body, nil
-}
-
-// localIdentityEndpoint validates IDENTITY_ENDPOINT before the IDENTITY_HEADER secret is sent to it.
-func localIdentityEndpoint(raw string) (string, error) {
-	if strings.TrimSpace(raw) == "" {
-		return "", fmt.Errorf("IDENTITY_ENDPOINT is empty")
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return "", fmt.Errorf("IDENTITY_ENDPOINT %q is not a URL: %w", raw, err)
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return "", fmt.Errorf("IDENTITY_ENDPOINT %q must be http or https", raw)
-	}
-	host := u.Hostname()
-	if host == "localhost" {
-		return raw, nil
-	}
-	ip := net.ParseIP(host)
-	if ip != nil && (ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
-		return raw, nil
-	}
-	return "", fmt.Errorf("refusing to send the IDENTITY_HEADER secret to non-local host %q: "+
-		"the managed-identity endpoint is always loopback or link-local", u.Host)
 }
 
 // Detect resolves AKS Workload Identity (via env) or a VM/VMSS (via IMDS).
@@ -197,59 +169,4 @@ func (a *Azure) mintFromFile(ctx context.Context, audience string) (*core.Source
 			"reconfigure the service account's projected-token audience to match the target "+
 			"(via the azure.workload.identity/... annotation) or point --audience at the projected value",
 		claims.Audiences, audience)
-}
-
-// mintFromIdentityEndpoint mints a managed-identity token via the App Service / Container Apps local token endpoint (IDENTITY_ENDPOINT), authenticated with the IDENTITY_HEADER secret rather than the IMDS Metadata header.
-func (a *Azure) mintFromIdentityEndpoint(ctx context.Context, audience string) (*core.SourceToken, error) {
-	endpoint, err := localIdentityEndpoint(a.getenv("IDENTITY_ENDPOINT"))
-	if err != nil {
-		return nil, fmt.Errorf("azure: %w", err)
-	}
-	q := url.Values{"resource": {audience}, "api-version": {"2019-08-01"}}
-	// Bind the request to the identity Detect reported.
-	if id := a.getenv("AZURE_CLIENT_ID"); id != "" {
-		q.Set("client_id", id)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+q.Encode(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("X-IDENTITY-HEADER", a.getenv("IDENTITY_HEADER"))
-	resp, err := a.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("azure: minting managed-identity token: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("azure: managed-identity endpoint status %d: %s", resp.StatusCode, string(body))
-	}
-	var out struct {
-		AccessToken string `json:"access_token"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("azure: decoding managed-identity token: %w", err)
-	}
-	claims, _ := jwt.ParseUnverified(out.AccessToken)
-	return oidcToken(out.AccessToken, claims, audience), nil
-}
-
-func (a *Azure) mintFromIMDS(ctx context.Context, audience string) (*core.SourceToken, error) {
-	q := url.Values{"api-version": {"2018-02-01"}, "resource": {audience}}
-	// Same reason as the identity-endpoint path: name the identity, or a multi-identity VM silently authenticates as a different one.
-	if id := a.getenv("AZURE_CLIENT_ID"); id != "" {
-		q.Set("client_id", id)
-	}
-	body, err := a.imdsGet(ctx, "/metadata/identity/oauth2/token", q.Encode())
-	if err != nil {
-		return nil, fmt.Errorf("azure: minting IMDS token: %w", err)
-	}
-	var out struct {
-		AccessToken string `json:"access_token"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("azure: decoding IMDS token: %w", err)
-	}
-	claims, _ := jwt.ParseUnverified(out.AccessToken)
-	return oidcToken(out.AccessToken, claims, audience), nil
 }

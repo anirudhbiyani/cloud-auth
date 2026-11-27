@@ -24,7 +24,9 @@ func TestNamespaceFromSubject(t *testing.T) {
 
 		// A wildcard namespace is unbounded, not unregistered.
 		{"wildcard org", "repo:*", "", false},
-		{"wildcard repo", "repo:myorg/*", "", false},
+		// …but an org-wide trust still names an organisation that can be deleted and re-registered.
+		{"wildcard repo", "repo:myorg/*", "myorg", true},
+		{"wildcard in the org", "repo:my*/repo", "", false},
 		{"wildcard namespace", "system:serviceaccount:*:ledger", "", false},
 
 		{"unrecognised shape", "some:other:subject", "", false},
@@ -86,6 +88,7 @@ func TestResolveLiveness(t *testing.T) {
 		issuer: gh,
 		states: map[string]NamespaceState{
 			"myorg/myrepo":     NamespaceLive,
+			"myorg":            NamespaceLive,
 			"someoneelse/repo": NamespaceNotOurs,
 		},
 	}}
@@ -107,7 +110,12 @@ func TestResolveLiveness(t *testing.T) {
 		},
 		{
 			name: "a wildcard namespace has nothing to resolve", issuer: gh,
-			subject: "repo:myorg/*", wantState: NamespaceUnknown, detailHas: "no concrete namespace",
+			subject: "repo:*", wantState: NamespaceUnknown, detailHas: "no concrete namespace",
+		},
+		{name: "an org-wide trust resolves its organisation", issuer: gh, subject: "repo:myorg/*", wantState: NamespaceLive},
+		{
+			name: "an org-wide trust on a deleted organisation is claimable", issuer: gh,
+			subject: "repo:deletedorg/*", wantState: NamespaceUnregistered,
 		},
 		{
 			name: "no resolver for this issuer", issuer: "https://gitlab.com",
@@ -192,7 +200,7 @@ func TestBuildInventoryScoresAndResolves(t *testing.T) {
 		}},
 	}
 	resolvers := []NamespaceResolver{fakeResolver{
-		issuer: gh, states: map[string]NamespaceState{"myorg/myrepo": NamespaceLive},
+		issuer: gh, states: map[string]NamespaceState{"myorg/myrepo": NamespaceLive, "myorg": NamespaceLive},
 	}}
 
 	records, failures := BuildInventory(context.Background(), sources, resolvers)
@@ -231,9 +239,9 @@ func TestBuildInventoryScoresAndResolves(t *testing.T) {
 	if wide.Breadth.Breadth != BreadthHigh {
 		t.Errorf("org-wide subject: breadth = %s, want high", wide.Breadth.Breadth)
 	}
-	// A wildcard namespace is unbounded, not claimable — those are different problems and only one of them is a land grab.
-	if wide.Liveness.State != NamespaceUnknown {
-		t.Errorf("wildcard namespace: state = %q, want unknown", wide.Liveness.State)
+	// An org-wide trust is checked through its organisation.
+	if wide.Liveness.State != NamespaceLive {
+		t.Errorf("org-wide subject: state = %q, want live", wide.Liveness.State)
 	}
 }
 

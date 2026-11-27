@@ -29,7 +29,7 @@ func TestGitHubNamespaceResolve(t *testing.T) {
 	srv := newGitHubAPI(t, map[string]int{
 		"/repos/myorg/myrepo":    http.StatusOK,
 		"/repos/stranger/theirs": http.StatusOK,
-		"/orgs/myorg":            http.StatusOK,
+		"/users/myorg":           http.StatusOK,
 		"/repos/private/hidden":  http.StatusForbidden,
 	})
 
@@ -134,8 +134,8 @@ func TestGitHubBareOwnerUsesTheOrgEndpoint(t *testing.T) {
 	if _, _, err := r.Resolve(context.Background(), "myorg"); err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	if gotPath != "/orgs/myorg" {
-		t.Errorf("path = %q, want /orgs/myorg", gotPath)
+	if gotPath != "/users/myorg" {
+		t.Errorf("path = %q, want /users/myorg", gotPath)
 	}
 }
 

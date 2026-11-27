@@ -109,6 +109,11 @@ func (o *S3Objects) Put(ctx context.Context, data []byte, expectedVersion string
 
 // isS3NotFound reports whether err means the object is absent.
 func isS3NotFound(err error) bool {
+	// A missing BUCKET is a misconfiguration, not an empty store: reading it as empty would report "no mechanisms" for a typo.
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) && apiErr.ErrorCode() == "NoSuchBucket" {
+		return false
+	}
 	var nsk *s3types.NoSuchKey
 	if errors.As(err, &nsk) {
 		return true

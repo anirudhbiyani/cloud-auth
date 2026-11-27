@@ -151,7 +151,10 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 func list[T any](ctx context.Context, c *Client, path string, query url.Values) ([]T, error) {
 	var all []T
 	page := ""
-	for {
+	for n := 0; ; n++ {
+		if n >= 1000 {
+			return nil, fmt.Errorf("anthropic: listing %s did not end after 1000 pages", path)
+		}
 		q := url.Values{}
 		for k, v := range query {
 			q[k] = v

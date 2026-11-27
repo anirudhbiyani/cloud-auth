@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -184,9 +183,11 @@ func oidcHost(issuer string) string {
 }
 
 func cmdInit(ctx context.Context, args []string, w io.Writer) error {
-	fs := flag.NewFlagSet("init", flag.ExitOnError)
+	fs := newFlagSet("init")
 	getTarget := targetFlags(fs)
-	fs.Parse(args)
+	if err := parseOnly(fs, args); err != nil {
+		return err
+	}
 
 	target, err := getTarget()
 	if err != nil {

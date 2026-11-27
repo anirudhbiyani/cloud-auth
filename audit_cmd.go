@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -29,14 +28,17 @@ type auditOpts struct {
 }
 
 func cmdAudit(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("audit", flag.ExitOnError)
+	fs := newFlagSet("audit")
 	format := fs.String("format", "table", "output format: table|json")
 	failOn := fs.String("fail-on", "", "exit non-zero when a finding reaches this severity: critical|warning")
 	owners := fs.String("github-owner", "",
 		"comma-separated GitHub organisations you control; a namespace outside them is somebody else's")
 	verbose := fs.Bool("verbose", false, "diagnostic output on stderr")
-	if err := fs.Parse(args); err != nil {
+	if err := parseOnly(fs, args); err != nil {
 		return err
+	}
+	if *format != "table" && *format != "json" {
+		return fmt.Errorf("unknown --format %q: use table or json", *format)
 	}
 
 	opts := &auditOpts{format: *format, failOn: *failOn, verbose: *verbose}

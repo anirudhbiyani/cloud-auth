@@ -65,7 +65,8 @@ func (e *CloudAuthError) Error() string {
 	if e.Provider != "" {
 		msg = fmt.Sprintf("[%s:%s] %s", e.Provider, e.Category, e.Message)
 	}
-	if e.Cause != nil {
+	// Categorize uses the cause's own text as the message; printing both says everything twice.
+	if e.Cause != nil && e.Cause.Error() != e.Message {
 		msg = fmt.Sprintf("%s: %v", msg, e.Cause)
 	}
 	return msg
@@ -118,6 +119,9 @@ func (e *CloudAuthError) WithRetryable(retryable bool) *CloudAuthError {
 
 // WithDetail adds a detail to the error.
 func (e *CloudAuthError) WithDetail(key string, value interface{}) *CloudAuthError {
+	if e.Details == nil {
+		e.Details = map[string]interface{}{}
+	}
 	e.Details[key] = value
 	return e
 }
