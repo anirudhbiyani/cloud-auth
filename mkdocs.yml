@@ -4,7 +4,7 @@ site_url: https://anirudhbiyani.com/cloud-auth/
 repo_url: https://github.com/anirudhbiyani/cloud-auth
 repo_name: anirudhbiyani/cloud-auth
 edit_uri: edit/main/docs/
-copyright: AGPL-3.0 · Anirudh Biyani
+copyright: Apache-2.0 · Anirudh Biyani
 
 docs_dir: docs
 exclude_docs: |

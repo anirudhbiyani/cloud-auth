@@ -15,15 +15,35 @@ type fakeVault struct {
 
 	order []string
 
-	authMethod    *AuthMethod
-	readAuthErr   error
-	enableErr     error
-	writeRoleErr  error
-	deleteErrs    map[string]error
-	awsCreds      *AWSCredentials
-	genCredsErr   error
-	writePolicyOK bool
-	roles         []string // what ListRoleNames reports as still on the mount
+	authMethod     *AuthMethod
+	readAuthErr    error
+	enableErr      error
+	writeRoleErr   error
+	deleteErrs     map[string]error
+	awsCreds       *AWSCredentials
+	genCredsErr    error
+	writePolicyOK  bool
+	roles          []string // what ListRoleNames reports as still on the mount
+	prevJWTRole    *JWTRole // what ReadJWTRole reports; nil means no such role
+	writePolicyErr error
+	restoredRole   *JWTRole
+}
+
+// missing is what the real client returns for a 404.
+type missing struct{}
+
+func (missing) Error() string  { return "404" }
+func (missing) NotFound() bool { return true }
+
+func (f *fakeVault) ReadJWTRole(context.Context, string, string) (*JWTRole, error) {
+	if f.prevJWTRole == nil {
+		return nil, missing{}
+	}
+	return f.prevJWTRole, nil
+}
+
+func (f *fakeVault) ReadAWSRole(context.Context, string, string) (*AWSRole, error) {
+	return nil, missing{}
 }
 
 func (f *fakeVault) ListRoleNames(context.Context, string) ([]string, error) {
@@ -56,8 +76,11 @@ func (f *fakeVault) WriteJWTConfig(context.Context, string, *JWTAuthConfig) erro
 	return nil
 }
 
-func (f *fakeVault) WriteJWTRole(context.Context, string, string, *JWTRole) error {
+func (f *fakeVault) WriteJWTRole(_ context.Context, _, _ string, role *JWTRole) error {
 	f.record("write-jwt-role")
+	if role == f.prevJWTRole {
+		f.restoredRole = role
+	}
 	return f.writeRoleErr
 }
 
@@ -83,6 +106,9 @@ func (f *fakeVault) DeleteAWSRole(context.Context, string, string) error {
 
 func (f *fakeVault) WritePolicy(context.Context, string, string) error {
 	f.record("write-policy")
+	if f.writePolicyErr != nil {
+		return f.writePolicyErr
+	}
 	f.writePolicyOK = true
 	return nil
 }
@@ -425,5 +451,45 @@ func TestVaultPathsEscapeNames(t *testing.T) {
 	spec := &VaultBrokerSpec{VaultAddress: "https://v", AuthMethodPath: "jwt/../sys", AuthMethodType: "jwt", RoleName: "r", JWTRole: &JWTRole{}}
 	if err := spec.Validate(); err == nil {
 		t.Error("a mount path with a dot segment validated")
+	}
+}
+
+// A failure on a mount that was already there undoes what this run wrote onto it: a new role is removed, a replaced role gets its previous definition back, and the overwritten config is named.
+func TestVaultSetupRollsBackOnAPreexistingMount(t *testing.T) {
+	for name, prev := range map[string]*JWTRole{"new role": nil, "replaced role": {RoleType: "jwt"}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeVault()
+			f.authMethod = &AuthMethod{Type: "jwt"}
+			f.prevJWTRole = prev
+			f.writePolicyErr = errors.New("permission denied")
+			spec := jwtSpec()
+			spec.PolicyDocument = `path "secret/*" { capabilities = ["read"] }`
+
+			_, err := (&Provider{client: f}).Setup(context.Background(), spec, core.SetupOptions{})
+			var rb *core.RollbackError
+			if !errors.As(err, &rb) {
+				t.Fatalf("err = %v, want a RollbackError naming the overwritten config", err)
+			}
+			if len(rb.CleanedResources) != 1 || !strings.Contains(strings.Join(rb.OrphanedResources, " "), "/config") {
+				t.Errorf("cleaned %v, orphaned %v", rb.CleanedResources, rb.OrphanedResources)
+			}
+			if prev == nil && f.order[len(f.order)-1] != "delete-jwt-role" {
+				t.Errorf("order %v, want the new role deleted", f.order)
+			}
+			if prev != nil && f.restoredRole != prev {
+				t.Error("the previous role definition was not written back")
+			}
+			for _, op := range f.order {
+				if op == "disable-auth" {
+					t.Error("a mount this run did not enable was disabled")
+				}
+			}
+		})
+	}
+}
+
+func TestVaultValidateRefusesARecordWithNothingToCheck(t *testing.T) {
+	if _, err := (&Provider{client: newFakeVault()}).Validate(context.Background(), core.MechanismRef{ID: "m"}, core.ValidateOptions{}); err == nil {
+		t.Error("an empty record validated")
 	}
 }

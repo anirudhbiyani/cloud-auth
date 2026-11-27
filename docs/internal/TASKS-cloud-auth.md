@@ -69,7 +69,7 @@ Legend: pts ≈ ideal-days. `→` = depends on.
 - **T13.1 Live 6-pair integration tests behind `//go:build integration`** (4) → all TE/SIP. AC: matrix runs in CI with sandbox creds; each pair green before v0.1 tag.
 
 ## E14 — Legal/community gate  ·  Sprint 6  ·  [PRD §12]
-- **T14.1 RESOLVED (license)**: **AGPL-3.0** — `LICENSE` set. Contribution model (CLA vs DCO) still to confirm; DCO is the default recommendation. `CONTRIBUTING.md` pending.
+- **T14.1 RESOLVED (license)**: **Apache-2.0** (relicensed from AGPL-3.0) — `LICENSE` set. Contribution model (CLA vs DCO) still to confirm; DCO is the default recommendation. `CONTRIBUTING.md` pending.
 
 ---
 

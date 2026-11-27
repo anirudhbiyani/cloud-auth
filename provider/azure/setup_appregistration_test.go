@@ -15,11 +15,12 @@ import (
 type recordingGraph struct {
 	GraphClient
 
-	existing *Application      // returned by GetApplication when non-nil
-	sp       *ServicePrincipal // returned by FindServicePrincipalByAppID
-	getErr   error
-	spErr    error
-	credErr  error
+	existing  *Application      // returned by GetApplication when non-nil
+	sp        *ServicePrincipal // returned by FindServicePrincipalByAppID
+	getErr    error
+	spErr     error
+	credErr   error
+	deleteErr error
 
 	listed   []*Application                 // returned by ListApplications
 	ficsOn   []*FederatedIdentityCredential // returned by ListFederatedIdentityCredentials
@@ -53,7 +54,7 @@ func (g *recordingGraph) CreateApplication(_ context.Context, app *Application) 
 
 func (g *recordingGraph) DeleteApplication(_ context.Context, id string) error {
 	g.deleted = append(g.deleted, id)
-	return nil
+	return g.deleteErr
 }
 
 func (g *recordingGraph) FindServicePrincipalByAppID(context.Context, string) (*ServicePrincipal, error) {
@@ -457,5 +458,22 @@ func TestSetupAppRegistrationRefusesADifferingCredentialOfTheSameName(t *testing
 	_, err := setupApp(t, g, &recordingARM{}, appSpec(nil), core.SetupOptions{})
 	if err == nil || !strings.Contains(err.Error(), "differs from the spec") {
 		t.Fatalf("Setup err = %v, want a conflict", err)
+	}
+}
+
+// A cleanup that fails must name what it left behind rather than vanish.
+func TestSetupAppRegistrationReportsAFailedRollback(t *testing.T) {
+	g := &recordingGraph{credErr: errors.New("boom"), deleteErr: errors.New("throttled")}
+	_, err := setupApp(t, g, &recordingARM{}, appSpec(nil), core.SetupOptions{})
+	var rb *core.RollbackError
+	if !errors.As(err, &rb) || len(rb.OrphanedResources) != 1 || rb.OrphanedResources[0] != "application/obj-1" {
+		t.Fatalf("err = %v, want a RollbackError orphaning application/obj-1", err)
+	}
+}
+
+func TestValidateRefusesARecordWithNothingToCheck(t *testing.T) {
+	ref := core.MechanismRef{ID: "m", Type: core.MechanismAzureFederatedCredential}
+	if _, err := (&Provider{}).Validate(context.Background(), ref, core.ValidateOptions{}); err == nil {
+		t.Error("an empty record validated")
 	}
 }

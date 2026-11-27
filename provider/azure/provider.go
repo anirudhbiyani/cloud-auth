@@ -469,14 +469,14 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 
 			var err error
 			if sp, err = p.graphClient.CreateServicePrincipal(ctx, appID); err != nil {
-				// Rollback: delete application
-				if createdApp {
-					rctx, cancel := rollbackContext(ctx)
-					_ = p.graphClient.DeleteApplication(rctx, appObjectID)
-					cancel()
-				}
-				return nil, core.ErrPermission("failed to create service principal").
+				failure := core.ErrPermission("failed to create service principal").
 					WithCause(err).WithProvider(core.Azure)
+				if createdApp {
+					return nil, undo(ctx, failure, "application/"+appObjectID, func(rctx context.Context) error {
+						return p.graphClient.DeleteApplication(rctx, appObjectID)
+					})
+				}
+				return nil, failure
 			}
 		}
 		resourceIDs["service_principal_id"] = sp.ID
@@ -533,14 +533,14 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 			Description: "Created by cloud-auth",
 		})
 		if err != nil {
-			// Rollback if we created the app
-			if createdApp {
-				rctx, cancel := rollbackContext(ctx)
-				_ = p.graphClient.DeleteApplication(rctx, appObjectID)
-				cancel()
-			}
-			return nil, core.ErrPermission("failed to create federated credential").
+			failure := core.ErrPermission("failed to create federated credential").
 				WithCause(err).WithProvider(core.Azure)
+			if createdApp {
+				return nil, undo(ctx, failure, "application/"+appObjectID, func(rctx context.Context) error {
+					return p.graphClient.DeleteApplication(rctx, appObjectID)
+				})
+			}
+			return nil, failure
 		}
 		resourceIDs["federated_credential_id"] = cred.ID
 	}
@@ -573,7 +573,7 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 	recordExpectedTrust(resourceIDs, spec)
 
 	ref := core.CreateMechanismRef(core.MechanismAzureFederatedCredential, core.Azure, resourceIDs)
-	ref.Owned = createdApp // Only owned if we created the app
+	ref.Owned = createdApp // Only the run that created the app owns it: a later mechanism sharing the app must not delete it from under the first
 
 	instructions := roleAssignmentWarnings(roleAssignmentErrs)
 
@@ -709,13 +709,14 @@ func (p *Provider) setupManagedIdentityFederated(ctx context.Context, spec *core
 				Audiences: audiences,
 			})
 		if err != nil {
-			if createdIdentity {
-				rctx, cancel := rollbackContext(ctx)
-				_ = p.armClient.DeleteManagedIdentity(rctx, spec.SubscriptionID, spec.ResourceGroup, spec.ManagedIdentityName)
-				cancel()
-			}
-			return nil, core.ErrPermission("failed to create federated credential").
+			failure := core.ErrPermission("failed to create federated credential").
 				WithCause(err).WithProvider(core.Azure)
+			if createdIdentity {
+				return nil, undo(ctx, failure, "managed-identity/"+spec.ManagedIdentityName, func(rctx context.Context) error {
+					return p.armClient.DeleteManagedIdentity(rctx, spec.SubscriptionID, spec.ResourceGroup, spec.ManagedIdentityName)
+				})
+			}
+			return nil, failure
 		}
 		resourceIDs["federated_credential_id"] = cred.ID
 		// Delete and Validate address the credential by name on the ARM path.
@@ -776,6 +777,11 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 		return nil, err
 	}
 	var validators []core.Validator
+	// With neither identity recorded, every existence check is skipped and the report would read as valid.
+	if ref.ResourceIDs["app_object_id"] == "" && ref.ResourceIDs["identity_name"] == "" {
+		return nil, core.ErrValidation(fmt.Sprintf("mechanism %s records neither an application nor a managed identity; it cannot be validated", ref.ID)).
+			WithProvider(core.Azure)
+	}
 
 	switch ref.Type {
 	case core.MechanismAzureFederatedCredential:
@@ -1195,6 +1201,16 @@ func (p *Provider) findApplicationByDisplayName(ctx context.Context, displayName
 
 // cloudAuthAppTag marks an application registration this tool created, so a later run adopts only its own.
 const cloudAuthAppTag = "managed-by:cloud-auth"
+
+// undo removes the one resource a failed Setup created. A cleanup that fails is reported with the resource it left behind, not dropped.
+func undo(ctx context.Context, failure error, resource string, remove func(context.Context) error) error {
+	rctx, cancel := rollbackContext(ctx)
+	defer cancel()
+	if err := remove(rctx); err != nil {
+		return &core.RollbackError{OriginalError: failure, RollbackErrors: []error{err}, OrphanedResources: []string{resource}}
+	}
+	return failure
+}
 
 // rollbackContext returns a context for undoing a failed Setup. The failure may be the caller's context ending, and cleanup must still run.
 func rollbackContext(ctx context.Context) (context.Context, context.CancelFunc) {

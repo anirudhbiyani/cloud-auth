@@ -470,25 +470,50 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 	resourceIDs["role_name"] = vaultSpec.RoleName
 	resourceIDs["auth_type"] = vaultSpec.AuthMethodType
 
+	authExists := false
 	// A failure after this run enabled the mount takes the mount with it (and everything written under it); a mount that was already there is left alone.
 	enabledMount := false
+	// On a mount that was already there, each write records how to take itself back.
+	type undoStep struct {
+		resource string
+		run      func(context.Context) error
+	}
+	var undo []undoStep
+	var unreverted []string
 	fail := func(failure error) error {
-		if !enabledMount {
-			return failure
-		}
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		if err := p.client.DisableAuthMethod(rctx, vaultSpec.AuthMethodPath); err != nil {
-			return &core.RollbackError{
-				OriginalError: failure, RollbackErrors: []error{err},
-				OrphanedResources: []string{"auth/" + vaultSpec.AuthMethodPath},
+		if enabledMount {
+			if err := p.client.DisableAuthMethod(rctx, vaultSpec.AuthMethodPath); err != nil {
+				return &core.RollbackError{
+					OriginalError: failure, RollbackErrors: []error{err},
+					OrphanedResources: []string{"auth/" + vaultSpec.AuthMethodPath},
+				}
+			}
+			return failure
+		}
+		rb := &core.RollbackError{OriginalError: failure, OrphanedResources: unreverted}
+		for i := len(undo) - 1; i >= 0; i-- {
+			if err := undo[i].run(rctx); err != nil {
+				rb.RollbackErrors = append(rb.RollbackErrors, err)
+				rb.OrphanedResources = append(rb.OrphanedResources, undo[i].resource)
+			} else {
+				rb.CleanedResources = append(rb.CleanedResources, undo[i].resource)
 			}
 		}
-		return failure
+		if len(rb.OrphanedResources) == 0 {
+			return failure
+		}
+		return rb
+	}
+	// ponytail: an overwritten auth config is reported, not restored. Vault never returns its secrets on read, so writing back what was read would save a config without them.
+	configOverwritten := func() {
+		if authExists {
+			unreverted = append(unreverted, "auth/"+vaultSpec.AuthMethodPath+"/config (overwritten; the previous value was not restored)")
+		}
 	}
 
 	// Step 1: Enable auth method if not exists.
-	authExists := false
 	if !opts.DryRun {
 		_, err := p.client.ReadAuthMethod(ctx, vaultSpec.AuthMethodPath)
 		authExists = err == nil
@@ -531,6 +556,7 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 				return nil, fail(core.ErrPermission("failed to configure JWT auth").
 					WithCause(err).WithProvider(core.Vault))
 			}
+			configOverwritten()
 		}
 	}
 
@@ -548,6 +574,7 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 				return nil, fail(core.ErrPermission("failed to configure AWS auth").
 					WithCause(err).WithProvider(core.Vault))
 			}
+			configOverwritten()
 		}
 	}
 
@@ -567,16 +594,45 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 		switch vaultSpec.AuthMethodType {
 		case "jwt", "oidc":
 			if vaultSpec.JWTRole != nil {
+				prev, readErr := p.client.ReadJWTRole(ctx, vaultSpec.AuthMethodPath, vaultSpec.RoleName)
 				if err := p.client.WriteJWTRole(ctx, vaultSpec.AuthMethodPath, vaultSpec.RoleName, vaultSpec.JWTRole); err != nil {
 					return nil, fail(core.ErrPermission("failed to create JWT role").
 						WithCause(err).WithProvider(core.Vault))
 				}
+				roleRes := "auth/" + vaultSpec.AuthMethodPath + "/role/" + vaultSpec.RoleName
+				switch {
+				case readErr == nil && prev != nil:
+					undo = append(undo, undoStep{roleRes, func(c context.Context) error {
+						return p.client.WriteJWTRole(c, vaultSpec.AuthMethodPath, vaultSpec.RoleName, prev)
+					}})
+				case isNotFoundError(readErr):
+					undo = append(undo, undoStep{roleRes, func(c context.Context) error {
+						return p.client.DeleteJWTRole(c, vaultSpec.AuthMethodPath, vaultSpec.RoleName)
+					}})
+				default:
+					// Whether a role was there before is unknown, so it is neither deleted nor restored.
+					unreverted = append(unreverted, roleRes)
+				}
 			}
 		case "aws":
 			if vaultSpec.AWSRole != nil {
+				prev, readErr := p.client.ReadAWSRole(ctx, vaultSpec.AuthMethodPath, vaultSpec.RoleName)
 				if err := p.client.WriteAWSRole(ctx, vaultSpec.AuthMethodPath, vaultSpec.RoleName, vaultSpec.AWSRole); err != nil {
 					return nil, fail(core.ErrPermission("failed to create AWS role").
 						WithCause(err).WithProvider(core.Vault))
+				}
+				roleRes := "auth/" + vaultSpec.AuthMethodPath + "/role/" + vaultSpec.RoleName
+				switch {
+				case readErr == nil && prev != nil:
+					undo = append(undo, undoStep{roleRes, func(c context.Context) error {
+						return p.client.WriteAWSRole(c, vaultSpec.AuthMethodPath, vaultSpec.RoleName, prev)
+					}})
+				case isNotFoundError(readErr):
+					undo = append(undo, undoStep{roleRes, func(c context.Context) error {
+						return p.client.DeleteAWSRole(c, vaultSpec.AuthMethodPath, vaultSpec.RoleName)
+					}})
+				default:
+					unreverted = append(unreverted, roleRes)
 				}
 			}
 		}
@@ -636,6 +692,11 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 
 	authPath := ref.ResourceIDs["auth_path"]
 	roleName := ref.ResourceIDs["role_name"]
+	// With no mount recorded there is nothing to check, and an empty report would read as valid.
+	if authPath == "" {
+		return nil, core.ErrValidation(fmt.Sprintf("mechanism %s records no auth_path; it cannot be validated", ref.ID)).
+			WithProvider(core.Vault)
+	}
 
 	if authPath != "" {
 		validators = append(validators, &authMethodExistsValidator{

@@ -20,7 +20,7 @@ request whose commits are not signed off cannot be merged.
 
 ## Licence
 
-This project is licensed under **AGPL-3.0**. By contributing, you agree your
+This project is licensed under **Apache-2.0**. By contributing, you agree your
 contribution is licensed under the same terms.
 
 ## Before you open a pull request

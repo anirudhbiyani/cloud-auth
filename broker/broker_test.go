@@ -135,3 +135,42 @@ type exchangerFunc func(context.Context, *core.SourceToken, core.Target) (*core.
 func (f exchangerFunc) Exchange(ctx context.Context, tok *core.SourceToken, t core.Target) (*core.Credentials, error) {
 	return f(ctx, tok, t)
 }
+
+// A transient Anthropic failure is retried with a NEW proof; a refusal is not retried at all.
+func TestAnthropicTransientFailureRetriesWithAFreshProof(t *testing.T) {
+	target := core.AnthropicTarget{
+		FederationRuleID: "fdrl_1", OrganizationID: "00000000-0000-0000-0000-000000000000",
+		ServiceAccountID: "svac_1", TokenAudience: "https://api.anthropic.com",
+	}
+	for name, tc := range map[string]struct {
+		failure   error
+		wantMints int
+		wantOK    bool
+	}{
+		"transient": {core.ErrNetwork("503"), 2, true},
+		"refused":   {core.ErrAuth("401"), 1, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			prov := &fakeProvider{rt: &core.Runtime{Cloud: core.AWS, Federatable: true}}
+			var seen []string
+			b := New(WithRegistry(source.NewRegistry(prov)),
+				WithExchangerFor(func(core.Cloud) (core.Exchanger, error) {
+					return exchangerFunc(func(_ context.Context, tok *core.SourceToken, _ core.Target) (*core.Credentials, error) {
+						seen = append(seen, tok.Reveal())
+						if len(seen) == 1 {
+							return nil, tc.failure
+						}
+						return &core.Credentials{Cloud: core.Anthropic, AccessToken: "t", Expiry: time.Now().Add(time.Hour)}, nil
+					}), nil
+				}))
+			b.retryDelay = 0
+			_, _, err := b.Exchange(context.Background(), target)
+			if (err == nil) != tc.wantOK || prov.mints != tc.wantMints {
+				t.Fatalf("err = %v, mints = %d; want ok=%v mints=%d", err, prov.mints, tc.wantOK, tc.wantMints)
+			}
+			if len(seen) == 2 && seen[0] == seen[1] {
+				t.Error("the retry re-presented the same single-use proof")
+			}
+		})
+	}
+}

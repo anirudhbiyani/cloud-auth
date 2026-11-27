@@ -382,7 +382,7 @@ Coverage target: unit ≥ 80% on `source`/`target`/`adapters`/`config`; the 6 pa
 3. **GCP target → direct resource access is the default**, with `impersonate_service_account` as an explicit opt-in for APIs lacking direct-federation support. Both paths are implemented. (Non-blocking follow-up: reconfirm direct-access service coverage against Google's list at release.) **Decided.**
 4. **Azure flexible FIC (preview) → not depended on for v1.** Static-subject FICs are the v1 default; flexible-FIC support is a post-v1 follow-up, not a launch dependency. **Decided.**
 5. **Telemetry → none, ever.** See §12. **Decided.**
-6. **License → AGPL-3.0.** The repository `LICENSE` is the GNU Affero General Public License v3.0. Contribution model (CLA vs DCO) still to confirm; DCO (`Signed-off-by`) is the lightweight default recommendation pending sign-off.
+6. **License → Apache-2.0.** The repository `LICENSE` is the Apache License 2.0 (relicensed from AGPL-3.0). Contribution model (CLA vs DCO) still to confirm; DCO (`Signed-off-by`) is the lightweight default recommendation pending sign-off.
 
 ## 15. Key trade-offs
 - **Reuse control-plane vs. clean-slate:** reusing `core` cuts scaffolder cost and keeps one trust model, at the cost of carrying its current abstractions. Chosen: reuse.

@@ -126,13 +126,13 @@ func (a *AWS) mintPrincipalProof(ctx context.Context, audience string) (*core.So
 	switch {
 	case errors.As(err, &disabled):
 		if !a.outbound.off.Swap(true) {
-			slog.Warn("aws: outbound identity federation is disabled on this account; falling back to the legacy SigV4 proof, which only GCP accepts. " +
+			a.logger().Warn("aws: outbound identity federation is disabled on this account; falling back to the legacy SigV4 proof, which only GCP accepts. " +
 				"Enable it (iam:EnableOutboundWebIdentityFederation) so this workload presents an OIDC token to every target, " +
 				"or pin CLOUD_AUTH_AWS_PROOF=sigv4 to make the legacy path explicit.")
 		}
 	case isAccessDenied(err):
 		if !a.outbound.off.Swap(true) {
-			slog.Warn("aws: this principal is not permitted to call sts:GetWebIdentityToken (AccessDenied); falling back to the legacy SigV4 proof, which only GCP accepts. " +
+			a.logger().Warn("aws: this principal is not permitted to call sts:GetWebIdentityToken (AccessDenied); falling back to the legacy SigV4 proof, which only GCP accepts. " +
 				"Either outbound identity federation is disabled on the account, or the role lacks the sts:GetWebIdentityToken permission; " +
 				"fix whichever applies so this workload presents an OIDC token to every target, pin CLOUD_AUTH_AWS_PROOF=oidc to refuse instead, " +
 				"or pin CLOUD_AUTH_AWS_PROOF=sigv4 to make the legacy path explicit.")
@@ -229,4 +229,12 @@ func isAccessDenied(err error) bool {
 		return ae.ErrorCode() == "AccessDenied" || ae.ErrorCode() == "AccessDeniedException"
 	}
 	return strings.Contains(err.Error(), "AccessDenied")
+}
+
+// logger returns the configured logger, or the process default.
+func (a *AWS) logger() *slog.Logger {
+	if a.log != nil {
+		return a.log
+	}
+	return slog.Default()
 }

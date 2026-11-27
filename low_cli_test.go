@@ -64,3 +64,28 @@ func TestDeleteWithClosedStdinFails(t *testing.T) {
 		t.Errorf("the record was removed anyway: %v", err)
 	}
 }
+
+func TestInformationalCommandsRun(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "cloud-auth.yaml")
+	body := "version: 1\ntargets:\n  - name: prod\n    cloud: aws\n    role: arn:aws:iam::123456789012:role/deploy\n"
+	if err := os.WriteFile(cfg, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"version":         {[]string{"version"}, "anthropic"},
+		"providers":       {[]string{"providers"}, "aws"},
+		"help":            {[]string{"help"}, "Usage:"},
+		"config-validate": {[]string{"config-validate", "--config", cfg}, "prod"},
+	} {
+		out, err := captureStdout(t, func() error { return run(tc.args) })
+		if err != nil || !strings.Contains(out, tc.want) {
+			t.Errorf("%s: err = %v, output lacks %q:\n%s", name, err, tc.want, out)
+		}
+	}
+	if err := run([]string{"config-validate", "--config", filepath.Join(t.TempDir(), "absent.yaml")}); err == nil {
+		t.Error("config-validate on a missing file succeeded")
+	}
+}

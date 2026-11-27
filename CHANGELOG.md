@@ -11,6 +11,9 @@ Breaking changes are called out explicitly.
 ## [Unreleased]
 
 ### Added
+- Release archives carry a signed build-provenance attestation (`gh attestation verify`). CI now also runs on pushes to `dev`. Added Dependabot (Go modules and Actions), issue and pull-request templates, `CODE_OF_CONDUCT.md` and `NOTICE`.
+- `source.WithAWSLogger` routes the AWS source's fallback warnings to a caller's `slog.Logger` instead of the process default.
+- README: "Stability and upgrading", with the notes for state and config written by earlier builds.
 - Federation config: `anthropic` and `openai` targets (`federation_rule`, `organization`, `workspace`, `identity_provider`, `service_account_id`), previously reachable only through flags.
 - API reference in the documentation site: every exported identifier of the public packages, generated from the source by `go run ./internal/apidoc` (stdlib `go/doc`, no dependency) on each docs build, with each package linked to the curated page that shows it in use and the packages' `Example_*` tests rendered inline.
 - SDK section of the documentation site: runtime exchange and the AWS/GCP/Azure SDK adapters, control plane, audit inventory, error taxonomy and redaction, and the three extension interfaces. Every Go snippet is a complete program and is compile-checked.
@@ -23,6 +26,9 @@ Breaking changes are called out explicitly.
 - First live proof of all six first-class cross-cloud pairs (GKE/EKS/AKS → AWS/GCP/Azure) through the harness.
 
 ### Changed
+- **Behaviour:** a transient Anthropic exchange failure is retried up to twice by the broker, each time with a freshly minted proof (the exchanger itself still never resends one).
+- **Behaviour:** Vault and Azure `Validate` return an error for a record with no identifiers to check, instead of an empty report.
+- **Licence:** relicensed from AGPL-3.0 to Apache-2.0.
 - **Behaviour:** `delete` with no answer on stdin (closed or empty) exits non-zero instead of printing "Cancelled" and exiting 0. `<command> --help` exits 0. A bad flag exits 1 on every command (it was 2 on `doctor`, `exchange`, `exec` and `init`). `audit` and `doctor` reject an unknown `--format`.
 - **Behaviour:** `Manager.Validate` returns an error when no check ran at all (no provider, or a record missing the identifiers its provider validates) instead of an empty report that reads as valid. `Selector.Match(nil)` fails a restrictive selector.
 - **Behaviour:** `audit` resolves the organisation of an org-wide GitHub subject (`repo:org/*`), so a deleted organisation behind one is now reported. Owners are looked up through `/users/<name>`, which covers personal accounts. A renamed or transferred repository is reported as such rather than as a lookup error.
@@ -44,6 +50,7 @@ Breaking changes are called out explicitly.
 - The Anthropic exchanger makes one attempt and no transport retry: the assertion is single-use.
 
 ### Fixed
+- Rollback reports what it could not undo: Azure returns a `RollbackError` naming the application or identity a failed cleanup left behind, and a failed Vault setup on a pre-existing mount now removes the role it added (or restores the one it replaced) and names the auth config it overwrote.
 - File state store: a removed state file is an empty store (stale in-memory records are no longer written back), a symlinked state path is written through rather than replaced, waiting for the lock honours the context, and Windows now takes a real cross-process lock. The S3 store no longer reads a missing bucket as an empty store.
 - A cancelled first call no longer poisons later ones: provider credential resolution and the AWS source's SDK config do not cache a failure caused by the caller's own context, and the GCP token source is no longer bound to the first caller's context.
 - Azure paging refuses a `nextLink` on another host before sending the bearer token; Azure and Anthropic listings are capped at 1000 pages. Responses from STS, metadata and Kubernetes endpoints are read with a 1 MiB bound.

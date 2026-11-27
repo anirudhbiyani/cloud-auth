@@ -8,7 +8,7 @@
 <p align="center">
   <a href="https://pkg.go.dev/github.com/anirudhbiyani/cloud-auth"><img src="https://pkg.go.dev/badge/github.com/anirudhbiyani/cloud-auth.svg" alt="Go Reference"></a>
   <a href="https://goreportcard.com/report/github.com/anirudhbiyani/cloud-auth"><img src="https://goreportcard.com/badge/github.com/anirudhbiyani/cloud-auth" alt="Go Report Card"></a>
-  <a href="https://www.gnu.org/licenses/agpl-3.0"><img src="https://img.shields.io/badge/License-AGPL_v3-blue.svg" alt="License: AGPL-3.0"></a>
+  <a href="https://www.apache.org/licenses/LICENSE-2.0"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/Go-1.27.4+-00ADD8?logo=go&logoColor=white" alt="Go Version">
 </p>
 
@@ -1268,9 +1268,21 @@ golangci-lint run
 | GitOps with ArgoCD | Kubernetes | Multiple Clouds | `k8s-federation` |
 
 <!-- --8<-- [end:usecases] -->
+## Stability and upgrading
+
+cloud-auth is pre-1.0. Until a `v1.0.0` tag, the Go API may change in a minor release; every breaking change is marked **Breaking** in [CHANGELOG.md](CHANGELOG.md). The packages intended to be stable first are `core`, `broker`, `source`, `target` and `adapters` (the runtime exchange path). The control-plane providers under `provider/` and the `state` stores are still moving.
+
+Upgrading from a build before the first tagged release:
+
+- **State records carry no ownership markers.** `delete` on an AWS mechanism falls back to the `managed-by=cloud-auth` role tag and refuses an untagged role; re-run `setup` to record ownership, or delete the role by hand.
+- **Azure applications created earlier are untagged.** Setup adopts an application by display name only if it carries the `managed-by:cloud-auth` tag, so pass `--app-id` (or `--force`) once.
+- **Config and spec files are parsed strictly.** A misspelled or unknown key is now an error; run `cloud-auth config-validate` before deploying.
+- **`validate` is strict about drift.** A live trust wider than the recorded subject fails; re-run `setup` with the wider subject if it is intended.
+- **GCP `service_account_roles` are not granted by setup.** It prints the `gcloud` command for each role; the provider has no project-IAM client and does not rewrite project policy.
+
 ## 📄 License
 
-This project is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the **Apache License, Version 2.0** - see the [LICENSE](LICENSE) file for details.
 
 ---
 
