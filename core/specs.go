@@ -60,7 +60,7 @@ type AWSRoleTrustOIDCSpec struct {
 	// RequireIdPAuthorizedRole adds the sts:RoleAuthorizedByIdp condition.
 	RequireIdPAuthorizedRole bool `json:"require_idp_authorized_role,omitempty" yaml:"require_idp_authorized_role,omitempty"`
 
-	// SourceProvider identifies the OIDC provider type.
+	// Source identifies the OIDC provider type.
 	Source Cloud `json:"source" yaml:"source"`
 }
 
@@ -110,8 +110,15 @@ func (s *AWSRoleTrustOIDCSpec) Validate() error {
 	if s.SubjectCondition != "" && s.SubjectCondition != "StringEquals" && s.SubjectCondition != "StringLike" {
 		return fmt.Errorf("subject_condition must be 'StringEquals' or 'StringLike'")
 	}
-	if err := validateSubjectScope(s.Subject, s.AllowUnscopedSubject, s.UnscopedJustification); err != nil {
-		return err
+	return validateSubjectScope(s.Subject, s.AllowUnscopedSubject, s.UnscopedJustification)
+}
+
+// requireFields reports the first empty field among name/value pairs, in order.
+func requireFields(suffix string, nameValue ...string) error {
+	for i := 0; i < len(nameValue); i += 2 {
+		if nameValue[i+1] == "" {
+			return fmt.Errorf("%s is required%s", nameValue[i], suffix)
+		}
 	}
 	return nil
 }
@@ -219,20 +226,9 @@ type GCPWorkloadIdentityPoolSpec struct {
 func (s *GCPWorkloadIdentityPoolSpec) Type() MechanismType { return MechanismGCPWorkloadIdentityPool }
 
 func (s *GCPWorkloadIdentityPoolSpec) Validate() error {
-	if s.ProjectID == "" {
-		return fmt.Errorf("project_id is required")
-	}
-	if s.ProjectNumber == "" {
-		return fmt.Errorf("project_number is required")
-	}
-	if s.PoolID == "" {
-		return fmt.Errorf("pool_id is required")
-	}
-	if s.ProviderID == "" {
-		return fmt.Errorf("provider_id is required")
-	}
-	if s.ServiceAccountEmail == "" {
-		return fmt.Errorf("service_account_email is required")
+	if err := requireFields("", "project_id", s.ProjectID, "project_number", s.ProjectNumber, "pool_id", s.PoolID,
+		"provider_id", s.ProviderID, "service_account_email", s.ServiceAccountEmail); err != nil {
+		return err
 	}
 	if err := ValidateGCPProjectID(s.ProjectID); err != nil {
 		return err
@@ -382,11 +378,8 @@ func (s *AzureFederatedCredentialSpec) Validate() error {
 	if err := ValidateURL(s.Issuer); err != nil {
 		return fmt.Errorf("issuer: %w", err)
 	}
-	if s.Subject == "" {
-		return fmt.Errorf("subject is required")
-	}
-	if s.FederatedCredentialName == "" {
-		return fmt.Errorf("federated_credential_name is required")
+	if err := requireFields("", "subject", s.Subject, "federated_credential_name", s.FederatedCredentialName); err != nil {
+		return err
 	}
 
 	switch s.IdentityType {
@@ -400,14 +393,9 @@ func (s *AzureFederatedCredentialSpec) Validate() error {
 			}
 		}
 	case "managed_identity":
-		if s.ManagedIdentityName == "" {
-			return fmt.Errorf("managed_identity_name is required for managed_identity type")
-		}
-		if s.ResourceGroup == "" {
-			return fmt.Errorf("resource_group is required for managed_identity type")
-		}
-		if s.SubscriptionID == "" {
-			return fmt.Errorf("subscription_id is required for managed_identity type")
+		if err := requireFields(" for managed_identity type", "managed_identity_name", s.ManagedIdentityName,
+			"resource_group", s.ResourceGroup, "subscription_id", s.SubscriptionID); err != nil {
+			return err
 		}
 		if err := ValidateAzureUUID(s.SubscriptionID); err != nil {
 			return fmt.Errorf("subscription_id %w", err)
@@ -483,14 +471,9 @@ func (s *K8sServiceAccountFederationSpec) Type() MechanismType {
 }
 
 func (s *K8sServiceAccountFederationSpec) Validate() error {
-	if s.Namespace == "" {
-		return fmt.Errorf("namespace is required")
-	}
-	if s.ServiceAccountName == "" {
-		return fmt.Errorf("service_account_name is required")
-	}
-	if s.OIDCIssuerURL == "" {
-		return fmt.Errorf("oidc_issuer_url is required")
+	if err := requireFields("", "namespace", s.Namespace, "service_account_name", s.ServiceAccountName,
+		"oidc_issuer_url", s.OIDCIssuerURL); err != nil {
+		return err
 	}
 	if err := ValidateURL(s.OIDCIssuerURL); err != nil {
 		return fmt.Errorf("oidc_issuer_url: %w", err)

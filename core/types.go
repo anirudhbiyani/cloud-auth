@@ -66,7 +66,7 @@ type MechanismRef struct {
 
 // Outputs contains non-secret outputs from a mechanism setup operation.
 type Outputs struct {
-	// MechanismRef is the reference to the created mechanism.
+	// Ref is the reference to the created mechanism.
 	Ref MechanismRef `json:"ref"`
 
 	// Values contains non-secret output values.
@@ -145,7 +145,7 @@ type ValidationCheck struct {
 
 // ValidationReport contains the results of validating a mechanism.
 type ValidationReport struct {
-	// MechanismRef identifies the validated mechanism.
+	// Ref identifies the validated mechanism.
 	Ref MechanismRef `json:"ref"`
 
 	// Checks contains all validation check results.
@@ -247,7 +247,7 @@ func (r MechanismRef) String() string {
 
 // SetupOptions configures a Setup operation.
 type SetupOptions struct {
-	// DryRun if true, returns a Plan instead of making changes.
+	// DryRun if true, makes no changes and reports the plan in Outputs.Values["plan"].
 	DryRun bool
 
 	// Force if true, overwrite existing resources.
@@ -259,9 +259,6 @@ type SetupOptions struct {
 
 // ValidateOptions configures a Validate operation.
 type ValidateOptions struct {
-	// CheckIDs limits validation to specific checks.
-	CheckIDs []string
-
 	// IncludeTokenTest if true, attempts actual token acquisition.
 	IncludeTokenTest bool
 
@@ -271,7 +268,7 @@ type ValidateOptions struct {
 
 // DeleteOptions configures a Delete operation.
 type DeleteOptions struct {
-	// DryRun if true, returns a Plan instead of making changes.
+	// DryRun if true, makes no changes.
 	DryRun bool
 
 	// Force if true, delete even non-owned resources.

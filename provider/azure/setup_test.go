@@ -411,7 +411,7 @@ func (r *recordingARM) CreateManagedIdentity(_ context.Context, _, rg, name, loc
 	return &ManagedIdentity{
 		ID: "/subscriptions/sub/resourceGroups/" + rg + "/providers/Microsoft.ManagedIdentity/" +
 			"userAssignedIdentities/" + name,
-		Name: name, ResourceGroup: rg, Location: location,
+		Name: name, ResourceGroup: rg,
 		ClientID: "client-" + name, PrincipalID: "principal-" + name,
 	}, nil
 }

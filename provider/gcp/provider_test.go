@@ -377,10 +377,6 @@ func TestNoExportedMethodPanicsWithoutClients(t *testing.T) {
 			_, err := unreachable().TrustPolicy(ctx, ref)
 			return err
 		},
-		"GrantedPolicies": func() error {
-			_, err := unreachable().GrantedPolicies(ctx, ref)
-			return err
-		},
 	}
 
 	for name, call := range calls {
@@ -423,7 +419,7 @@ func TestValidateNeverReportsAVacuousPass(t *testing.T) {
 
 // The claim the old comment made, now actually tested: init() registers this provider into the default registry, which is how core.Setup and friends reach it.
 func TestProviderIsReachableThroughTheDefaultRegistry(t *testing.T) {
-	p, err := core.GetLifecycleProviderFromRegistry(core.GCP)
+	p, err := core.DefaultRegistry.GetLifecycleProvider(core.GCP)
 	if err != nil {
 		t.Fatalf("provider is not in the default registry: %v", err)
 	}

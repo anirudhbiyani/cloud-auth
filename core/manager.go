@@ -98,7 +98,7 @@ func (m *DefaultManager) Validate(ctx context.Context, ref MechanismRef, opts Va
 		}
 	}
 	// A report with no checks reads as "valid". With no provider and nothing registered, nothing was checked at all.
-	if len(report.Checks) == 0 && len(opts.CheckIDs) == 0 {
+	if len(report.Checks) == 0 {
 		if err != nil {
 			return nil, fmt.Errorf("cannot validate %s: %w", ref.ID, err)
 		}

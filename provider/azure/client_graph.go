@@ -27,7 +27,6 @@ func (c *restClient) CreateApplication(ctx context.Context, app *Application) (*
 	}
 	body := &Application{
 		DisplayName:    app.DisplayName,
-		IdentifierUris: app.IdentifierUris,
 		SignInAudience: app.SignInAudience,
 		Tags:           app.Tags,
 	}
@@ -82,7 +81,6 @@ func (c *restClient) CreateServicePrincipal(ctx context.Context, appID string) (
 	if err := c.do(ctx, http.MethodPost, c.graphURL+"/servicePrincipals", graphScope, body, &out, appID); err != nil {
 		return nil, err
 	}
-	out.ObjectID = out.ID
 	return &out, nil
 }
 
@@ -207,7 +205,5 @@ func (c *restClient) FindServicePrincipalByAppID(ctx context.Context, appID stri
 	if len(page.Value) == 0 {
 		return nil, nil
 	}
-	sp := &page.Value[0]
-	sp.ObjectID = sp.ID
-	return sp, nil
+	return &page.Value[0], nil
 }

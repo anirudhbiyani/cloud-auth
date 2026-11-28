@@ -61,7 +61,7 @@ func (f *fakeVault) ReadAuthMethod(context.Context, string) (*AuthMethod, error)
 	return f.authMethod, f.readAuthErr
 }
 
-func (f *fakeVault) EnableAuthMethod(context.Context, string, string, *AuthMethodConfig) error {
+func (f *fakeVault) EnableAuthMethod(context.Context, string, string) error {
 	f.record("enable-auth")
 	return f.enableErr
 }
@@ -518,7 +518,7 @@ func TestValidateNeverReportsAVacuousPass(t *testing.T) {
 
 // The claim the old comment made, now actually tested: init() registers this provider into the default registry, which is how core.Setup and friends reach it.
 func TestProviderIsReachableThroughTheDefaultRegistry(t *testing.T) {
-	p, err := core.GetLifecycleProviderFromRegistry(core.Vault)
+	p, err := core.DefaultRegistry.GetLifecycleProvider(core.Vault)
 	if err != nil {
 		t.Fatalf("provider is not in the default registry: %v", err)
 	}

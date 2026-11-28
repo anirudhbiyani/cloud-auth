@@ -15,7 +15,7 @@ const (
 	exitValidationError = 2
 )
 
-// errValidationFailed marks a validation outcome, as opposed to an operational failure.
+// validationFailure marks a validation outcome, as opposed to an operational failure.
 type validationFailure struct{ error }
 
 // errValidationFailed wraps err as a validation failure.

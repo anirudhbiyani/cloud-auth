@@ -26,12 +26,8 @@ func k8sToRoleTrustSpec(spec *core.K8sServiceAccountFederationSpec) (*core.AWSRo
 		SubjectCondition: "StringEquals",
 		PolicyARNs:       cfg.PolicyARNs,
 		Tags:             cfg.Tags,
-		Description:      k8sRoleDescription(spec),
-		Source:           core.Kubernetes,
+		// Records where the trust came from, so the role is attributable in the console without consulting cloud-auth's state file.
+		Description: fmt.Sprintf("cloud-auth: %s/%s on %s", spec.Namespace, spec.ServiceAccountName, spec.ClusterNameOr("kubernetes")),
+		Source:      core.Kubernetes,
 	}, nil
-}
-
-// k8sRoleDescription records where the trust came from, so the role is attributable in the console without consulting cloud-auth's state file.
-func k8sRoleDescription(spec *core.K8sServiceAccountFederationSpec) string {
-	return fmt.Sprintf("cloud-auth: %s/%s on %s", spec.Namespace, spec.ServiceAccountName, spec.ClusterNameOr("kubernetes"))
 }

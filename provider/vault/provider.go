@@ -44,7 +44,7 @@ func (p *Provider) resolve() error {
 // VaultClient abstracts Vault API operations for testing.
 type VaultClient interface {
 	// Auth method operations
-	EnableAuthMethod(ctx context.Context, path string, methodType string, config *AuthMethodConfig) error
+	EnableAuthMethod(ctx context.Context, path string, methodType string) error
 	DisableAuthMethod(ctx context.Context, path string) error
 	ReadAuthMethod(ctx context.Context, path string) (*AuthMethod, error)
 
@@ -71,19 +71,11 @@ type VaultClient interface {
 	DeletePolicy(ctx context.Context, name string) error
 }
 
-// AuthMethod represents a Vault auth method.
+// AuthMethod represents a Vault auth method. Type and Description are also its wire shape; Path is the mount it was read from.
 type AuthMethod struct {
-	Type        string
-	Path        string
-	Description string
-	Config      *AuthMethodConfig
-}
-
-// AuthMethodConfig contains auth method configuration.
-type AuthMethodConfig struct {
-	DefaultLeaseTTL string
-	MaxLeaseTTL     string
-	Description     string
+	Type        string `json:"type"`
+	Path        string `json:"-"`
+	Description string `json:"description"`
 }
 
 // JWTRole represents a Vault JWT auth role.
@@ -268,11 +260,6 @@ func (p *Provider) requireClient() error {
 			WithDetail("hint", "Set VAULT_ADDR and VAULT_TOKEN (and VAULT_NAMESPACE on Enterprise), "+
 				"or pass vault.WithVaultClient; --dry-run needs neither")
 	}
-	if p.client == nil {
-		return core.ErrValidation("Vault client not configured").
-			WithProvider(core.Vault).
-			WithDetail("hint", "Pass vault.WithVaultClient, or use --dry-run")
-	}
 	return nil
 }
 
@@ -356,7 +343,7 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 		planned++
 
 		if !opts.DryRun {
-			err := p.client.EnableAuthMethod(ctx, vaultSpec.AuthMethodPath, vaultSpec.AuthMethodType, nil)
+			err := p.client.EnableAuthMethod(ctx, vaultSpec.AuthMethodPath, vaultSpec.AuthMethodType)
 			if err != nil {
 				return nil, permErr("failed to enable auth method", err)
 			}
@@ -564,17 +551,10 @@ func isNotFoundError(err error) bool {
 // Validators
 
 func authMethodExists(client VaultClient, path string) core.Validator {
-	return core.NewCheckFunc("vault_auth_exists", "Auth Method Exists", "Checks if the Vault auth method is enabled", core.SeverityCritical,
-		func(ctx context.Context, check *core.ValidationCheck) {
-			check.Evidence["path"] = path
-			authMethod, err := client.ReadAuthMethod(ctx, path)
-			if err != nil {
-				check.Fail(err, "Enable the auth method or run setup again")
-				return
-			}
-			check.Status = core.CheckStatusPassed
-			check.Evidence["type"] = authMethod.Type
-		})
+	return core.NewExistsCheck("vault_auth_exists", "Auth Method Exists", "Checks if the Vault auth method is enabled",
+		"Enable the auth method or run setup again", "path", path,
+		func(ctx context.Context) (*AuthMethod, error) { return client.ReadAuthMethod(ctx, path) },
+		func(authMethod *AuthMethod, check *core.ValidationCheck) { check.Evidence["type"] = authMethod.Type })
 }
 
 func roleExists(client VaultClient, authPath, roleName string) core.Validator {

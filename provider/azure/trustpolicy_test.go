@@ -126,21 +126,6 @@ func TestAzureTrustPolicyErrors(t *testing.T) {
 	})
 }
 
-func TestAzureGrantedPoliciesReturnsRoleDefinitions(t *testing.T) {
-	p := &Provider{armClient: &stubARM{assignments: []*RoleAssignment{
-		{RoleDefinitionID: "/subscriptions/s/providers/Microsoft.Authorization/roleDefinitions/reader", PrincipalID: "sp-1"},
-		{RoleDefinitionID: "/subscriptions/s/providers/Microsoft.Authorization/roleDefinitions/contrib", PrincipalID: "sp-1"},
-	}}}
-	got, err := p.GrantedPolicies(context.Background(), appRef())
-	if err != nil {
-		t.Fatalf("GrantedPolicies: %v", err)
-	}
-	if len(got) != 2 {
-		t.Errorf("got %v, want both role definitions", got)
-	}
-}
-
 func TestAzureProviderSatisfiesInterfaces(t *testing.T) {
 	var _ core.TrustPolicySource = (*Provider)(nil)
-	var _ core.GrantedPolicySource = (*Provider)(nil)
 }

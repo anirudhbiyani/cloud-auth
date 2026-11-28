@@ -25,7 +25,7 @@ func TestIdPAuthorizedRole(t *testing.T) {
 			TargetRole: role,
 		}), "idp-authorized-role-missing")
 
-		if f.Severity != FindingCritical {
+		if f.Severity != SeverityCritical {
 			t.Errorf("severity = %v, want critical", f.Severity)
 		}
 		// The message has to explain the evaluation order, or an operator will go looking at the subject condition — which is fine, and irrelevant.

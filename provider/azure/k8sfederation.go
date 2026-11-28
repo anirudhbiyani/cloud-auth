@@ -42,7 +42,7 @@ func k8sToFederatedCredentialSpec(spec *core.K8sServiceAccountFederationSpec) (*
 		SubscriptionID:          cfg.SubscriptionID,
 		IdentityType:            identityType,
 		ApplicationID:           cfg.ApplicationID,
-		FederatedCredentialName: k8sCredentialName(spec),
+		FederatedCredentialName: azureSafeName(fmt.Sprintf("k8s-%s-%s", spec.Namespace, spec.ServiceAccountName)),
 		Issuer:                  spec.OIDCIssuerURL,
 		Subject:                 spec.K8sSubject(),
 		Audiences:               []string{core.DefaultAzureAudience},
@@ -69,11 +69,6 @@ func normalizeIdentityType(in string) string {
 	default:
 		return in
 	}
-}
-
-// k8sCredentialName derives a stable, Azure-legal credential name.
-func k8sCredentialName(spec *core.K8sServiceAccountFederationSpec) string {
-	return azureSafeName(fmt.Sprintf("k8s-%s-%s", spec.Namespace, spec.ServiceAccountName))
 }
 
 // azureSafeName reduces a name to the characters Azure resource names accept.

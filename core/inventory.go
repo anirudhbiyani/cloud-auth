@@ -36,16 +36,16 @@ type TrustRecord struct {
 }
 
 // Severity is the worst thing this record says about itself.
-func (r TrustRecord) Severity() FindingSeverity {
+func (r TrustRecord) Severity() Severity {
 	switch {
 	case r.Liveness.State == NamespaceUnregistered,
 		r.Liveness.State == NamespaceNotOurs,
 		r.Breadth.Breadth >= BreadthCritical:
-		return FindingCritical
+		return SeverityCritical
 	case r.Breadth.Breadth >= BreadthHigh, r.RenameFragile:
-		return FindingWarning
+		return SeverityWarning
 	default:
-		return FindingInfo
+		return SeverityInfo
 	}
 }
 

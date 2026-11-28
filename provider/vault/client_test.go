@@ -109,7 +109,7 @@ func TestRequestPaths(t *testing.T) {
 	}{
 		{
 			name:       "enable auth method",
-			call:       func(c *restClient) error { return c.EnableAuthMethod(t.Context(), "jwt", "jwt", nil) },
+			call:       func(c *restClient) error { return c.EnableAuthMethod(t.Context(), "jwt", "jwt") },
 			wantMethod: http.MethodPost,
 			wantPath:   "/v1/sys/auth/jwt",
 		},

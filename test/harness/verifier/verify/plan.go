@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/anirudhbiyani/cloud-auth/config"
 	"github.com/anirudhbiyani/cloud-auth/core"
 )
 
@@ -98,10 +99,8 @@ type TargetSpec struct {
 	// AWS
 	Role string `json:"role,omitempty"`
 
-	// GCP (pool | workload_identity_pool | provider are equivalent)
-	Pool                 string `json:"pool,omitempty"`
+	// GCP
 	WorkloadIdentityPool string `json:"workload_identity_pool,omitempty"`
-	Provider             string `json:"provider,omitempty"`
 	Impersonate          string `json:"impersonate_service_account,omitempty"`
 
 	// Azure
@@ -122,55 +121,26 @@ type TargetSpec struct {
 	Bucket string `json:"bucket,omitempty"`
 }
 
-// pool returns the workload identity pool/provider under whichever key it came.
-func (s TargetSpec) pool() string {
-	for _, v := range []string{s.Pool, s.WorkloadIdentityPool, s.Provider} {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
 // Target converts the spec into the core binding the broker consumes.
 func (s TargetSpec) Target() (core.Target, error) {
 	cloud, err := core.ParseFederationTarget(s.Cloud)
 	if err != nil {
 		return nil, err
 	}
-	switch cloud {
-	case core.AWS:
-		return core.AWSTarget{RoleARN: s.Role, TokenAudience: s.Audience}, nil
-	case core.GCP:
-		return core.GCPTarget{
-			WorkloadIdentityPool:      s.pool(),
-			ImpersonateServiceAccount: s.Impersonate,
-			TokenAudience:             s.Audience,
-		}, nil
-	case core.Azure:
-		return core.AzureTarget{
-			Tenant:        s.Tenant,
-			ClientID:      s.ClientID,
-			TokenAudience: s.Audience,
-			Scope:         s.Scope,
-		}, nil
-	case core.Anthropic:
-		return core.AnthropicTarget{
-			FederationRuleID: s.FederationRuleID,
-			OrganizationID:   s.OrganizationID,
-			ServiceAccountID: s.ServiceAccountID,
-			WorkspaceID:      s.WorkspaceID,
-			TokenAudience:    s.Audience,
-		}, nil
-	case core.OpenAI:
-		return core.OpenAITarget{
-			IdentityProviderID: s.IdentityProviderID,
-			ServiceAccountID:   s.ServiceAccountID,
-			TokenAudience:      s.Audience,
-		}, nil
-	default:
-		return nil, fmt.Errorf("verify: unsupported target cloud %q", cloud)
-	}
+	return config.Target{
+		Audience:                  s.Audience,
+		Role:                      s.Role,
+		WorkloadIdentityPool:      s.WorkloadIdentityPool,
+		ImpersonateServiceAccount: s.Impersonate,
+		Tenant:                    s.Tenant,
+		ClientID:                  s.ClientID,
+		Scope:                     s.Scope,
+		FederationRule:            s.FederationRuleID,
+		Organization:              s.OrganizationID,
+		Workspace:                 s.WorkspaceID,
+		ServiceAccountID:          s.ServiceAccountID,
+		IdentityProvider:          s.IdentityProviderID,
+	}.Build(cloud)
 }
 
 // CanonicalRuntime normalizes a source-runtime spelling to its canonical key, returning "" when the value is not a runtime this harness knows about.
@@ -278,38 +248,15 @@ func (c Case) Validate() error {
 }
 
 func (s TargetSpec) validate() error {
-	cloud, err := core.ParseFederationTarget(s.Cloud)
+	t, err := s.Target()
 	if err != nil {
 		return fmt.Errorf("target cloud: %w", err)
 	}
 	if s.Audience == "" {
 		return errors.New("target audience is required and must be pinned per target")
 	}
-	switch cloud {
-	case core.AWS:
-		if s.Role == "" {
-			return errors.New("aws target requires role (the role ARN to assume)")
-		}
-	case core.GCP:
-		if s.pool() == "" {
-			return errors.New("gcp target requires pool (the workload identity pool provider)")
-		}
-	case core.Azure:
-		if s.Tenant == "" {
-			return errors.New("azure target requires tenant")
-		}
-		if s.ClientID == "" {
-			return errors.New("azure target requires client_id")
-		}
-	case core.Anthropic, core.OpenAI:
-		// The core targets already know their required ids; reuse that.
-		t, err := s.Target()
-		if err != nil {
-			return err
-		}
-		return t.Validate()
-	}
-	return nil
+	// The core targets already know their required fields and formats; reuse that.
+	return t.Validate()
 }
 
 // ErrPlanNotFound means no targets.json was supplied by env or file.

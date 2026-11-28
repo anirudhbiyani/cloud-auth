@@ -62,7 +62,7 @@ func TestImmutableSubjectMismatch(t *testing.T) {
 			Trust: trust("StringEquals", legacy), Token: token(immutable),
 		}), "github-immutable-subject")
 
-		if f.Severity != FindingCritical {
+		if f.Severity != SeverityCritical {
 			t.Errorf("severity = %v, want critical", f.Severity)
 		}
 		if f.Presented != immutable || f.Configured != legacy {
@@ -112,7 +112,7 @@ func TestEnvironmentOverridesBranch(t *testing.T) {
 		Trust: trust("StringEquals", pinnedToRef), Token: token(presentsEnv),
 	}), "github-environment-overrides-ref")
 
-	if f.Severity != FindingCritical {
+	if f.Severity != SeverityCritical {
 		t.Errorf("severity = %v, want critical", f.Severity)
 	}
 	if !strings.Contains(f.Summary, "environment") {
@@ -228,7 +228,7 @@ func TestForkPullRequestExposure(t *testing.T) {
 		Token: token("repo:myorg/myrepo:ref:refs/heads/main"),
 	}), "github-fork-pull-request")
 
-	if f.Severity != FindingWarning {
+	if f.Severity != SeverityWarning {
 		t.Errorf("severity = %v, want warning: this admits more than intended "+
 			"but is not why this particular exchange failed", f.Severity)
 	}
@@ -316,13 +316,13 @@ func TestFindingsAreOrderedBySeverity(t *testing.T) {
 		t.Fatalf("expected several findings, got %d", len(findings))
 	}
 	for i := 1; i < len(findings); i++ {
-		if findings[i-1].Severity < findings[i].Severity {
+		if findings[i-1].Severity.Rank() < findings[i].Severity.Rank() {
 			t.Fatalf("findings are not severity-ordered: %v then %v",
-				findings[i-1].SeverityText, findings[i].SeverityText)
+				findings[i-1].Severity, findings[i].Severity)
 		}
 	}
-	if findings[0].Severity != FindingCritical {
-		t.Errorf("first finding is %v, want critical", findings[0].SeverityText)
+	if findings[0].Severity != SeverityCritical {
+		t.Errorf("first finding is %v, want critical", findings[0].Severity)
 	}
 }
 
@@ -347,7 +347,7 @@ func TestEveryFindingCarriesAFix(t *testing.T) {
 		if f.Summary == "" || f.Fix == "" {
 			t.Errorf("%s has an empty summary or fix: %+v", f.Detector, f)
 		}
-		if f.SeverityText == "" {
+		if f.Severity == "" {
 			t.Errorf("%s has no severity text, which --format json needs", f.Detector)
 		}
 	}

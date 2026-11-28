@@ -122,18 +122,14 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 }
 
 // list walks every page of a collection endpoint.
-func list[T any](ctx context.Context, c *Client, path string, query url.Values) ([]T, error) {
+func list[T any](ctx context.Context, c *Client, path string) ([]T, error) {
 	var all []T
 	page := ""
 	for n := 0; ; n++ {
 		if n >= 1000 {
 			return nil, fmt.Errorf("anthropic: listing %s did not end after 1000 pages", path)
 		}
-		q := url.Values{}
-		for k, v := range query {
-			q[k] = v
-		}
-		q.Set("limit", "100")
+		q := url.Values{"limit": {"100"}}
 		if page != "" {
 			q.Set("page", page)
 		}
@@ -154,7 +150,7 @@ func list[T any](ctx context.Context, c *Client, path string, query url.Values) 
 
 // ListServiceAccounts returns the live service accounts.
 func (c *Client) ListServiceAccounts(ctx context.Context) ([]ServiceAccount, error) {
-	return list[ServiceAccount](ctx, c, "/v1/organizations/service_accounts", nil)
+	return list[ServiceAccount](ctx, c, "/v1/organizations/service_accounts")
 }
 
 // CreateServiceAccount creates a developer-role service account.
@@ -178,7 +174,7 @@ func (c *Client) ArchiveServiceAccount(ctx context.Context, id string) error {
 
 // ListIssuers returns the live issuers.
 func (c *Client) ListIssuers(ctx context.Context) ([]Issuer, error) {
-	return list[Issuer](ctx, c, "/v1/organizations/federation_issuers", nil)
+	return list[Issuer](ctx, c, "/v1/organizations/federation_issuers")
 }
 
 // CreateIssuer registers an issuer; jwks is the discriminated union ({"type":"discovery"} or explicit_url).
@@ -200,13 +196,9 @@ func (c *Client) ArchiveIssuer(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodPost, "/v1/organizations/federation_issuers/"+url.PathEscape(id)+"/archive", nil, nil)
 }
 
-// ListRules returns the live rules, optionally for one issuer.
-func (c *Client) ListRules(ctx context.Context, issuerID string) ([]Rule, error) {
-	q := url.Values{}
-	if issuerID != "" {
-		q.Set("issuer_id", issuerID)
-	}
-	return list[Rule](ctx, c, "/v1/organizations/federation_rules", q)
+// ListRules returns the live rules.
+func (c *Client) ListRules(ctx context.Context) ([]Rule, error) {
+	return list[Rule](ctx, c, "/v1/organizations/federation_rules")
 }
 
 // CreateRule creates a federation rule.

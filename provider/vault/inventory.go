@@ -3,7 +3,8 @@ package vault
 import (
 	"context"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
@@ -26,30 +27,15 @@ func (p *Provider) ListTrustRecords(ctx context.Context) ([]core.TrustRecord, er
 	}
 
 	// Sorted, so two runs of the inventory diff cleanly.
-	paths := make([]string, 0, len(mounts))
-	for path := range mounts {
-		paths = append(paths, path)
-	}
-	sort.Strings(paths)
-
 	var records []core.TrustRecord
-	for _, path := range paths {
-		mount := mounts[path]
-		if !isFederatedAuthType(mount.Type) {
-			continue
+	for _, path := range slices.Sorted(maps.Keys(mounts)) {
+		// Only these mount types federate an external OIDC identity.
+		switch strings.ToLower(mounts[path].Type) {
+		case "jwt", "oidc":
+			records = append(records, p.recordsForMount(ctx, path)...)
 		}
-		records = append(records, p.recordsForMount(ctx, path)...)
 	}
 	return records, nil
-}
-
-// isFederatedAuthType reports whether a mount type federates an external OIDC identity.
-func isFederatedAuthType(t string) bool {
-	switch strings.ToLower(t) {
-	case "jwt", "oidc":
-		return true
-	}
-	return false
 }
 
 // recordsForMount enumerates one mount's roles.

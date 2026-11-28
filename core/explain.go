@@ -9,37 +9,12 @@ import (
 
 // Claim-by-claim comparison of a presented assertion against live trust.
 
-// FindingSeverity orders findings for display.
-type FindingSeverity int
-
-const (
-	// FindingInfo is worth knowing but is not why the exchange failed.
-	FindingInfo FindingSeverity = iota
-	// FindingWarning will break, or already admits more than intended.
-	FindingWarning
-	// FindingCritical is why this exchange is being refused.
-	FindingCritical
-)
-
-func (s FindingSeverity) String() string {
-	switch s {
-	case FindingCritical:
-		return "critical"
-	case FindingWarning:
-		return "warning"
-	default:
-		return "info"
-	}
-}
-
 // Finding is one diverging claim, named so an operator can act on it.
 type Finding struct {
 	// Detector identifies which check produced this, for --format json.
 	Detector string `json:"detector"`
-	// Severity orders the output.
-	Severity FindingSeverity `json:"-"`
-	// SeverityText is Severity for JSON consumers.
-	SeverityText string `json:"severity"`
+	// Severity orders the output: SeverityInfo is worth knowing but is not why the exchange failed, SeverityWarning will break or already admits more than intended, SeverityCritical is why this exchange is being refused.
+	Severity Severity `json:"severity"`
 	// Claim is the claim that diverged, where one did.
 	Claim string `json:"claim,omitempty"`
 	// Presented is what the token carries.
@@ -52,12 +27,8 @@ type Finding struct {
 	Fix string `json:"fix"`
 }
 
-// newFinding builds a Finding with SeverityText filled in.
-func newFinding(detector string, sev FindingSeverity, summary, fix string) Finding {
-	return Finding{
-		Detector: detector, Severity: sev, SeverityText: sev.String(),
-		Summary: summary, Fix: fix,
-	}
+func newFinding(detector string, sev Severity, summary, fix string) Finding {
+	return Finding{Detector: detector, Severity: sev, Summary: summary, Fix: fix}
 }
 
 // withDiff attaches the presented/configured pair.
@@ -74,8 +45,6 @@ type ExplainInput struct {
 	Token *SourceToken
 	// Target is the binding being preflighted.
 	Target Target
-	// SourceCloud is the detected source cloud, where known.
-	SourceCloud Cloud
 	// IdPAuthorizedRoles is the "https://aws.amazon.com/roles" claim from the presented token, if it carries one.
 	IdPAuthorizedRoles []string
 	// TargetRole is the role the exchange will attempt to assume.
@@ -103,7 +72,7 @@ func Explain(in ExplainInput) []Finding {
 	}
 
 	// A stable sort keeps equal severities in detector-declaration order, which is deliberate.
-	slices.SortStableFunc(out, func(a, b Finding) int { return cmp.Compare(b.Severity, a.Severity) })
+	slices.SortStableFunc(out, func(a, b Finding) int { return cmp.Compare(b.Severity.Rank(), a.Severity.Rank()) })
 	return out
 }
 
@@ -148,7 +117,7 @@ func detectImmutableSubjectMismatch(in ExplainInput) []Finding {
 		}
 
 		if tokenImmutable {
-			out = append(out, newFinding("github-immutable-subject", FindingCritical,
+			out = append(out, newFinding("github-immutable-subject", SeverityCritical,
 				"the trust policy uses GitHub's legacy subject format, but this token presents the "+
 					"immutable format (the org and repo carry numeric ids)",
 				fmt.Sprintf("update the policy's sub condition to %q — GitHub enforced immutable "+
@@ -158,7 +127,7 @@ func detectImmutableSubjectMismatch(in ExplainInput) []Finding {
 				withDiff("sub", presented, cond.Value))
 			continue
 		}
-		out = append(out, newFinding("github-immutable-subject", FindingCritical,
+		out = append(out, newFinding("github-immutable-subject", SeverityCritical,
 			"the trust policy uses GitHub's immutable subject format, but this token presents the "+
 				"legacy format",
 			fmt.Sprintf("either this repository has not migrated yet — in which case the policy should "+
@@ -184,7 +153,7 @@ func detectEnvironmentOverridesBranch(in ExplainInput) []Finding {
 		policyPinsRef := strings.Contains(cond.Value, ":ref:")
 
 		if presentsEnvironment && policyPinsRef {
-			out = append(out, newFinding("github-environment-overrides-ref", FindingCritical,
+			out = append(out, newFinding("github-environment-overrides-ref", SeverityCritical,
 				"this job declares an environment, so GitHub replaced the ref segment of `sub` with "+
 					"it — the policy pins a ref that the token can no longer carry",
 				fmt.Sprintf("change the policy's sub condition to %q, or remove the environment from "+
@@ -194,7 +163,7 @@ func detectEnvironmentOverridesBranch(in ExplainInput) []Finding {
 			continue
 		}
 		if !presentsEnvironment && strings.Contains(cond.Value, ":environment:") {
-			out = append(out, newFinding("github-environment-overrides-ref", FindingCritical,
+			out = append(out, newFinding("github-environment-overrides-ref", SeverityCritical,
 				"the policy expects an environment segment, but this job does not declare an "+
 					"environment, so the token presents a ref instead",
 				fmt.Sprintf("add `environment:` to the job, or change the policy's sub condition to %q",
@@ -212,7 +181,7 @@ func detectExactOperatorWithWildcard(in ExplainInput) []Finding {
 		if !cond.IsPattern() || cond.HonoursWildcards() {
 			continue
 		}
-		out = append(out, newFinding("wildcard-under-exact-operator", FindingCritical,
+		out = append(out, newFinding("wildcard-under-exact-operator", SeverityCritical,
 			fmt.Sprintf("the %s condition uses %s, which compares literally — the %q in it is matched "+
 				"as a character, so this condition can never match any token",
 				cond.Claim, cond.Operator, wildcardChars(cond.Value)),
@@ -261,7 +230,7 @@ func detectCaseOnlyMismatch(in ExplainInput) []Finding {
 		if !strings.EqualFold(presented, configured) {
 			return
 		}
-		out = append(out, newFinding("case-only-mismatch", FindingCritical,
+		out = append(out, newFinding("case-only-mismatch", SeverityCritical,
 			fmt.Sprintf("the %s differs from the policy only in capitalisation", claim),
 			"Entra matches issuer, subject and audience case-sensitively; correct the case in the "+
 				"trust configuration to match the token exactly").
@@ -291,7 +260,7 @@ func detectOversizedMappedSubject(in ExplainInput) []Finding {
 	if len(presented) <= maxMappedSubjectBytes {
 		return nil
 	}
-	return []Finding{newFinding("gcp-subject-too-long", FindingCritical,
+	return []Finding{newFinding("gcp-subject-too-long", SeverityCritical,
 		fmt.Sprintf("this token's sub is %d bytes; GCP's google.subject is capped at %d",
 			len(presented), maxMappedSubjectBytes),
 		"map a shorter value instead of the whole claim — CEL's extract() is the documented "+
@@ -311,7 +280,7 @@ func detectForkPullRequestExposure(in ExplainInput) []Finding {
 		if !strings.HasSuffix(cond.Value, ":*") {
 			continue
 		}
-		out = append(out, newFinding("github-fork-pull-request", FindingWarning,
+		out = append(out, newFinding("github-fork-pull-request", SeverityWarning,
 			fmt.Sprintf("the sub condition %q ends in a wildcard, so it also matches "+
 				"repo:…:pull_request — which a pull request from a FORK reaches", cond.Value),
 			"pin the segment: repo:org/repo:ref:refs/heads/main for a branch, or "+
@@ -328,7 +297,7 @@ func detectIssuerMismatch(in ExplainInput) []Finding {
 		return nil
 	}
 	if in.Trust.Issuer == "" {
-		return []Finding{newFinding("issuer-not-registered", FindingCritical,
+		return []Finding{newFinding("issuer-not-registered", SeverityCritical,
 			"the trust policy names no OIDC issuer, so no identity provider is registered for this "+
 				"token's issuer",
 			fmt.Sprintf("register %q as an OIDC identity provider on the target, then add it as the "+
@@ -345,7 +314,7 @@ func detectIssuerMismatch(in ExplainInput) []Finding {
 		return nil // detectCaseOnlyMismatch says it better
 	}
 
-	finding := newFinding("issuer-mismatch", FindingCritical,
+	finding := newFinding("issuer-mismatch", SeverityCritical,
 		"an identity provider IS registered, but its issuer differs from the one this token was "+
 			"minted by",
 		fmt.Sprintf("register an identity provider for %q, or point the trust policy at the existing "+
@@ -376,7 +345,7 @@ func detectIdPAuthorizedRoleMismatch(in ExplainInput) []Finding {
 	}
 
 	if len(in.IdPAuthorizedRoles) == 0 {
-		return []Finding{newFinding("idp-authorized-role-missing", FindingCritical,
+		return []Finding{newFinding("idp-authorized-role-missing", SeverityCritical,
 			"the trust policy requires sts:RoleAuthorizedByIdp, but this token carries no "+
 				IdPAuthorizedRoleClaim+" claim",
 			"either configure the identity provider to embed "+IdPAuthorizedRoleClaim+
@@ -394,7 +363,7 @@ func detectIdPAuthorizedRoleMismatch(in ExplainInput) []Finding {
 		}
 	}
 
-	return []Finding{newFinding("idp-authorized-role-mismatch", FindingCritical,
+	return []Finding{newFinding("idp-authorized-role-mismatch", SeverityCritical,
 		"the identity provider authorized this token for other roles, and this is not one of them",
 		fmt.Sprintf("add %q to the %s claim the identity provider embeds, or assume one of the roles "+
 			"it already names", in.TargetRole, IdPAuthorizedRoleClaim)).

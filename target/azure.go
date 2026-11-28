@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
 	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
@@ -21,8 +20,6 @@ const DefaultAzureEndpoint = "https://login.microsoftonline.com"
 type AzureExchanger struct {
 	endpoint   string
 	httpClient *http.Client
-	maxRetries int
-	backoff    time.Duration
 }
 
 // AzureExchangerOption configures an AzureExchanger.
@@ -40,8 +37,6 @@ func NewAzureExchanger(opts ...AzureExchangerOption) *AzureExchanger {
 	e := &AzureExchanger{
 		endpoint:   DefaultAzureEndpoint,
 		httpClient: httpx.NewSTSClient(defaultExchangeTimeout),
-		maxRetries: defaultMaxRetries,
-		backoff:    defaultBackoff,
 	}
 	for _, o := range opts {
 		o(e)
@@ -71,7 +66,7 @@ func (e *AzureExchanger) Exchange(ctx context.Context, tok *core.SourceToken, ta
 		"client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
 		"client_assertion":      {tok.Reveal()},
 	}
-	body, status, err := postWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff, endpoint,
+	body, status, err := postWithRetry(ctx, e.httpClient, defaultMaxRetries, endpoint,
 		"application/x-www-form-urlencoded", form.Encode())
 	if err != nil {
 		return nil, categorize(err, e.classify(status, err))

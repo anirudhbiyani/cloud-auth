@@ -584,7 +584,7 @@ func TestValidateNeverReportsAVacuousPass(t *testing.T) {
 
 // The claim the old comment made, now actually tested: init() registers this provider into the default registry, which is how core.Setup and friends reach it.
 func TestProviderIsReachableThroughTheDefaultRegistry(t *testing.T) {
-	p, err := core.GetLifecycleProviderFromRegistry(core.AWS)
+	p, err := core.DefaultRegistry.GetLifecycleProvider(core.AWS)
 	if err != nil {
 		t.Fatalf("provider is not in the default registry: %v", err)
 	}

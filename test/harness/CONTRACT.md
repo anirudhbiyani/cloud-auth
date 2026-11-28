@@ -212,7 +212,7 @@ read tofu state.
       "expect": "error",
       "expect_error": "ErrNoFirstClassPath",
       "source_runtime": "aws-ec2",
-      "target": { "cloud": "azure", "tenant": "...", "client_id": "...", "audience": "api://AzureADTokenExchange" }
+      "target": { "cloud": "azure", "tenant": "...", "client_id": "...", "audience": "api://AzureADTokenExchange", "scope": "https://management.azure.com/.default" }
     }
   ]
 }

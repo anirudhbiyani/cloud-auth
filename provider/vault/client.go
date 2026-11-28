@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -184,17 +183,8 @@ func parseAPIError(status int, raw []byte, path string) error {
 // --- Auth methods ---
 
 // EnableAuthMethod mounts an auth method at path.
-func (c *restClient) EnableAuthMethod(ctx context.Context, path, methodType string, config *AuthMethodConfig) error {
-	body := map[string]any{"type": methodType}
-	if config != nil {
-		if config.Description != "" {
-			body["description"] = config.Description
-		}
-		if cfg := tuneConfig(config); len(cfg) > 0 {
-			body["config"] = cfg
-		}
-	}
-	return c.do(ctx, http.MethodPost, "sys/auth/"+mountPath(path), body, nil)
+func (c *restClient) EnableAuthMethod(ctx context.Context, path, methodType string) error {
+	return c.do(ctx, http.MethodPost, "sys/auth/"+mountPath(path), map[string]any{"type": methodType}, nil)
 }
 
 // DisableAuthMethod unmounts the auth method at path.
@@ -204,31 +194,12 @@ func (c *restClient) DisableAuthMethod(ctx context.Context, path string) error {
 
 // ReadAuthMethod reads the auth method mounted at path.
 func (c *restClient) ReadAuthMethod(ctx context.Context, path string) (*AuthMethod, error) {
-	var resp secret
-	if err := c.do(ctx, http.MethodGet, "sys/mounts/auth/"+mountPath(path), nil, &resp); err != nil {
+	method, err := read[AuthMethod](ctx, c, "sys/mounts/auth/"+mountPath(path))
+	if err != nil {
 		return nil, err
 	}
-	var data struct {
-		Type        string `json:"type"`
-		Description string `json:"description"`
-		Config      struct {
-			DefaultLeaseTTL int `json:"default_lease_ttl"`
-			MaxLeaseTTL     int `json:"max_lease_ttl"`
-		} `json:"config"`
-	}
-	if err := resp.decodeData(&data); err != nil {
-		return nil, err
-	}
-	return &AuthMethod{
-		Type:        data.Type,
-		Path:        trimPath(path),
-		Description: data.Description,
-		Config: &AuthMethodConfig{
-			DefaultLeaseTTL: secondsToTTL(data.Config.DefaultLeaseTTL),
-			MaxLeaseTTL:     secondsToTTL(data.Config.MaxLeaseTTL),
-			Description:     data.Description,
-		},
-	}, nil
+	method.Path = trimPath(path)
+	return method, nil
 }
 
 // --- JWT/OIDC auth ---
@@ -324,32 +295,6 @@ func mountPath(path string) string {
 // authRolePath builds auth/<mount>/role/<name>.
 func authRolePath(mount, role string) string {
 	return fmt.Sprintf("auth/%s/role/%s", mountPath(mount), url.PathEscape(role))
-}
-
-// tuneConfig renders the mount-tuning fields Vault accepts.
-func tuneConfig(config *AuthMethodConfig) map[string]any {
-	out := map[string]any{}
-	if config == nil {
-		return out
-	}
-	if config.DefaultLeaseTTL != "" {
-		out["default_lease_ttl"] = config.DefaultLeaseTTL
-	}
-	if config.MaxLeaseTTL != "" {
-		out["max_lease_ttl"] = config.MaxLeaseTTL
-	}
-	if config.Description != "" {
-		out["description"] = config.Description
-	}
-	return out
-}
-
-// secondsToTTL renders a Vault duration as the string form the write side takes, so a value read back can be written back unchanged.
-func secondsToTTL(seconds int) string {
-	if seconds == 0 {
-		return ""
-	}
-	return strconv.Itoa(seconds) + "s"
 }
 
 // --- Enumeration ---

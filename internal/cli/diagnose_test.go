@@ -246,8 +246,8 @@ func TestDoctorWarnsWhenTheTargetWillNotAcceptTheProofKind(t *testing.T) {
 			var found bool
 			var message string
 			for _, d := range diagnose(p) {
-				if strings.Contains(d.message, "will not accept") {
-					found, message = true, d.message
+				if strings.Contains(d.Message, "will not accept") {
+					found, message = true, d.Message
 					break
 				}
 			}
@@ -275,8 +275,8 @@ func TestNoProofKindWarningForOIDC(t *testing.T) {
 		now: time.Now(), skew: defaultClockSkew,
 	}
 	for _, d := range diagnose(p) {
-		if strings.Contains(d.message, "will not accept") {
-			t.Errorf("warned about an OIDC proof: %s", d.message)
+		if strings.Contains(d.Message, "will not accept") {
+			t.Errorf("warned about an OIDC proof: %s", d.Message)
 		}
 	}
 }
@@ -292,8 +292,8 @@ func TestDoctorNamesTheLegacyPathWhenGCPAcceptsSigV4(t *testing.T) {
 		now: time.Now(), skew: defaultClockSkew,
 	}
 	for _, d := range diagnose(p) {
-		if strings.Contains(d.message, "legacy path") {
-			if !d.ok || !strings.Contains(d.message, "EnableOutboundWebIdentityFederation") {
+		if strings.Contains(d.Message, "legacy path") {
+			if !d.OK || !strings.Contains(d.Message, "EnableOutboundWebIdentityFederation") {
 				t.Fatalf("legacy diagnosis = %+v", d)
 			}
 			return

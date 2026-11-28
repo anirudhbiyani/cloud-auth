@@ -117,7 +117,7 @@ func TestRunCaseSuccessFailures(t *testing.T) {
 		{
 			"empty gcp access token", &fakeExchanger{creds: gcpNoToken},
 			Case{Name: "x", Expect: ExpectSuccess, SourceRuntime: RuntimeAWSEKSIRSA,
-				Target: TargetSpec{Cloud: "gcp", Pool: "//iam/p", Audience: "//iam/p"}},
+				Target: TargetSpec{Cloud: "gcp", WorkloadIdentityPool: "//iam/p", Audience: "//iam/p"}},
 			"access token",
 		},
 	}

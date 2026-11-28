@@ -195,8 +195,7 @@ func cmdDoctor(ctx context.Context, args []string) error {
 		if trustErr == nil {
 			input := core.ExplainInput{
 				Trust: trust, Token: p.token, Target: target,
-				SourceCloud: runtimeCloud(rt),
-				TargetRole:  targetRoleARN(target),
+				TargetRole: targetRoleARN(target),
 			}
 			// Extracted here rather than in core, which is a leaf package and cannot import internal/jwt to read a token itself.
 			if p.token != nil {
@@ -225,7 +224,7 @@ func cmdDoctor(ctx context.Context, args []string) error {
 func doctorVerdict(diagnoses []diagnosis, findings []core.Finding) error {
 	failed := 0
 	for _, d := range diagnoses {
-		if !d.ok {
+		if !d.OK {
 			failed++
 		}
 	}
@@ -233,7 +232,7 @@ func doctorVerdict(diagnoses []diagnosis, findings []core.Finding) error {
 		return errValidationFailed(fmt.Errorf("%d of %d preflight check(s) failed", failed, len(diagnoses)))
 	}
 	for _, f := range findings {
-		if f.Severity == core.FindingCritical {
+		if f.Severity == core.SeverityCritical {
 			return errValidationFailed(fmt.Errorf(
 				"%d trust finding(s), the most severe critical: %s", len(findings), f.Summary))
 		}
@@ -247,14 +246,6 @@ func targetRoleARN(target core.Target) string {
 		return t.RoleARN
 	}
 	return ""
-}
-
-// runtimeCloud returns the detected cloud, or empty.
-func runtimeCloud(rt *core.Runtime) core.Cloud {
-	if rt == nil {
-		return ""
-	}
-	return rt.Cloud
 }
 
 // printRuntime writes the detected-runtime summary, degrading gracefully when detection failed (e.g. not running on a real cloud).
@@ -348,18 +339,16 @@ func requiredTarget(getTarget func() (core.Target, error), configPath, targetNam
 
 // exchangeAudited performs the exchange and emits its audit record before returning, whatever the outcome.
 func exchangeAudited(ctx context.Context, op audit.Operation, sel core.Selector, target core.Target) (*core.Credentials, error) {
-	aud := newAuditor(op).with(func(e *audit.Event) {
-		e.TargetCloud = string(target.Cloud())
-		e.Role = auditRole(target)
-	})
+	aud := newAuditor(op)
+	aud.event.TargetCloud, aud.event.Role = string(target.Cloud()), auditRole(target)
 	creds, rt, err := brokerFor(sel).Exchange(ctx, target)
 	if rt != nil {
-		aud.with(func(e *audit.Event) { e.SourceIdentity = rt.Subject })
+		aud.event.SourceIdentity = rt.Subject
 	}
 	if err != nil {
 		return nil, aud.finish(err)
 	}
-	aud.with(func(e *audit.Event) { e.STSRequestID = creds.STSRequestID })
+	aud.event.STSRequestID = creds.STSRequestID
 	return creds, aud.finish(nil)
 }
 

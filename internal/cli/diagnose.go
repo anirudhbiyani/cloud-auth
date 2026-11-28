@@ -38,16 +38,16 @@ func (p preflight) normalize() preflight {
 
 // diagnosis is one line of the preflight report: a status symbol and message.
 type diagnosis struct {
-	ok      bool
-	message string
+	OK      bool   `json:"ok"`
+	Message string `json:"message"`
 }
 
 func (d diagnosis) String() string {
 	sym := "✗"
-	if d.ok {
+	if d.OK {
 		sym = "✓"
 	}
-	return fmt.Sprintf("  %s %s", sym, d.message)
+	return fmt.Sprintf("  %s %s", sym, d.Message)
 }
 
 // diagnose turns injected preflight results into an ordered list of actionable findings.

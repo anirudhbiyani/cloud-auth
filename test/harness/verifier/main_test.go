@@ -29,9 +29,9 @@ const twoCasePlan = `{
   "run_id": "run-42",
   "cases": [
     {"name":"gcp-gce-to-aws","expect":"success","source_runtime":"gcp-gce",
-     "target":{"cloud":"aws","role":"arn:aws:iam::123:role/from-gcp","audience":"sts.amazonaws.com"}},
+     "target":{"cloud":"aws","role":"arn:aws:iam::123456789012:role/from-gcp","audience":"sts.amazonaws.com"}},
     {"name":"aws-ec2-to-azure-gap","expect":"error","expect_error":"ErrNoFirstClassPath","source_runtime":"aws-ec2",
-     "target":{"cloud":"azure","tenant":"t","client_id":"c","audience":"api://AzureADTokenExchange"}}
+     "target":{"cloud":"azure","tenant":"11111111-1111-1111-1111-111111111111","client_id":"22222222-2222-2222-2222-222222222222","audience":"api://AzureADTokenExchange","scope":"https://management.azure.com/.default"}}
   ]
 }`
 
@@ -117,7 +117,7 @@ func TestRunUsageErrors(t *testing.T) {
 			func(string) string { return "" }, "no targets.json"},
 		{"bad plan", []string{"--runtime", "gcp-gce"},
 			envWith(`{"cases":[{"name":"x","source_runtime":"gcp-gce","expect":"maybe",
-				"target":{"cloud":"aws","role":"r","audience":"a"}}]}`), "expect must be"},
+				"target":{"cloud":"aws","role":"arn:aws:iam::123456789012:role/x","audience":"a"}}]}`), "expect must be"},
 		{"unknown runtime override", []string{"--runtime", "ibm"}, envWith(twoCasePlan), "unknown --runtime"},
 		{"no cases for runtime", []string{"--runtime", "gcp-gke"}, envWith(twoCasePlan), "no cases for runtime"},
 		{"bad flag", []string{"--nope"}, envWith(twoCasePlan), "flag provided but not defined"},

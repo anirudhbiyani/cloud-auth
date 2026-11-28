@@ -32,8 +32,6 @@ type GCPExchanger struct {
 	stsEndpoint string
 	iamEndpoint string
 	httpClient  *http.Client
-	maxRetries  int
-	backoff     time.Duration
 }
 
 // GCPExchangerOption configures a GCPExchanger.
@@ -55,8 +53,6 @@ func NewGCPExchanger(opts ...GCPExchangerOption) *GCPExchanger {
 		stsEndpoint: DefaultGCPSTSEndpoint,
 		iamEndpoint: DefaultGCPIAMEndpoint,
 		httpClient:  httpx.NewSTSClient(defaultExchangeTimeout),
-		maxRetries:  defaultMaxRetries,
-		backoff:     defaultBackoff,
 	}
 	for _, o := range opts {
 		o(e)
@@ -90,7 +86,7 @@ func (e *GCPExchanger) Exchange(ctx context.Context, tok *core.SourceToken, targ
 		"subject_token":        {subject},
 		"subject_token_type":   {subjectTokenType(tok.Kind)},
 	}
-	body, status, err := postWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff, e.stsEndpoint,
+	body, status, err := postWithRetry(ctx, e.httpClient, defaultMaxRetries, e.stsEndpoint,
 		"application/x-www-form-urlencoded", form.Encode())
 	if err != nil {
 		return nil, categorize(err, e.classify(status, err))
@@ -108,7 +104,7 @@ func (e *GCPExchanger) impersonate(ctx context.Context, federatedToken, sa strin
 	endpoint := fmt.Sprintf("%s/v1/projects/-/serviceAccounts/%s:generateAccessToken",
 		e.iamEndpoint, url.PathEscape(sa))
 	reqBody := fmt.Sprintf(`{"scope":[%q]}`, gcpScope)
-	body, status, err := postWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff, endpoint,
+	body, status, err := postWithRetry(ctx, e.httpClient, defaultMaxRetries, endpoint,
 		"application/json", reqBody, "Authorization", "Bearer "+federatedToken)
 	if err != nil {
 		return nil, categorize(err, e.classify(status, err))

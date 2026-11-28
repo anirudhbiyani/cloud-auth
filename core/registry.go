@@ -57,11 +57,6 @@ func (r *Registry) GetLifecycleProvider(name Cloud) (LifecycleProvider, error) {
 // Register adds a provider to the default registry.
 func Register(p Provider) error { return DefaultRegistry.Register(p) }
 
-// GetLifecycleProviderFromRegistry retrieves a lifecycle provider from the default registry.
-func GetLifecycleProviderFromRegistry(name Cloud) (LifecycleProvider, error) {
-	return DefaultRegistry.GetLifecycleProvider(name)
-}
-
 // ProviderInfo contains metadata about a registered provider.
 type ProviderInfo struct {
 	Name         Cloud

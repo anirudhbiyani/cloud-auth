@@ -71,10 +71,12 @@ func trustRecordForProvider(pool *WorkloadIdentityPool, prov *WorkloadIdentityPo
 		Cloud:    core.GCP,
 		Resource: prov.Name,
 		Name:     providerDisplayName(pool, prov),
-		// subjectsFromAttributeCondition already returns "*" for an absent condition, which is the honest answer: a provider with no attribute condition admits every identity its issuer will mint.
-		SubjectCondition: firstSubject(subjectsFromAttributeCondition(prov.AttributeCondition)),
 		// CEL, not an IAM operator.
 		Operator: "CEL",
+	}
+	// subjectsFromAttributeCondition already returns "*" for an absent condition, which is the honest answer: a provider with no attribute condition admits every identity its issuer will mint.
+	if subjects := subjectsFromAttributeCondition(prov.AttributeCondition); len(subjects) > 0 {
+		rec.SubjectCondition = subjects[0]
 	}
 	switch {
 	case prov.OIDC != nil:
@@ -101,10 +103,3 @@ func providerDisplayName(pool *WorkloadIdentityPool, prov *WorkloadIdentityPoolP
 }
 
 func lastSegment(resource string) string { return resource[strings.LastIndex(resource, "/")+1:] }
-
-func firstSubject(subjects []string) string {
-	if len(subjects) == 0 {
-		return ""
-	}
-	return subjects[0]
-}

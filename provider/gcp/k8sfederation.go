@@ -22,11 +22,12 @@ func k8sToWorkloadIdentitySpec(spec *core.K8sServiceAccountFederationSpec) (*cor
 	condition := fmt.Sprintf("assertion.sub == %q", subject)
 
 	return &core.GCPWorkloadIdentityPoolSpec{
-		ProjectID:           cfg.ProjectID,
-		ProjectNumber:       cfg.ProjectNumber,
-		PoolID:              k8sPoolID(spec),
+		ProjectID:     cfg.ProjectID,
+		ProjectNumber: cfg.ProjectNumber,
+		// Stable ids, so re-running setup for the same cluster reuses the pool instead of creating another.
+		PoolID:              gcpSafeID("k8s-" + spec.ClusterNameOr("cluster")),
 		PoolDisplayName:     "cloud-auth " + spec.ClusterNameOr("cluster"),
-		ProviderID:          k8sProviderID(spec),
+		ProviderID:          gcpSafeID(fmt.Sprintf("%s-%s", spec.Namespace, spec.ServiceAccountName)),
 		ProviderDisplayName: fmt.Sprintf("%s/%s", spec.Namespace, spec.ServiceAccountName),
 		ProviderType:        "oidc",
 		OIDCIssuerURL:       spec.OIDCIssuerURL,
@@ -40,16 +41,6 @@ func k8sToWorkloadIdentitySpec(spec *core.K8sServiceAccountFederationSpec) (*cor
 		ServiceAccountRoles: cfg.Roles,
 		Source:              core.Kubernetes,
 	}, nil
-}
-
-// k8sPoolID derives a stable pool id, so re-running setup for the same cluster reuses the pool instead of creating another.
-func k8sPoolID(spec *core.K8sServiceAccountFederationSpec) string {
-	return gcpSafeID("k8s-" + spec.ClusterNameOr("cluster"))
-}
-
-// k8sProviderID derives the provider id within the pool.
-func k8sProviderID(spec *core.K8sServiceAccountFederationSpec) string {
-	return gcpSafeID(fmt.Sprintf("%s-%s", spec.Namespace, spec.ServiceAccountName))
 }
 
 // gcpSafeID reduces a name to the 4-32 character lowercase form GCP requires for pool and provider ids.

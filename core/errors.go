@@ -101,11 +101,6 @@ func (e *CloudAuthError) WithCause(err error) *CloudAuthError {
 	return e
 }
 
-func (e *CloudAuthError) WithRetryable(retryable bool) *CloudAuthError {
-	e.Retryable = retryable
-	return e
-}
-
 func (e *CloudAuthError) WithDetail(key string, value interface{}) *CloudAuthError {
 	if e.Details == nil {
 		e.Details = map[string]interface{}{}
@@ -114,12 +109,12 @@ func (e *CloudAuthError) WithDetail(key string, value interface{}) *CloudAuthErr
 	return e
 }
 
-func ErrAuth(message string) *CloudAuthError { return newError(ErrCategoryAuth, message) }
-
 func ErrPermission(message string) *CloudAuthError { return newError(ErrCategoryPermission, message) }
 
 func ErrNetwork(message string) *CloudAuthError {
-	return newError(ErrCategoryNetwork, message).WithRetryable(true)
+	e := newError(ErrCategoryNetwork, message)
+	e.Retryable = true
+	return e
 }
 
 func ErrValidation(message string) *CloudAuthError { return newError(ErrCategoryValidation, message) }

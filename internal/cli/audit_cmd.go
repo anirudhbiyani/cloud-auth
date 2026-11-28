@@ -76,7 +76,7 @@ func cmdAudit(ctx context.Context, args []string) error {
 // sortRecords orders worst-first, then by resource so the output is diffable between runs.
 func sortRecords(records []core.TrustRecord) {
 	slices.SortStableFunc(records, func(a, b core.TrustRecord) int {
-		return cmp.Or(cmp.Compare(b.Severity(), a.Severity()),
+		return cmp.Or(cmp.Compare(b.Severity().Rank(), a.Severity().Rank()),
 			cmp.Compare(a.Resource, b.Resource), cmp.Compare(a.SubjectCondition, b.SubjectCondition))
 	})
 }
@@ -105,9 +105,9 @@ func writeAuditJSON(w io.Writer, records []core.TrustRecord, failures []error) e
 	report.Summary.Total = len(records)
 	for _, r := range records {
 		switch r.Severity() {
-		case core.FindingCritical:
+		case core.SeverityCritical:
 			report.Summary.Critical++
-		case core.FindingWarning:
+		case core.SeverityWarning:
 			report.Summary.Warning++
 		}
 	}
@@ -143,9 +143,9 @@ func writeAuditTable(w io.Writer, records []core.TrustRecord, failures []error) 
 	var critical, warning, renameFragile, legacy int
 	for _, r := range records {
 		switch r.Severity() {
-		case core.FindingCritical:
+		case core.SeverityCritical:
 			critical++
-		case core.FindingWarning:
+		case core.SeverityWarning:
 			warning++
 		}
 		if r.RenameFragile {
@@ -167,7 +167,7 @@ func writeAuditTable(w io.Writer, records []core.TrustRecord, failures []error) 
 
 	// The detail behind every critical row, because a table cell cannot carry "anyone can register this name and assume this role right now".
 	for _, r := range records {
-		if r.Severity() != core.FindingCritical {
+		if r.Severity() != core.SeverityCritical {
 			continue
 		}
 		fmt.Fprintf(w, "\n%s %s\n", severityMark(r.Severity()), shortResource(r.Resource))
@@ -219,19 +219,19 @@ func auditExit(records []core.TrustRecord, failures []error, failOn string) erro
 		return nil
 	}
 
-	var threshold core.FindingSeverity
+	var threshold core.Severity
 	switch strings.ToLower(failOn) {
 	case "critical":
-		threshold = core.FindingCritical
+		threshold = core.SeverityCritical
 	case "warning":
-		threshold = core.FindingWarning
+		threshold = core.SeverityWarning
 	default:
 		return fmt.Errorf("--fail-on %q: want critical or warning", failOn)
 	}
 
 	var n int
 	for _, r := range records {
-		if r.Severity() >= threshold {
+		if r.Severity().Rank() >= threshold.Rank() {
 			n++
 		}
 	}

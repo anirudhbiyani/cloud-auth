@@ -117,7 +117,7 @@ func (p *Provider) Setup(ctx context.Context, in core.MechanismSpec, opts core.S
 	}
 
 	// 3. Rule: by name under this issuer, or new. Names are unique per organization, so a same-named rule on another issuer is a conflict, not a reuse.
-	rules, err := p.client.ListRules(ctx, "")
+	rules, err := p.client.ListRules(ctx)
 	if err != nil {
 		return nil, rollback(err)
 	}
@@ -257,8 +257,8 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 	}
 	ids := ref.ResourceIDs
 	checks := []core.Validator{
-		&check{id: "anthropic.rule.live", name: "Federation rule exists and is live", desc: "The rule is readable and not archived, and binds the recorded issuer to the recorded service account.",
-			run: func(ctx context.Context) (string, error) {
+		liveCheck("anthropic.rule.live", "Federation rule exists and is live", "The rule is readable and not archived, and binds the recorded issuer to the recorded service account.",
+			func(ctx context.Context) (string, error) {
 				r, err := p.client.GetRule(ctx, ids[keyRule])
 				if err != nil {
 					return "", err
@@ -276,9 +276,9 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 					return "", fmt.Errorf("audience is %q, cloud-auth set %q", r.Match.Audience, ids[keyAudience])
 				}
 				return "rule " + r.ID + " live, scope " + r.OAuthScope, nil
-			}},
-		&check{id: "anthropic.issuer.live", name: "Issuer registration is live", desc: "The issuer is not archived and still names the recorded issuer URL.",
-			run: func(ctx context.Context) (string, error) {
+			}),
+		liveCheck("anthropic.issuer.live", "Issuer registration is live", "The issuer is not archived and still names the recorded issuer URL.",
+			func(ctx context.Context) (string, error) {
 				is, err := p.client.GetIssuer(ctx, ids[keyIssuer])
 				if err != nil {
 					return "", err
@@ -290,9 +290,9 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 					return "", fmt.Errorf("issuer URL is %s, cloud-auth recorded %s", is.IssuerURL, ids[keyIssuerURL])
 				}
 				return "issuer " + is.IssuerURL, nil
-			}},
-		&check{id: "anthropic.service_account.live", name: "Service account is live", desc: "The target service account is not archived.",
-			run: func(ctx context.Context) (string, error) {
+			}),
+		liveCheck("anthropic.service_account.live", "Service account is live", "The target service account is not archived.",
+			func(ctx context.Context) (string, error) {
 				sa, err := p.client.GetServiceAccount(ctx, ids[keySA])
 				if err != nil {
 					return "", err
@@ -301,7 +301,7 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 					return "", fmt.Errorf("service account %s is archived", sa.ID)
 				}
 				return sa.Name + " (" + sa.OrganizationRole + ")", nil
-			}},
+			}),
 	}
 	// Anthropic verifies iss byte-for-byte, requires kid, and allows only 30 seconds of skew.
 	checks = append(checks,
@@ -316,25 +316,17 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 	return core.RunValidation(ctx, ref, checks), nil
 }
 
-// check is the one validator shape this provider needs.
-type check struct {
-	id, name, desc string
-	run            func(ctx context.Context) (string, error)
-}
-
-func (c *check) ID() string          { return c.id }
-func (c *check) Name() string        { return c.name }
-func (c *check) Description() string { return c.desc }
-func (c *check) Validate(ctx context.Context, _ core.MechanismRef) core.ValidationCheck {
-	out := core.NewCheck(c, core.SeverityCritical)
-	msg, err := c.run(ctx)
-	if err != nil {
-		out.Status, out.Message = core.CheckStatusFailed, err.Error()
-		out.Remediation = "Re-run `cloud-auth setup -f` to recreate the trust, or archive and re-create it in the Claude Console."
-		return out
-	}
-	out.Status, out.Message = core.CheckStatusPassed, msg
-	return out
+// liveCheck is the one validator shape this provider needs: run returns the passing message, or the error the check fails with.
+func liveCheck(id, name, desc string, run func(ctx context.Context) (string, error)) core.Validator {
+	return core.NewCheckFunc(id, name, desc, core.SeverityCritical, func(ctx context.Context, out *core.ValidationCheck) {
+		msg, err := run(ctx)
+		if err != nil {
+			out.Status, out.Message = core.CheckStatusFailed, err.Error()
+			out.Remediation = "Re-run `cloud-auth setup -f` to recreate the trust, or archive and re-create it in the Claude Console."
+			return
+		}
+		out.Status, out.Message = core.CheckStatusPassed, msg
+	})
 }
 
 // Delete implements core.LifecycleProvider: archive the rule, then the issuer and service account if this tool created them.

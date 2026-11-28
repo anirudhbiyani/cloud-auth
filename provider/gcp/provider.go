@@ -193,16 +193,6 @@ func (p *Provider) requireClients(ctx context.Context, needWIF, needIAM bool) er
 			WithDetail("hint", "Set GOOGLE_APPLICATION_CREDENTIALS, run `gcloud auth application-default login`, "+
 				"or pass gcp.WithIAMClient/WithWorkloadIdentityClient; --dry-run needs no credentials")
 	}
-	if needWIF && p.wifClient == nil {
-		return core.ErrValidation("GCP Workload Identity client not configured").
-			WithProvider(core.GCP).
-			WithDetail("hint", "Pass gcp.WithWorkloadIdentityClient, or use --dry-run")
-	}
-	if needIAM && p.iamClient == nil {
-		return core.ErrValidation("GCP IAM client not configured").
-			WithProvider(core.GCP).
-			WithDetail("hint", "Pass gcp.WithIAMClient, or use --dry-run")
-	}
 	return nil
 }
 
@@ -556,10 +546,8 @@ func (p *Provider) deleteWorkloadIdentityPool(ctx context.Context, ref core.Mech
 
 	// Step 1: Delete this mechanism's provider.
 	if providerName := ref.ResourceIDs["provider_name"]; providerName != "" {
-		if err := p.wifClient.DeleteWorkloadIdentityPoolProvider(ctx, providerName); err != nil {
-			if !isNotFoundError(err) {
-				return permErr("failed to delete workload identity provider", err)
-			}
+		if err := p.wifClient.DeleteWorkloadIdentityPoolProvider(ctx, providerName); err != nil && !isNotFoundError(err) {
+			return permErr("failed to delete workload identity provider", err)
 		}
 	}
 
@@ -606,10 +594,8 @@ func (p *Provider) deleteWorkloadIdentityPool(ctx context.Context, ref core.Mech
 	// Step 3: Delete the pool only if this mechanism created it and nothing else uses it. Older refs did not record who created the pool; for those, Owned is all there is.
 	created, known := ref.ResourceIDs["created_pool"]
 	if poolName != "" && !shared && (created == "true" || (!known && ref.Owned)) {
-		if err := p.wifClient.DeleteWorkloadIdentityPool(ctx, poolName); err != nil {
-			if !isNotFoundError(err) {
-				return permErr("failed to delete workload identity pool", err)
-			}
+		if err := p.wifClient.DeleteWorkloadIdentityPool(ctx, poolName); err != nil && !isNotFoundError(err) {
+			return permErr("failed to delete workload identity pool", err)
 		}
 	}
 
@@ -787,46 +773,35 @@ func attributeConditionUnchanged(client WorkloadIdentityClient, name, expected s
 }
 
 func poolExists(client WorkloadIdentityClient, name string) core.Validator {
-	return core.NewCheckFunc("gcp_wif_pool_exists", "Workload Identity Pool Exists", "Checks if the Workload Identity Pool exists", core.SeverityCritical,
-		func(ctx context.Context, check *core.ValidationCheck) {
-			check.Evidence["pool_name"] = name
-			pool, err := client.GetWorkloadIdentityPool(ctx, name)
-			if err != nil {
-				check.Fail(err, "Create the Workload Identity Pool or run setup again")
-				return
-			}
-			check.Status = core.CheckStatusPassed
+	return core.NewExistsCheck("gcp_wif_pool_exists", "Workload Identity Pool Exists", "Checks if the Workload Identity Pool exists",
+		"Create the Workload Identity Pool or run setup again", "pool_name", name,
+		func(ctx context.Context) (*WorkloadIdentityPool, error) {
+			return client.GetWorkloadIdentityPool(ctx, name)
+		},
+		func(pool *WorkloadIdentityPool, check *core.ValidationCheck) {
 			check.Evidence["state"] = pool.State
 			check.Evidence["disabled"] = pool.Disabled
 		})
 }
 
 func providerExists(client WorkloadIdentityClient, name string) core.Validator {
-	return core.NewCheckFunc("gcp_wif_provider_exists", "Workload Identity Provider Exists", "Checks if the Workload Identity Provider exists", core.SeverityCritical,
-		func(ctx context.Context, check *core.ValidationCheck) {
-			check.Evidence["provider_name"] = name
-			provider, err := client.GetWorkloadIdentityPoolProvider(ctx, name)
-			if err != nil {
-				check.Fail(err, "Create the Workload Identity Provider or run setup again")
-				return
-			}
-			check.Status = core.CheckStatusPassed
+	return core.NewExistsCheck("gcp_wif_provider_exists", "Workload Identity Provider Exists", "Checks if the Workload Identity Provider exists",
+		"Create the Workload Identity Provider or run setup again", "provider_name", name,
+		func(ctx context.Context) (*WorkloadIdentityPoolProvider, error) {
+			return client.GetWorkloadIdentityPoolProvider(ctx, name)
+		},
+		func(provider *WorkloadIdentityPoolProvider, check *core.ValidationCheck) {
 			check.Evidence["state"] = provider.State
 		})
 }
 
 func serviceAccountExists(client IAMClient, projectID, email string) core.Validator {
-	return core.NewCheckFunc("gcp_sa_exists", "Service Account Exists", "Checks if the Service Account exists", core.SeverityCritical,
-		func(ctx context.Context, check *core.ValidationCheck) {
-			check.Evidence["email"] = email
-			sa, err := client.GetServiceAccount(ctx, fmt.Sprintf("projects/%s/serviceAccounts/%s", projectID, email))
-			if err != nil {
-				check.Fail(err, "Create the Service Account or run setup again")
-				return
-			}
-			check.Status = core.CheckStatusPassed
-			check.Evidence["unique_id"] = sa.UniqueID
-		})
+	return core.NewExistsCheck("gcp_sa_exists", "Service Account Exists", "Checks if the Service Account exists",
+		"Create the Service Account or run setup again", "email", email,
+		func(ctx context.Context) (*ServiceAccount, error) {
+			return client.GetServiceAccount(ctx, fmt.Sprintf("projects/%s/serviceAccounts/%s", projectID, email))
+		},
+		func(sa *ServiceAccount, check *core.ValidationCheck) { check.Evidence["unique_id"] = sa.UniqueID })
 }
 
 func init() { core.MustRegister(New()) }

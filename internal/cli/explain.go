@@ -110,11 +110,11 @@ func writeExplanation(w io.Writer, trust *core.TrustPolicy, findings []core.Find
 	}
 }
 
-func severityMark(s core.FindingSeverity) string {
+func severityMark(s core.Severity) string {
 	switch s {
-	case core.FindingCritical:
+	case core.SeverityCritical:
 		return "✗"
-	case core.FindingWarning:
+	case core.SeverityWarning:
 		return "⚠"
 	default:
 		return "•"
@@ -156,7 +156,7 @@ func wrapFix(s string, width int, indent string) string {
 type doctorReport struct {
 	Runtime  *runtimeReport `json:"runtime"`
 	Target   *targetReport  `json:"target,omitempty"`
-	Checks   []checkReport  `json:"checks"`
+	Checks   []diagnosis    `json:"checks"`
 	Trust    *trustReport   `json:"trust,omitempty"`
 	Findings []core.Finding `json:"findings"`
 	TrustErr string         `json:"trust_error,omitempty"`
@@ -177,11 +177,6 @@ type targetReport struct {
 	Audience string `json:"audience,omitempty"`
 }
 
-type checkReport struct {
-	OK      bool   `json:"ok"`
-	Message string `json:"message"`
-}
-
 type trustReport struct {
 	Issuer     string                `json:"issuer,omitempty"`
 	Conditions []core.TrustCondition `json:"conditions"`
@@ -192,7 +187,7 @@ func writeDoctorJSON(w io.Writer, p preflight, diagnoses []diagnosis,
 	trust *core.TrustPolicy, findings []core.Finding, trustErr error) error {
 
 	report := doctorReport{
-		Checks:   make([]checkReport, 0, len(diagnoses)),
+		Checks:   append([]diagnosis{}, diagnoses...), // [] rather than null
 		Findings: findings,
 		// Complete says whether everything that was asked for actually ran.
 		Complete: trustErr == nil,
@@ -217,9 +212,6 @@ func writeDoctorJSON(w io.Writer, p preflight, diagnoses []diagnosis,
 			Cloud:    string(p.target.Cloud()),
 			Audience: p.target.Audience(),
 		}
-	}
-	for _, d := range diagnoses {
-		report.Checks = append(report.Checks, checkReport{OK: d.ok, Message: d.message})
 	}
 	if trust != nil {
 		report.Trust = &trustReport{Issuer: trust.Issuer, Conditions: trust.Conditions}

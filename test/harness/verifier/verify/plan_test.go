@@ -16,7 +16,7 @@ const contractPlan = `{
       "name": "gcp-gce-to-aws",
       "expect": "success",
       "source_runtime": "gcp-gce",
-      "target": { "cloud": "aws", "role": "arn:aws:iam::123:role/x", "audience": "sts.amazonaws.com" },
+      "target": { "cloud": "aws", "role": "arn:aws:iam::123456789012:role/x", "audience": "sts.amazonaws.com" },
       "probe": "sts-get-caller-identity"
     },
     {
@@ -24,7 +24,7 @@ const contractPlan = `{
       "expect": "error",
       "expect_error": "ErrNoFirstClassPath",
       "source_runtime": "aws-ec2",
-      "target": { "cloud": "azure", "tenant": "t", "client_id": "c", "audience": "api://AzureADTokenExchange" }
+      "target": { "cloud": "azure", "tenant": "11111111-1111-1111-1111-111111111111", "client_id": "22222222-2222-2222-2222-222222222222", "audience": "api://AzureADTokenExchange", "scope": "https://management.azure.com/.default" }
     }
   ]
 }`
@@ -61,28 +61,28 @@ func TestLoadPlanRejectsMalformedCases(t *testing.T) {
 		{"not json", `{`, "parsing"},
 		{"no cases", `{"run_id":"r","cases":[]}`, "no cases"},
 		{"missing name", `{"cases":[{"expect":"success","source_runtime":"gcp-gce",
-			"target":{"cloud":"aws","audience":"a","role":"r"}}]}`, "name"},
+			"target":{"cloud":"aws","audience":"a","role":"arn:aws:iam::123456789012:role/x"}}]}`, "name"},
 		{"duplicate name", `{"cases":[
-			{"name":"d","expect":"success","source_runtime":"gcp-gce","target":{"cloud":"aws","audience":"a","role":"r"}},
-			{"name":"d","expect":"success","source_runtime":"gcp-gce","target":{"cloud":"aws","audience":"a","role":"r"}}]}`, "duplicate"},
+			{"name":"d","expect":"success","source_runtime":"gcp-gce","target":{"cloud":"aws","audience":"a","role":"arn:aws:iam::123456789012:role/x"}},
+			{"name":"d","expect":"success","source_runtime":"gcp-gce","target":{"cloud":"aws","audience":"a","role":"arn:aws:iam::123456789012:role/x"}}]}`, "duplicate"},
 		{"bad expect", `{"cases":[{"name":"c","expect":"maybe","source_runtime":"gcp-gce",
-			"target":{"cloud":"aws","audience":"a","role":"r"}}]}`, "expect"},
+			"target":{"cloud":"aws","audience":"a","role":"arn:aws:iam::123456789012:role/x"}}]}`, "expect"},
 		{"error without expect_error", `{"cases":[{"name":"c","expect":"error","source_runtime":"aws-ec2",
-			"target":{"cloud":"azure","audience":"a","tenant":"t","client_id":"c"}}]}`, "expect_error"},
+			"target":{"cloud":"azure","audience":"a","tenant":"11111111-1111-1111-1111-111111111111","client_id":"22222222-2222-2222-2222-222222222222","scope":"https://management.azure.com/.default"}}]}`, "expect_error"},
 		{"unknown sentinel", `{"cases":[{"name":"c","expect":"error","expect_error":"ErrNope",
-			"source_runtime":"aws-ec2","target":{"cloud":"azure","audience":"a","tenant":"t","client_id":"c"}}]}`, "unknown sentinel"},
+			"source_runtime":"aws-ec2","target":{"cloud":"azure","audience":"a","tenant":"11111111-1111-1111-1111-111111111111","client_id":"22222222-2222-2222-2222-222222222222","scope":"https://management.azure.com/.default"}}]}`, "unknown sentinel"},
 		{"unknown runtime", `{"cases":[{"name":"c","expect":"success","source_runtime":"ibm-cloud",
-			"target":{"cloud":"aws","audience":"a","role":"r"}}]}`, "source_runtime"},
+			"target":{"cloud":"aws","audience":"a","role":"arn:aws:iam::123456789012:role/x"}}]}`, "source_runtime"},
 		{"unknown cloud", `{"cases":[{"name":"c","expect":"success","source_runtime":"gcp-gce",
 			"target":{"cloud":"oracle","audience":"a"}}]}`, "cloud"},
 		{"missing audience", `{"cases":[{"name":"c","expect":"success","source_runtime":"gcp-gce",
-			"target":{"cloud":"aws","role":"r"}}]}`, "audience"},
+			"target":{"cloud":"aws","role":"arn:aws:iam::123456789012:role/x"}}]}`, "audience"},
 		{"aws target without role", `{"cases":[{"name":"c","expect":"success","source_runtime":"gcp-gce",
 			"target":{"cloud":"aws","audience":"a"}}]}`, "role"},
 		{"gcp target without pool", `{"cases":[{"name":"c","expect":"success","source_runtime":"aws-eks-irsa",
 			"target":{"cloud":"gcp","audience":"a"}}]}`, "pool"},
 		{"azure target without client id", `{"cases":[{"name":"c","expect":"success","source_runtime":"gcp-gce",
-			"target":{"cloud":"azure","audience":"a","tenant":"t"}}]}`, "client_id"},
+			"target":{"cloud":"azure","audience":"a","tenant":"11111111-1111-1111-1111-111111111111","scope":"https://management.azure.com/.default"}}]}`, "client_id"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -211,13 +211,13 @@ func TestTargetSpecToTarget(t *testing.T) {
 			core.AWSTarget{RoleARN: "arn:aws:iam::123456789012:role/x"},
 		},
 		{
-			"gcp pool key",
-			TargetSpec{Cloud: "gcp", Pool: "//iam.googleapis.com/projects/1/p1"},
+			"gcp",
+			TargetSpec{Cloud: "gcp", WorkloadIdentityPool: "//iam.googleapis.com/projects/1/p1"},
 			core.GCPTarget{WorkloadIdentityPool: "//iam.googleapis.com/projects/1/p1"},
 		},
 		{
-			"gcp provider alias",
-			TargetSpec{Cloud: "gcp", Provider: "//iam.googleapis.com/projects/1/p2", Audience: "a", Impersonate: "sa@p.iam.gserviceaccount.com"},
+			"gcp impersonation",
+			TargetSpec{Cloud: "gcp", WorkloadIdentityPool: "//iam.googleapis.com/projects/1/p2", Audience: "a", Impersonate: "sa@p.iam.gserviceaccount.com"},
 			core.GCPTarget{WorkloadIdentityPool: "//iam.googleapis.com/projects/1/p2", TokenAudience: "a", ImpersonateServiceAccount: "sa@p.iam.gserviceaccount.com"},
 		},
 		{

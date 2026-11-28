@@ -577,12 +577,11 @@ func cmdSetup(ctx context.Context, args []string) error {
 		"dry_run", opts.dryRun)
 
 	// Setup creates or updates a trust relationship, so it is audited whatever the outcome.
-	aud := newAuditor(audit.OpSetup).with(func(e *audit.Event) {
-		e.MechanismType = string(spec.Type())
-		e.TargetCloud = string(spec.TargetProvider())
-		e.Provider = string(spec.TargetProvider())
-		e.DryRun = opts.dryRun
-	})
+	aud := newAuditor(audit.OpSetup)
+	aud.event.MechanismType = string(spec.Type())
+	aud.event.TargetCloud = string(spec.TargetProvider())
+	aud.event.Provider = string(spec.TargetProvider())
+	aud.event.DryRun = opts.dryRun
 
 	outputs, err := manager.Setup(ctx, spec, core.SetupOptions{DryRun: opts.dryRun, Force: opts.force})
 	// Created but not recorded: the outputs are real and still printed, and the command then fails.
@@ -590,10 +589,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 	if err != nil && (!errors.As(err, &saveErr) || outputs == nil) {
 		return aud.finish(fmt.Errorf("setup failed: %w", err))
 	}
-	aud.with(func(e *audit.Event) {
-		e.MechanismID = outputs.Ref.ID
-		e.Provider = string(outputs.Ref.Provider)
-	})
+	aud.event.MechanismID, aud.event.Provider = outputs.Ref.ID, string(outputs.Ref.Provider)
 	_ = aud.finish(err)
 
 	if opts.dryRun {
@@ -812,13 +808,12 @@ func cmdDelete(ctx context.Context, args []string) error {
 		"id", ref.ID, "type", ref.Type, "provider", ref.Provider, "dry_run", opts.dryRun)
 
 	// Delete destroys a trust relationship.
-	aud := newAuditor(audit.OpDelete).with(func(e *audit.Event) {
-		e.MechanismID = ref.ID
-		e.MechanismType = string(ref.Type)
-		e.Provider = string(ref.Provider)
-		e.TargetCloud = string(ref.Provider)
-		e.DryRun = opts.dryRun
-	})
+	aud := newAuditor(audit.OpDelete)
+	aud.event.MechanismID = ref.ID
+	aud.event.MechanismType = string(ref.Type)
+	aud.event.Provider = string(ref.Provider)
+	aud.event.TargetCloud = string(ref.Provider)
+	aud.event.DryRun = opts.dryRun
 
 	if err := manager.Delete(ctx, *ref, core.DeleteOptions{DryRun: opts.dryRun, Force: opts.force, OwnedOnly: !opts.force}); err != nil {
 		return aud.finish(fmt.Errorf("delete failed: %w", err))

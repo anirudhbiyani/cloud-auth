@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
 	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
@@ -28,7 +27,6 @@ const (
 type AnthropicExchanger struct {
 	endpoint   string
 	httpClient *http.Client
-	backoff    time.Duration
 }
 
 // AnthropicOption configures the exchanger.
@@ -49,7 +47,6 @@ func NewAnthropicExchanger(opts ...AnthropicOption) *AnthropicExchanger {
 	e := &AnthropicExchanger{
 		endpoint:   DefaultAnthropicEndpoint,
 		httpClient: httpx.NewSTSClient(defaultExchangeTimeout),
-		backoff:    defaultBackoff,
 	}
 	for _, o := range opts {
 		o(e)
@@ -92,7 +89,7 @@ func (e *AnthropicExchanger) Exchange(ctx context.Context, tok *core.SourceToken
 	}
 
 	// One attempt, never a transport retry: the assertion is single-use (jti), so re-sending it after a lost response or a 5xx turns a transient failure into a permanent jti_reused. A retry has to start from a freshly minted proof, which is the caller's to do.
-	raw, status, err := postWithRetry(ctx, e.httpClient, 0, e.backoff, e.endpoint,
+	raw, status, err := postWithRetry(ctx, e.httpClient, 0, e.endpoint,
 		"application/json", string(encoded), "Accept", "application/json")
 	if err != nil {
 		return nil, categorize(err, annotateAnthropicError(err))

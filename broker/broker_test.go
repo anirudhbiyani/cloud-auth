@@ -154,7 +154,7 @@ func TestAnthropicTransientFailureRetriesWithAFreshProof(t *testing.T) {
 		wantOK    bool
 	}{
 		"transient": {core.ErrNetwork("503"), 2, true},
-		"refused":   {core.ErrAuth("401"), 1, false},
+		"refused":   {core.Categorize(errors.New("401"), core.ErrCategoryAuth, false), 1, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			prov := &fakeProvider{rt: &core.Runtime{Cloud: core.AWS, Federatable: true}}

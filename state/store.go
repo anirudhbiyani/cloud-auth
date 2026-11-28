@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
 )
 
 // stateDocument is the stored shape.
@@ -45,11 +46,10 @@ type Store struct {
 	objects ObjectStore
 	// maxAttempts bounds the compare-and-swap retry loop.
 	maxAttempts int
-	// backoff is the base delay between attempts.
-	backoff time.Duration
-	// sleep is injectable so tests do not spend real time.
-	sleep func(context.Context, time.Duration) error
 }
+
+// backoff is the base delay between attempts.
+const backoff = 5 * time.Millisecond
 
 // Option configures a Store.
 type Option func(*Store)
@@ -61,39 +61,16 @@ func WithMaxAttempts(n int) Option {
 
 // New builds a StateStore over an ObjectStore.
 func New(objects ObjectStore, opts ...Option) *Store {
-	s := &Store{
-		objects:     objects,
-		maxAttempts: 8,
-		backoff:     5 * time.Millisecond,
-		sleep:       sleepCtx,
-	}
+	s := &Store{objects: objects, maxAttempts: 8}
 	for _, o := range opts {
 		o(s)
 	}
 	return s
 }
 
-// sleepCtx waits for d, or until ctx is done.
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return nil
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
-}
-
 // retryDelay returns how long to wait before the next attempt.
-func (s *Store) retryDelay(attempt int) time.Duration {
-	if s.backoff <= 0 {
-		return 0
-	}
-	window := s.backoff << min(attempt, 6)
+func retryDelay(attempt int) time.Duration {
+	window := backoff << min(attempt, 6)
 	return time.Duration(rand.Int63n(int64(window) + 1)) // #nosec G404 -- load spreading, not a secret
 }
 
@@ -152,7 +129,7 @@ func (s *Store) mutate(ctx context.Context, fn func(*stateDocument) error) error
 			return fmt.Errorf("state: writing %s: %w", s.objects.Describe(), err)
 		}
 		lastErr = err
-		if err := s.sleep(ctx, s.retryDelay(attempt)); err != nil {
+		if err := httpx.Sleep(ctx, retryDelay(attempt)); err != nil {
 			return err
 		}
 	}

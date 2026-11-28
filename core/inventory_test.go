@@ -223,7 +223,7 @@ func TestBuildInventoryScoresAndResolves(t *testing.T) {
 	if !live.RenameFragile {
 		t.Error("a legacy GitHub subject should be flagged rename-fragile")
 	}
-	if live.Severity() != FindingWarning {
+	if live.Severity() != SeverityWarning {
 		t.Errorf("rename-fragile alone is a warning, got %v", live.Severity())
 	}
 
@@ -231,7 +231,7 @@ func TestBuildInventoryScoresAndResolves(t *testing.T) {
 	if dead.Liveness.State != NamespaceUnregistered {
 		t.Errorf("dead role: state = %q, want unregistered", dead.Liveness.State)
 	}
-	if dead.Severity() != FindingCritical {
+	if dead.Severity() != SeverityCritical {
 		t.Errorf("an unregistered namespace is claimable right now; severity = %v", dead.Severity())
 	}
 
@@ -254,7 +254,7 @@ func TestBuildInventoryLeavesGapRecordsUnscored(t *testing.T) {
 	if len(records) != 1 {
 		t.Fatalf("got %d records, want 1", len(records))
 	}
-	if records[0].Severity() != FindingInfo {
+	if records[0].Severity() != SeverityInfo {
 		t.Errorf("a gap scored as %v; it is missing information, not an open trust", records[0].Severity())
 	}
 	if records[0].Liveness.Detail != gap.Liveness.Detail {
@@ -289,26 +289,26 @@ func TestRecordSeverity(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		rec  TrustRecord
-		want FindingSeverity
+		want Severity
 	}{
 		{"unregistered namespace", TrustRecord{
-			Liveness: LivenessResult{State: NamespaceUnregistered}}, FindingCritical},
+			Liveness: LivenessResult{State: NamespaceUnregistered}}, SeverityCritical},
 		{"somebody else's namespace", TrustRecord{
-			Liveness: LivenessResult{State: NamespaceNotOurs}}, FindingCritical},
+			Liveness: LivenessResult{State: NamespaceNotOurs}}, SeverityCritical},
 		{"critical breadth", TrustRecord{
 			Breadth:  BreadthAssessment{Breadth: BreadthCritical},
-			Liveness: LivenessResult{State: NamespaceLive}}, FindingCritical},
+			Liveness: LivenessResult{State: NamespaceLive}}, SeverityCritical},
 		{"high breadth", TrustRecord{
 			Breadth:  BreadthAssessment{Breadth: BreadthHigh},
-			Liveness: LivenessResult{State: NamespaceLive}}, FindingWarning},
+			Liveness: LivenessResult{State: NamespaceLive}}, SeverityWarning},
 		{"rename fragile only", TrustRecord{
 			RenameFragile: true,
-			Liveness:      LivenessResult{State: NamespaceLive}}, FindingWarning},
+			Liveness:      LivenessResult{State: NamespaceLive}}, SeverityWarning},
 		{"nothing wrong", TrustRecord{
-			Liveness: LivenessResult{State: NamespaceLive}}, FindingInfo},
+			Liveness: LivenessResult{State: NamespaceLive}}, SeverityInfo},
 		// Unknown liveness is not critical on its own — it is the absence of an answer, and treating every unresolvable namespace as an emergency would bury the ones that are.
 		{"unknown liveness", TrustRecord{
-			Liveness: LivenessResult{State: NamespaceUnknown}}, FindingInfo},
+			Liveness: LivenessResult{State: NamespaceUnknown}}, SeverityInfo},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.rec.Severity(); got != tc.want {

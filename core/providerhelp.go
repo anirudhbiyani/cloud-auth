@@ -59,6 +59,20 @@ func (c *ValidationCheck) Fail(err error, remediation string) {
 	c.Evidence["error"] = err.Error()
 }
 
+// NewExistsCheck builds a critical "the resource exists" Validator. Evidence[key] records value, a failed get fails the check with remediation, and describe adds evidence from what get returned (or overrides the pass).
+func NewExistsCheck[T any](id, name, desc, remediation, key, value string, get func(context.Context) (*T, error), describe func(*T, *ValidationCheck)) Validator {
+	return NewCheckFunc(id, name, desc, SeverityCritical, func(ctx context.Context, check *ValidationCheck) {
+		check.Evidence[key] = value
+		got, err := get(ctx)
+		if err != nil {
+			check.Fail(err, remediation)
+			return
+		}
+		check.Status = CheckStatusPassed
+		describe(got, check)
+	})
+}
+
 // Slug lowercases in, replaces every character outside [a-z0-9-] with a hyphen and trims hyphens from both ends.
 func Slug(in string) string {
 	return strings.Trim(strings.Map(func(r rune) rune {
@@ -69,12 +83,9 @@ func Slug(in string) string {
 	}, strings.ToLower(in)), "-")
 }
 
-// K8sSubjectFormat is the sub claim a projected ServiceAccount token carries.
-const K8sSubjectFormat = "system:serviceaccount:%s:%s"
-
-// K8sSubject is the sub claim of the spec's ServiceAccount.
+// K8sSubject is the sub claim a projected token of the spec's ServiceAccount carries.
 func (s *K8sServiceAccountFederationSpec) K8sSubject() string {
-	return fmt.Sprintf(K8sSubjectFormat, s.Namespace, s.ServiceAccountName)
+	return fmt.Sprintf("system:serviceaccount:%s:%s", s.Namespace, s.ServiceAccountName)
 }
 
 // ClusterNameOr returns the cluster name, or fallback when none was given.

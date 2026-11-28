@@ -151,21 +151,6 @@ func TestGCPTrustPolicyErrors(t *testing.T) {
 	})
 }
 
-func TestGCPGrantedPoliciesReturnsBoundRoles(t *testing.T) {
-	p := &Provider{iamClient: &stubIAM{policy: &IAMPolicy{Bindings: []*IAMBinding{
-		{Role: "roles/storage.objectViewer", Members: []string{"serviceAccount:" + saEmail}},
-		{Role: "roles/iam.workloadIdentityUser", Members: []string{"principalSet://x"}},
-	}}}}
-	got, err := p.GrantedPolicies(context.Background(), gcpRef())
-	if err != nil {
-		t.Fatalf("GrantedPolicies: %v", err)
-	}
-	if len(got) != 2 {
-		t.Errorf("got %v, want both bound roles", got)
-	}
-}
-
 func TestGCPProviderSatisfiesInterfaces(t *testing.T) {
 	var _ core.TrustPolicySource = (*Provider)(nil)
-	var _ core.GrantedPolicySource = (*Provider)(nil)
 }

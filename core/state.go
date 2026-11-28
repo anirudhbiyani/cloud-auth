@@ -251,22 +251,13 @@ func (s *FileStateStore) Save(ctx context.Context, ref MechanismRef) error {
 	})
 }
 
-// refreshForRead re-reads the file so a read reflects other processes' writes.
-func (s *FileStateStore) refreshForRead() error {
+// Get re-reads the file first, so a read reflects other processes' writes.
+func (s *FileStateStore) Get(ctx context.Context, id string) (*MechanismRef, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.load(); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to re-read state: %w", err)
+		return nil, fmt.Errorf("failed to re-read state: %w", err)
 	}
-	return nil
-}
-
-func (s *FileStateStore) Get(ctx context.Context, id string) (*MechanismRef, error) {
-	if err := s.refreshForRead(); err != nil {
-		return nil, err
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 
 	ref, exists := s.state.Mechanisms[id]
 	if !exists {
@@ -276,11 +267,11 @@ func (s *FileStateStore) Get(ctx context.Context, id string) (*MechanismRef, err
 }
 
 func (s *FileStateStore) List(ctx context.Context, filter ListFilter) ([]MechanismRef, error) {
-	if err := s.refreshForRead(); err != nil {
-		return nil, err
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.load(); err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("failed to re-read state: %w", err)
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 
 	return filter.Apply(s.state.Mechanisms), nil
 }

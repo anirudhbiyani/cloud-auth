@@ -19,13 +19,11 @@ var (
 
 // iamPolicyDoc mirrors an IAM policy document.
 type iamPolicyDoc struct {
-	Version   string `json:"Version"`
 	Statement []struct {
 		Effect    string `json:"Effect"`
 		Principal struct {
 			Federated json.RawMessage `json:"Federated"`
 		} `json:"Principal"`
-		Action    json.RawMessage                       `json:"Action"`
 		Condition map[string]map[string]json.RawMessage `json:"Condition"`
 	} `json:"Statement"`
 }
@@ -123,19 +121,11 @@ func (p *Provider) TrustPolicy(ctx context.Context, ref core.MechanismRef) (*cor
 				values := stringOrSlice(raw)
 				switch claim {
 				// ":oaud" carries the real audience for Google, where ":aud" is mapped to the azp claim — collect both.
-				case "aud", "oaud":
-					for _, v := range values {
-						tp.Conditions = append(tp.Conditions,
-							core.TrustCondition{Operator: operator, Claim: claim, Value: v})
-						if negatedOperator(operator) {
-							continue
-						}
-						if !seenAud[v] {
-							seenAud[v] = true
-							tp.Audiences = append(tp.Audiences, v)
-						}
+				case "aud", "oaud", "sub":
+					seen, granted := seenAud, &tp.Audiences
+					if claim == "sub" {
+						seen, granted = seenSub, &tp.Subjects
 					}
-				case "sub":
 					for _, v := range values {
 						tp.Conditions = append(tp.Conditions,
 							core.TrustCondition{Operator: operator, Claim: claim, Value: v})
@@ -143,10 +133,10 @@ func (p *Provider) TrustPolicy(ctx context.Context, ref core.MechanismRef) (*cor
 						if negatedOperator(operator) {
 							continue
 						}
-						pinsSubject = true
-						if !seenSub[v] {
-							seenSub[v] = true
-							tp.Subjects = append(tp.Subjects, v)
+						pinsSubject = pinsSubject || claim == "sub"
+						if !seen[v] {
+							seen[v] = true
+							*granted = append(*granted, v)
 						}
 					}
 				default:

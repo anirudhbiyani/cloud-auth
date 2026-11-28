@@ -32,12 +32,6 @@ func newAuditor(op audit.Operation) *auditor {
 	}
 }
 
-// with mutates the pending event.
-func (a *auditor) with(fn func(*audit.Event)) *auditor {
-	fn(&a.event)
-	return a
-}
-
 // finish emits the record. Safe to call more than once; only the first counts.
 func (a *auditor) finish(err error) error {
 	if a.finished {

@@ -358,6 +358,12 @@ func NewCheck(v Validator, sev Severity) ValidationCheck {
 	}
 }
 
+// outcome finishes a check without timing it.
+func (c ValidationCheck) outcome(status CheckStatus, message, remediation string) ValidationCheck {
+	c.Status, c.Message, c.Remediation = status, message, remediation
+	return c
+}
+
 // done finishes a check with its outcome and how long it took.
 func (c ValidationCheck) done(start time.Time, status CheckStatus, message, remediation string) ValidationCheck {
 	c.Status, c.Message, c.Remediation, c.Duration = status, message, remediation, time.Since(start)

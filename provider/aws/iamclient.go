@@ -128,8 +128,6 @@ func toRole(r *iamtypes.Role) *Role {
 		ARN:                      aws.ToString(r.Arn),
 		RoleName:                 aws.ToString(r.RoleName),
 		AssumeRolePolicyDocument: doc,
-		Description:              aws.ToString(r.Description),
-		MaxSessionDuration:       int(aws.ToInt32(r.MaxSessionDuration)),
 	}
 }
 
@@ -162,11 +160,9 @@ func (c *realIAMClient) CreateRole(ctx context.Context, in *CreateRoleInput) (*R
 		return nil, fmt.Errorf("aws: empty CreateRole response for %s", in.RoleName)
 	}
 	return &Role{
-		ARN:                aws.ToString(out.Role.Arn),
-		RoleName:           aws.ToString(out.Role.RoleName),
-		Description:        aws.ToString(out.Role.Description),
-		MaxSessionDuration: int(aws.ToInt32(out.Role.MaxSessionDuration)),
-		Tags:               fromTags(out.Role.Tags),
+		ARN:      aws.ToString(out.Role.Arn),
+		RoleName: aws.ToString(out.Role.RoleName),
+		Tags:     fromTags(out.Role.Tags),
 	}, nil
 }
 
@@ -257,11 +253,9 @@ func (c *realIAMClient) GetOpenIDConnectProvider(ctx context.Context, arn string
 		return nil, err
 	}
 	return &OIDCProvider{
-		ARN:            arn,
-		URL:            aws.ToString(out.Url),
-		ClientIDList:   out.ClientIDList,
-		ThumbprintList: out.ThumbprintList,
-		Tags:           fromTags(out.Tags),
+		ARN:          arn,
+		URL:          aws.ToString(out.Url),
+		ClientIDList: out.ClientIDList,
 	}, nil
 }
 

@@ -85,18 +85,14 @@ type Role struct {
 	ARN                      string
 	RoleName                 string
 	AssumeRolePolicyDocument string
-	Description              string
-	MaxSessionDuration       int
 	Tags                     map[string]string
 }
 
 // OIDCProvider represents an AWS IAM OIDC provider.
 type OIDCProvider struct {
-	ARN            string
-	URL            string
-	ClientIDList   []string
-	ThumbprintList []string
-	Tags           map[string]string
+	ARN          string
+	URL          string
+	ClientIDList []string
 }
 
 // CreateRoleInput contains parameters for creating an IAM role.
@@ -604,14 +600,6 @@ func needsOIDCProviderResource(issuerURL string) bool {
 	return !builtInOIDCProviders[oidcConditionPrefix(issuerURL)]
 }
 
-// audienceConditionClaim returns the claim to pin the audience with.
-func audienceConditionClaim(issuerURL string) string {
-	if oidcConditionPrefix(issuerURL) == "accounts.google.com" {
-		return "oaud"
-	}
-	return "aud"
-}
-
 // buildTrustPolicy renders the role's assume-role policy document.
 func buildTrustPolicy(oidcProviderARN string, spec *core.AWSRoleTrustOIDCSpec) (map[string]interface{}, error) {
 	prefix := oidcConditionPrefix(spec.OIDCProviderURL)
@@ -622,10 +610,13 @@ func buildTrustPolicy(oidcProviderARN string, spec *core.AWSRoleTrustOIDCSpec) (
 		principal = prefix
 	}
 
+	// The claim to pin the audience with.
+	audienceClaim := ":aud"
+	if prefix == "accounts.google.com" {
+		audienceClaim = ":oaud"
+	}
 	condition := map[string]interface{}{
-		"StringEquals": map[string]string{
-			prefix + ":" + audienceConditionClaim(spec.OIDCProviderURL): spec.Audience,
-		},
+		"StringEquals": map[string]string{prefix + audienceClaim: spec.Audience},
 	}
 
 	switch {
@@ -739,31 +730,17 @@ func isNotFoundError(err error) bool {
 // Validators
 
 func roleExists(client IAMClient, roleName string) core.Validator {
-	return core.NewCheckFunc("aws_role_exists", "AWS Role Exists", "Checks if the IAM role exists", core.SeverityCritical,
-		func(ctx context.Context, check *core.ValidationCheck) {
-			check.Evidence["role_name"] = roleName
-			role, err := client.GetRole(ctx, roleName)
-			if err != nil {
-				check.Fail(err, "Create the IAM role or run setup again")
-				return
-			}
-			check.Status = core.CheckStatusPassed
-			check.Evidence["role_arn"] = role.ARN
-		})
+	return core.NewExistsCheck("aws_role_exists", "AWS Role Exists", "Checks if the IAM role exists",
+		"Create the IAM role or run setup again", "role_name", roleName,
+		func(ctx context.Context) (*Role, error) { return client.GetRole(ctx, roleName) },
+		func(role *Role, check *core.ValidationCheck) { check.Evidence["role_arn"] = role.ARN })
 }
 
 func oidcProviderExists(client IAMClient, arn string) core.Validator {
-	return core.NewCheckFunc("aws_oidc_provider_exists", "OIDC Provider Exists", "Checks if the OIDC provider exists", core.SeverityCritical,
-		func(ctx context.Context, check *core.ValidationCheck) {
-			check.Evidence["oidc_provider_arn"] = arn
-			provider, err := client.GetOpenIDConnectProvider(ctx, arn)
-			if err != nil {
-				check.Fail(err, "Create the OIDC provider or run setup again")
-				return
-			}
-			check.Status = core.CheckStatusPassed
-			check.Evidence["url"] = provider.URL
-		})
+	return core.NewExistsCheck("aws_oidc_provider_exists", "OIDC Provider Exists", "Checks if the OIDC provider exists",
+		"Create the OIDC provider or run setup again", "oidc_provider_arn", arn,
+		func(ctx context.Context) (*OIDCProvider, error) { return client.GetOpenIDConnectProvider(ctx, arn) },
+		func(provider *OIDCProvider, check *core.ValidationCheck) { check.Evidence["url"] = provider.URL })
 }
 
 func init() { core.MustRegister(New()) }

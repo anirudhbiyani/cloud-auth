@@ -25,8 +25,6 @@ const (
 type OpenAIExchanger struct {
 	endpoint   string
 	httpClient *http.Client
-	maxRetries int
-	backoff    time.Duration
 }
 
 // OpenAIOption configures the exchanger.
@@ -47,8 +45,6 @@ func NewOpenAIExchanger(opts ...OpenAIOption) *OpenAIExchanger {
 	e := &OpenAIExchanger{
 		endpoint:   DefaultOpenAIEndpoint,
 		httpClient: httpx.NewSTSClient(defaultExchangeTimeout),
-		maxRetries: defaultMaxRetries,
-		backoff:    defaultBackoff,
 	}
 	for _, o := range opts {
 		o(e)
@@ -85,7 +81,7 @@ func (e *OpenAIExchanger) Exchange(ctx context.Context, tok *core.SourceToken, t
 		return nil, fmt.Errorf("openai: encoding the exchange request: %w", err)
 	}
 
-	raw, _, err := postWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff, e.endpoint,
+	raw, _, err := postWithRetry(ctx, e.httpClient, defaultMaxRetries, e.endpoint,
 		"application/json", string(encoded), "Accept", "application/json")
 	if err != nil {
 		return nil, categorize(err, annotateOpenAIError(err))

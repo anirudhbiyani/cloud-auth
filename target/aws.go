@@ -23,7 +23,6 @@ type AWSExchanger struct {
 	endpoint   string
 	httpClient *http.Client
 	maxRetries int
-	backoff    time.Duration
 }
 
 // AWSExchangerOption configures an AWSExchanger.
@@ -41,7 +40,6 @@ func NewAWSExchanger(opts ...AWSExchangerOption) *AWSExchanger {
 		endpoint:   DefaultAWSSTSEndpoint,
 		httpClient: httpx.NewSTSClient(defaultExchangeTimeout),
 		maxRetries: defaultMaxRetries,
-		backoff:    defaultBackoff,
 	}
 	for _, o := range opts {
 		o(e)
@@ -97,7 +95,7 @@ func (e *AWSExchanger) Exchange(ctx context.Context, tok *core.SourceToken, targ
 		form.Set("DurationSeconds", strconv.Itoa(int(t.DurationSeconds)))
 	}
 
-	body, status, err := postWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff, e.endpoint,
+	body, status, err := postWithRetry(ctx, e.httpClient, e.maxRetries, e.endpoint,
 		"application/x-www-form-urlencoded", form.Encode(), "Accept", "application/xml")
 	if err != nil {
 		return nil, categorize(err, e.classify(status, err))

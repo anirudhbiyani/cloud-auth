@@ -169,8 +169,8 @@ func doWithRetry(ctx context.Context, client *http.Client, maxRetries int, backo
 }
 
 // postWithRetry POSTs body through doWithRetry; headers are extra name/value pairs.
-func postWithRetry(ctx context.Context, client *http.Client, maxRetries int, backoff time.Duration, url, contentType, body string, headers ...string) ([]byte, int, error) {
-	return doWithRetry(ctx, client, maxRetries, backoff, func() (*http.Request, error) {
+func postWithRetry(ctx context.Context, client *http.Client, maxRetries int, url, contentType, body string, headers ...string) ([]byte, int, error) {
+	return doWithRetry(ctx, client, maxRetries, defaultBackoff, func() (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
 		if err != nil {
 			return nil, err

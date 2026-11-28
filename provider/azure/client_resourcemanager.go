@@ -13,31 +13,28 @@ import (
 
 // Azure Resource Manager: user-assigned managed identities, their federated identity credentials, and role assignments.
 
-// identityResourceID builds the ARM resource id of a user-assigned identity.
-func identityResourceID(subscriptionID, resourceGroup, name string) string {
+// identityURL builds the ARM URL of a user-assigned identity, or of the sub-resource at suffix beneath it.
+func (c *restClient) identityURL(subscriptionID, resourceGroup, name, suffix string) string {
 	return fmt.Sprintf(
-		"/subscriptions/%s/resourceGroups/%s/providers/Microsoft.ManagedIdentity/userAssignedIdentities/%s",
-		url.PathEscape(subscriptionID), url.PathEscape(resourceGroup), url.PathEscape(name))
+		"%s/subscriptions/%s/resourceGroups/%s/providers/Microsoft.ManagedIdentity/userAssignedIdentities/%s%s?api-version=%s",
+		c.armURL, url.PathEscape(subscriptionID), url.PathEscape(resourceGroup), url.PathEscape(name), suffix, armIdentityAPIVersion)
 }
 
 // wireIdentity is the ARM shape of a user-assigned managed identity.
 type wireIdentity struct {
 	ID         string `json:"id,omitempty"`
 	Name       string `json:"name,omitempty"`
-	Location   string `json:"location,omitempty"`
 	Properties struct {
 		PrincipalID string `json:"principalId,omitempty"`
 		ClientID    string `json:"clientId,omitempty"`
-		TenantID    string `json:"tenantId,omitempty"`
 	} `json:"properties,omitempty"`
 }
 
 func (i *wireIdentity) toDomain(resourceGroup string) *ManagedIdentity {
 	return &ManagedIdentity{
-		ID: i.ID, Name: i.Name, Location: i.Location,
+		ID: i.ID, Name: i.Name,
 		PrincipalID:   i.Properties.PrincipalID,
 		ClientID:      i.Properties.ClientID,
-		TenantID:      i.Properties.TenantID,
 		ResourceGroup: resourceGroup,
 	}
 }
@@ -63,8 +60,7 @@ func (f *armFIC) toDomain() *FederatedIdentityCredential {
 
 // GetManagedIdentity reads a user-assigned managed identity.
 func (c *restClient) GetManagedIdentity(ctx context.Context, subscriptionID, resourceGroup, name string) (*ManagedIdentity, error) {
-	endpoint := fmt.Sprintf("%s%s?api-version=%s",
-		c.armURL, identityResourceID(subscriptionID, resourceGroup, name), armIdentityAPIVersion)
+	endpoint := c.identityURL(subscriptionID, resourceGroup, name, "")
 	var out wireIdentity
 	if err := c.do(ctx, http.MethodGet, endpoint, armScope, nil, &out, name); err != nil {
 		return nil, err
@@ -77,8 +73,7 @@ func (c *restClient) CreateManagedIdentity(ctx context.Context, subscriptionID, 
 	if location == "" {
 		return nil, fmt.Errorf("azure: location is required to create a managed identity")
 	}
-	endpoint := fmt.Sprintf("%s%s?api-version=%s",
-		c.armURL, identityResourceID(subscriptionID, resourceGroup, name), armIdentityAPIVersion)
+	endpoint := c.identityURL(subscriptionID, resourceGroup, name, "")
 	var out wireIdentity
 	body := map[string]any{"location": location}
 	if err := c.do(ctx, http.MethodPut, endpoint, armScope, body, &out, name); err != nil {
@@ -89,16 +84,13 @@ func (c *restClient) CreateManagedIdentity(ctx context.Context, subscriptionID, 
 
 // DeleteManagedIdentity deletes a user-assigned managed identity.
 func (c *restClient) DeleteManagedIdentity(ctx context.Context, subscriptionID, resourceGroup, name string) error {
-	endpoint := fmt.Sprintf("%s%s?api-version=%s",
-		c.armURL, identityResourceID(subscriptionID, resourceGroup, name), armIdentityAPIVersion)
+	endpoint := c.identityURL(subscriptionID, resourceGroup, name, "")
 	return c.do(ctx, http.MethodDelete, endpoint, armScope, nil, nil, name)
 }
 
 // GetManagedIdentityFederatedCredential reads one credential on an identity.
 func (c *restClient) GetManagedIdentityFederatedCredential(ctx context.Context, subscriptionID, resourceGroup, identityName, credentialName string) (*FederatedIdentityCredential, error) {
-	endpoint := fmt.Sprintf("%s%s/federatedIdentityCredentials/%s?api-version=%s",
-		c.armURL, identityResourceID(subscriptionID, resourceGroup, identityName),
-		url.PathEscape(credentialName), armIdentityAPIVersion)
+	endpoint := c.identityURL(subscriptionID, resourceGroup, identityName, "/federatedIdentityCredentials/"+url.PathEscape(credentialName))
 
 	var out armFIC
 	if err := c.do(ctx, http.MethodGet, endpoint, armScope, nil, &out, credentialName); err != nil {
@@ -121,9 +113,7 @@ func (c *restClient) CreateManagedIdentityFederatedCredential(ctx context.Contex
 		return nil, err
 	}
 
-	endpoint := fmt.Sprintf("%s%s/federatedIdentityCredentials/%s?api-version=%s",
-		c.armURL, identityResourceID(subscriptionID, resourceGroup, identityName),
-		url.PathEscape(cred.Name), armIdentityAPIVersion)
+	endpoint := c.identityURL(subscriptionID, resourceGroup, identityName, "/federatedIdentityCredentials/"+url.PathEscape(cred.Name))
 
 	// ARM nests the credential under "properties"; Graph does not.
 	body := map[string]any{
@@ -145,9 +135,7 @@ func (c *restClient) CreateManagedIdentityFederatedCredential(ctx context.Contex
 
 // DeleteManagedIdentityFederatedCredential removes a credential from an identity.
 func (c *restClient) DeleteManagedIdentityFederatedCredential(ctx context.Context, subscriptionID, resourceGroup, identityName, credentialName string) error {
-	endpoint := fmt.Sprintf("%s%s/federatedIdentityCredentials/%s?api-version=%s",
-		c.armURL, identityResourceID(subscriptionID, resourceGroup, identityName),
-		url.PathEscape(credentialName), armIdentityAPIVersion)
+	endpoint := c.identityURL(subscriptionID, resourceGroup, identityName, "/federatedIdentityCredentials/"+url.PathEscape(credentialName))
 	return c.do(ctx, http.MethodDelete, endpoint, armScope, nil, nil, credentialName)
 }
 
@@ -256,9 +244,7 @@ func (c *restClient) ListManagedIdentities(ctx context.Context, subscriptionID s
 
 // ListManagedIdentityFederatedCredentials lists one identity's credentials.
 func (c *restClient) ListManagedIdentityFederatedCredentials(ctx context.Context, subscriptionID, resourceGroup, identityName string) ([]*FederatedIdentityCredential, error) {
-	endpoint := fmt.Sprintf("%s%s/federatedIdentityCredentials?api-version=%s",
-		c.armURL, identityResourceID(subscriptionID, resourceGroup, identityName),
-		armIdentityAPIVersion)
+	endpoint := c.identityURL(subscriptionID, resourceGroup, identityName, "/federatedIdentityCredentials")
 
 	var page struct {
 		Value []armFIC `json:"value"`
