@@ -69,10 +69,10 @@ Setting up cross-cloud authentication typically requires:
 
 ### 📍 Current status
 
-**All four providers are wired.** AWS, GCP, Azure and HashiCorp Vault each reach
-their service on a real run. The runtime data plane
-(`doctor`, `exchange`, `exec`) is the more mature half of this project and works
-across all three clouds.
+**All five control-plane providers are wired.** AWS, GCP, Azure, HashiCorp Vault
+and Anthropic each reach their service on a real run. The runtime data plane
+(`doctor`, `exchange`, `exec`) is the more mature half of this project and
+exchanges into AWS, GCP, Azure, Anthropic and OpenAI.
 
 `--dry-run` needs no cloud credentials on any provider. That is deliberate:
 planning is what you do *before* you have them.
@@ -317,6 +317,9 @@ exchanges it at the target cloud's STS:
 | `init` | Print the target-side trust scaffold (Terraform + CLI). Print-only; never applies changes |
 | `credential-process` | Emit the AWS `credential_process` JSON contract for zero-code SDK integration |
 | `config-validate` | Lint a declarative federation config file |
+
+`cloud-auth help` lists the commands; `cloud-auth <command> --help` prints that
+command's flags, including the safety notes on the ones that widen a trust.
 
 <!-- --8<-- [end:cli] -->
 <!-- --8<-- [start:anthropic] -->
@@ -992,6 +995,10 @@ func main() {
 }
 ```
 
+The control-plane providers only manage trust. To obtain credentials at run
+time, use `broker.New().Exchange(ctx, target)`, which detects the runtime, mints
+the proof and exchanges it.
+
 <!-- --8<-- [end:library] -->
 ## ⚙️ Configuration
 
@@ -1176,7 +1183,8 @@ cloud-auth/
 
 ### Extensibility
 
-Add new providers by implementing the `Provider` interface:
+Add a runtime by implementing `SourceProvider` or `Exchanger`, and a control
+plane by implementing `LifecycleProvider` (all in `core`):
 
 ```go
 // Runtime extension points: a source that proves who the workload is,
@@ -1187,6 +1195,12 @@ type SourceProvider interface {
 }
 type Exchanger interface {
     Exchange(ctx context.Context, tok *SourceToken, target Target) (*Credentials, error)
+}
+
+// Provider identifies a control plane and what it supports.
+type Provider interface {
+    Name() Cloud
+    Capabilities() []Capability
 }
 
 // LifecycleProvider for full lifecycle management
@@ -1278,6 +1292,7 @@ Upgrading from a build before the first tagged release:
 - **Azure applications created earlier are untagged.** Setup adopts an application by display name only if it carries the `managed-by:cloud-auth` tag, so pass `--app-id` (or `--force`) once.
 - **Config and spec files are parsed strictly.** A misspelled or unknown key is now an error; run `cloud-auth config-validate` before deploying.
 - **`validate` is strict about drift.** A live trust wider than the recorded subject fails; re-run `setup` with the wider subject if it is intended.
+- **The providers under `provider/` no longer mint tokens.** Their `Generate*` methods and STS/token clients are removed; call `broker.Exchange` (or `source` + `target` directly) instead. `Provider.HasCapability` is gone too: use `slices.Contains(p.Capabilities(), c)`.
 - **GCP `service_account_roles` are not granted by setup.** It prints the `gcloud` command for each role; the provider has no project-IAM client and does not rewrite project policy.
 
 ## 📄 License
