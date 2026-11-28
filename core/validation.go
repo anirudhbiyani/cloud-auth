@@ -8,18 +8,10 @@ import (
 	"time"
 )
 
-// Validator performs validation checks on mechanisms.
 type Validator interface {
-	// ID returns the unique identifier for this validator.
 	ID() string
-
-	// Name returns a human-readable name.
 	Name() string
-
-	// Description returns what this validator checks.
 	Description() string
-
-	// Validate performs the validation check.
 	Validate(ctx context.Context, ref MechanismRef) ValidationCheck
 }
 
@@ -370,7 +362,6 @@ func (c ValidationCheck) done(start time.Time, status CheckStatus, message, reme
 	return c
 }
 
-// RunValidation executes a set of validators and returns a report.
 func RunValidation(ctx context.Context, ref MechanismRef, validators []Validator) *ValidationReport {
 	report := &ValidationReport{
 		Ref:         ref,

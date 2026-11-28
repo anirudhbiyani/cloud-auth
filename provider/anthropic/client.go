@@ -23,7 +23,6 @@ type Client struct {
 	http    *http.Client
 }
 
-// ClientOption configures a Client.
 type ClientOption func(*Client)
 
 // WithBaseURL overrides the API host. For tests.
@@ -32,7 +31,6 @@ func WithBaseURL(u string) ClientOption { return func(c *Client) { c.baseURL = u
 // WithToken sets the org:admin OAuth bearer token. Defaults to $ANTHROPIC_AUTH_TOKEN.
 func WithToken(t string) ClientOption { return func(c *Client) { c.token = t } }
 
-// WithHTTPClient overrides the HTTP client.
 func WithHTTPClient(h *http.Client) ClientOption {
 	return func(c *Client) {
 		// nil keeps the default client rather than arming a panic for the first request.
@@ -51,7 +49,6 @@ func NewClient(opts ...ClientOption) *Client {
 	return c
 }
 
-// HasToken reports whether a bearer token is configured.
 func (c *Client) HasToken() bool { return c.token != "" }
 
 // ServiceAccount is the non-human identity a federated token acts as.
@@ -160,7 +157,6 @@ func (c *Client) CreateServiceAccount(ctx context.Context, name string) (*Servic
 	return &out, err
 }
 
-// GetServiceAccount reads one service account.
 func (c *Client) GetServiceAccount(ctx context.Context, id string) (*ServiceAccount, error) {
 	var out ServiceAccount
 	err := c.do(ctx, http.MethodGet, "/v1/organizations/service_accounts/"+url.PathEscape(id), nil, &out)
@@ -184,7 +180,6 @@ func (c *Client) CreateIssuer(ctx context.Context, name, issuerURL string, jwks 
 	return &out, err
 }
 
-// GetIssuer reads one issuer.
 func (c *Client) GetIssuer(ctx context.Context, id string) (*Issuer, error) {
 	var out Issuer
 	err := c.do(ctx, http.MethodGet, "/v1/organizations/federation_issuers/"+url.PathEscape(id), nil, &out)
@@ -201,14 +196,12 @@ func (c *Client) ListRules(ctx context.Context) ([]Rule, error) {
 	return list[Rule](ctx, c, "/v1/organizations/federation_rules")
 }
 
-// CreateRule creates a federation rule.
 func (c *Client) CreateRule(ctx context.Context, r Rule) (*Rule, error) {
 	var out Rule
 	err := c.do(ctx, http.MethodPost, "/v1/organizations/federation_rules", r, &out)
 	return &out, err
 }
 
-// GetRule reads one rule.
 func (c *Client) GetRule(ctx context.Context, id string) (*Rule, error) {
 	var out Rule
 	err := c.do(ctx, http.MethodGet, "/v1/organizations/federation_rules/"+url.PathEscape(id), nil, &out)

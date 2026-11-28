@@ -21,7 +21,6 @@ type AWSRoleTrustOIDCSpec struct {
 	// OIDCProviderARN is the ARN of an existing OIDC provider.
 	OIDCProviderARN string `json:"oidc_provider_arn,omitempty" yaml:"oidc_provider_arn,omitempty"`
 
-	// OIDCProviderURL is the URL of the OIDC identity provider.
 	OIDCProviderURL string `json:"oidc_provider_url,omitempty" yaml:"oidc_provider_url,omitempty"`
 
 	// Audience is the expected audience claim in the OIDC token.
@@ -42,16 +41,13 @@ type AWSRoleTrustOIDCSpec struct {
 	// PolicyARNs are managed policy ARNs to attach to the role.
 	PolicyARNs []string `json:"policy_arns,omitempty" yaml:"policy_arns,omitempty"`
 
-	// InlinePolicy is an inline policy document to attach to the role.
 	InlinePolicy string `json:"inline_policy,omitempty" yaml:"inline_policy,omitempty"`
 
 	// MaxSessionDuration is the maximum session duration in seconds (3600-43200).
 	MaxSessionDuration int `json:"max_session_duration,omitempty" yaml:"max_session_duration,omitempty"`
 
-	// Tags are resource tags to apply.
 	Tags map[string]string `json:"tags,omitempty" yaml:"tags,omitempty"`
 
-	// Description is a description for the IAM role.
 	Description string `json:"description,omitempty" yaml:"description,omitempty"`
 
 	// PermissionsBoundary is the ARN of a permissions boundary policy.
@@ -162,25 +158,20 @@ func (s *AWSRoleTrustOIDCSpec) TargetProvider() Cloud { return AWS }
 
 // GCPWorkloadIdentityPoolSpec specifies a GCP Workload Identity Pool configuration.
 type GCPWorkloadIdentityPoolSpec struct {
-	// ProjectID is the GCP project ID.
 	ProjectID string `json:"project_id" yaml:"project_id"`
 
-	// ProjectNumber is the GCP project number.
 	ProjectNumber string `json:"project_number" yaml:"project_number"`
 
 	// PoolID is the workload identity pool ID (will be created if not exists).
 	PoolID string `json:"pool_id" yaml:"pool_id"`
 
-	// PoolDisplayName is a human-readable name for the pool.
 	PoolDisplayName string `json:"pool_display_name,omitempty" yaml:"pool_display_name,omitempty"`
 
 	// ProviderID is the identity provider ID within the pool.
 	ProviderID string `json:"provider_id" yaml:"provider_id"`
 
-	// ProviderDisplayName is a human-readable name for the provider.
 	ProviderDisplayName string `json:"provider_display_name,omitempty" yaml:"provider_display_name,omitempty"`
 
-	// ProviderType specifies the external identity provider type.
 	ProviderType string `json:"provider_type" yaml:"provider_type"`
 
 	// AWSAccountID is required when ProviderType is "aws".
@@ -311,10 +302,8 @@ func (s *GCPWorkloadIdentityPoolSpec) TargetProvider() Cloud { return GCP }
 
 // AzureFederatedCredentialSpec specifies an Azure federated identity credential.
 type AzureFederatedCredentialSpec struct {
-	// TenantID is the Azure AD tenant ID.
 	TenantID string `json:"tenant_id" yaml:"tenant_id"`
 
-	// SubscriptionID is the Azure subscription ID.
 	SubscriptionID string `json:"subscription_id,omitempty" yaml:"subscription_id,omitempty"`
 
 	// ResourceGroup is the resource group for managed identity (if applicable).
@@ -335,7 +324,6 @@ type AzureFederatedCredentialSpec struct {
 	// CreateManagedIdentity if true, creates the managed identity if it doesn't exist.
 	CreateManagedIdentity bool `json:"create_managed_identity,omitempty" yaml:"create_managed_identity,omitempty"`
 
-	// FederatedCredentialName is the name of the federated credential.
 	FederatedCredentialName string `json:"federated_credential_name" yaml:"federated_credential_name"`
 
 	// Issuer is the OIDC issuer URL of the external identity provider.
@@ -354,12 +342,10 @@ type AzureFederatedCredentialSpec struct {
 	Source Cloud `json:"source" yaml:"source"`
 }
 
-// AzureRoleAssignment specifies an Azure RBAC role assignment.
 type AzureRoleAssignment struct {
 	// RoleDefinitionID is the role definition ID or built-in role name.
 	RoleDefinitionID string `json:"role_definition_id" yaml:"role_definition_id"`
 
-	// Scope is the scope of the role assignment.
 	Scope string `json:"scope" yaml:"scope"`
 }
 
@@ -416,16 +402,13 @@ type K8sServiceAccountFederationSpec struct {
 	// ClusterName is a friendly name for the Kubernetes cluster.
 	ClusterName string `json:"cluster_name" yaml:"cluster_name"`
 
-	// Namespace is the Kubernetes namespace for the ServiceAccount.
 	Namespace string `json:"namespace" yaml:"namespace"`
 
-	// ServiceAccountName is the Kubernetes ServiceAccount name.
 	ServiceAccountName string `json:"service_account_name" yaml:"service_account_name"`
 
 	// CreateServiceAccount if true, creates the K8s ServiceAccount.
 	CreateServiceAccount bool `json:"create_service_account,omitempty" yaml:"create_service_account,omitempty"`
 
-	// OIDCIssuerURL is the cluster's OIDC issuer URL.
 	OIDCIssuerURL string `json:"oidc_issuer_url" yaml:"oidc_issuer_url"`
 
 	// TargetCloud specifies which cloud provider to federate with.
@@ -441,7 +424,6 @@ type K8sServiceAccountFederationSpec struct {
 	AzureConfig *K8sToAzureConfig `json:"azure_config,omitempty" yaml:"azure_config,omitempty"`
 }
 
-// K8sToAWSConfig contains AWS-specific configuration for K8s federation.
 type K8sToAWSConfig struct {
 	RoleName   string            `json:"role_name" yaml:"role_name"`
 	AccountID  string            `json:"account_id" yaml:"account_id"`
@@ -449,7 +431,6 @@ type K8sToAWSConfig struct {
 	Tags       map[string]string `json:"tags,omitempty" yaml:"tags,omitempty"`
 }
 
-// K8sToGCPConfig contains GCP-specific configuration for K8s federation.
 type K8sToGCPConfig struct {
 	ProjectID           string   `json:"project_id" yaml:"project_id"`
 	ProjectNumber       string   `json:"project_number" yaml:"project_number"`
@@ -457,7 +438,6 @@ type K8sToGCPConfig struct {
 	Roles               []string `json:"roles,omitempty" yaml:"roles,omitempty"`
 }
 
-// K8sToAzureConfig contains Azure-specific configuration for K8s federation.
 type K8sToAzureConfig struct {
 	TenantID        string                `json:"tenant_id" yaml:"tenant_id"`
 	SubscriptionID  string                `json:"subscription_id" yaml:"subscription_id"`
@@ -548,25 +528,20 @@ func matchFormat(re *regexp.Regexp, what, v string) error {
 	return nil
 }
 
-// ValidateAWSAccountID validates an AWS account ID format.
 func ValidateAWSAccountID(id string) error {
 	return matchFormat(awsAccountIDRegex, "AWS account ID", id)
 }
 
-// ValidateAWSRoleARN validates an AWS IAM role ARN format.
 func ValidateAWSRoleARN(arn string) error { return matchFormat(awsARNRegex, "AWS role ARN", arn) }
 
-// ValidateGCPProjectID validates a GCP project ID format.
 func ValidateGCPProjectID(id string) error {
 	return matchFormat(gcpProjectIDRegex, "GCP project ID", id)
 }
 
-// ValidateGCPServiceAccountEmail validates a GCP service account email format.
 func ValidateGCPServiceAccountEmail(email string) error {
 	return matchFormat(gcpSAEmailRegex, "GCP service account email", email)
 }
 
-// ValidateAzureUUID validates an Azure UUID format.
 func ValidateAzureUUID(id string) error { return matchFormat(azureUUIDRegex, "Azure UUID", id) }
 
 // ValidateURL validates that a string is a valid HTTPS URL.

@@ -19,7 +19,6 @@ import (
 	"github.com/anirudhbiyani/cloud-auth/core"
 )
 
-// Provider implements core.LifecycleProvider for GCP.
 type Provider struct {
 	mu        sync.Mutex
 	iamClient IAMClient
@@ -61,25 +60,20 @@ func (p *Provider) resolve(ctx context.Context, needWIF, needIAM bool) error {
 
 // IAMClient abstracts GCP IAM operations for testing.
 type IAMClient interface {
-	// Service Account operations
 	GetServiceAccount(ctx context.Context, name string) (*ServiceAccount, error)
 	CreateServiceAccount(ctx context.Context, projectID, accountID, displayName string) (*ServiceAccount, error)
 
-	// IAM Policy operations
 	GetIAMPolicy(ctx context.Context, resource string) (*IAMPolicy, error)
 	SetIAMPolicy(ctx context.Context, resource string, policy *IAMPolicy) error
 }
 
-// WorkloadIdentityClient abstracts GCP Workload Identity operations.
 type WorkloadIdentityClient interface {
-	// Pool operations
 	GetWorkloadIdentityPool(ctx context.Context, name string) (*WorkloadIdentityPool, error)
 	// ListWorkloadIdentityPoolProviders enumerates the providers in one pool.
 	ListWorkloadIdentityPoolProviders(ctx context.Context, parent string) ([]*WorkloadIdentityPoolProvider, error)
 	CreateWorkloadIdentityPool(ctx context.Context, parent, poolID string, pool *WorkloadIdentityPool) (*WorkloadIdentityPool, error)
 	DeleteWorkloadIdentityPool(ctx context.Context, name string) error
 
-	// Provider operations
 	GetWorkloadIdentityPoolProvider(ctx context.Context, name string) (*WorkloadIdentityPoolProvider, error)
 	CreateWorkloadIdentityPoolProvider(ctx context.Context, parent, providerID string, provider *WorkloadIdentityPoolProvider) (*WorkloadIdentityPoolProvider, error)
 	DeleteWorkloadIdentityPoolProvider(ctx context.Context, name string) error
@@ -87,7 +81,6 @@ type WorkloadIdentityClient interface {
 
 // The types below are both the SDK's view of a resource and its IAM API wire shape.
 
-// ServiceAccount represents a GCP service account.
 type ServiceAccount struct {
 	Name        string `json:"name,omitempty"`
 	ProjectID   string `json:"projectId,omitempty"`
@@ -96,28 +89,24 @@ type ServiceAccount struct {
 	DisplayName string `json:"displayName,omitempty"`
 }
 
-// IAMPolicy represents a GCP IAM policy.
 type IAMPolicy struct {
 	Version  int           `json:"version,omitempty"`
 	Etag     string        `json:"etag,omitempty"`
 	Bindings []*IAMBinding `json:"bindings,omitempty"`
 }
 
-// IAMBinding represents a binding in an IAM policy.
 type IAMBinding struct {
 	Role      string        `json:"role"`
 	Members   []string      `json:"members,omitempty"`
 	Condition *IAMCondition `json:"condition,omitempty"`
 }
 
-// IAMCondition represents a condition in an IAM binding.
 type IAMCondition struct {
 	Title       string `json:"title,omitempty"`
 	Description string `json:"description,omitempty"`
 	Expression  string `json:"expression"`
 }
 
-// WorkloadIdentityPool represents a GCP Workload Identity Pool.
 type WorkloadIdentityPool struct {
 	Name        string `json:"name,omitempty"`
 	DisplayName string `json:"displayName,omitempty"`
@@ -126,7 +115,6 @@ type WorkloadIdentityPool struct {
 	Disabled    bool   `json:"disabled,omitempty"`
 }
 
-// WorkloadIdentityPoolProvider represents a provider in a Workload Identity Pool.
 type WorkloadIdentityPoolProvider struct {
 	Name               string            `json:"name,omitempty"`
 	DisplayName        string            `json:"displayName,omitempty"`
@@ -136,38 +124,29 @@ type WorkloadIdentityPoolProvider struct {
 	AttributeMapping   map[string]string `json:"attributeMapping,omitempty"`
 	AttributeCondition string            `json:"attributeCondition,omitempty"`
 
-	// AWS-specific
-	AWS *AWSProviderConfig `json:"aws,omitempty"`
-
-	// OIDC-specific
+	AWS  *AWSProviderConfig  `json:"aws,omitempty"`
 	OIDC *OIDCProviderConfig `json:"oidc,omitempty"`
 }
 
-// AWSProviderConfig contains AWS-specific provider configuration.
 type AWSProviderConfig struct {
 	AccountID string `json:"accountId,omitempty"`
 }
 
-// OIDCProviderConfig contains OIDC-specific provider configuration.
 type OIDCProviderConfig struct {
 	IssuerURI        string   `json:"issuerUri,omitempty"`
 	AllowedAudiences []string `json:"allowedAudiences,omitempty"`
 }
 
-// ProviderOption configures the Provider.
 type ProviderOption func(*Provider)
 
-// WithIAMClient sets the IAM client.
 func WithIAMClient(client IAMClient) ProviderOption {
 	return func(p *Provider) { p.iamClient = client }
 }
 
-// WithWorkloadIdentityClient sets the Workload Identity client.
 func WithWorkloadIdentityClient(client WorkloadIdentityClient) ProviderOption {
 	return func(p *Provider) { p.wifClient = client }
 }
 
-// New creates a new GCP provider.
 func New(opts ...ProviderOption) *Provider {
 	p := &Provider{}
 	for _, opt := range opts {
@@ -176,10 +155,8 @@ func New(opts ...ProviderOption) *Provider {
 	return p
 }
 
-// Name implements core.Provider.
 func (p *Provider) Name() core.Cloud { return core.GCP }
 
-// Capabilities implements core.Provider.
 func (p *Provider) Capabilities() []core.Capability { return core.LifecycleCapabilities() }
 
 // requireClients reports whether this provider can talk to GCP at all.
@@ -194,7 +171,6 @@ func (p *Provider) requireClients(ctx context.Context, needWIF, needIAM bool) er
 	return nil
 }
 
-// Setup implements core.LifecycleProvider.
 func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core.SetupOptions) (*core.Outputs, error) {
 	switch s := spec.(type) {
 	case *core.GCPWorkloadIdentityPoolSpec:
@@ -270,7 +246,6 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 			if diff := providerMismatch(live, spec); diff != "" {
 				return nil, core.ErrValidation("workload identity provider already exists and differs from the spec: "+diff).
 					WithProvider(core.GCP).
-					WithResource("workload-identity-provider", providerName).
 					WithDetail("hint", "choose a different provider id (for Kubernetes, set a distinct cluster name), or pass Force to reuse the existing provider unchanged")
 			}
 		}
@@ -448,7 +423,6 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 	}, nil
 }
 
-// Validate implements core.LifecycleProvider.
 func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts core.ValidateOptions) (*core.ValidationReport, error) {
 	if err := p.requireClients(ctx, true, true); err != nil {
 		return nil, err
@@ -509,7 +483,6 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 	return core.RunValidation(ctx, ref, validators), nil
 }
 
-// Delete implements core.LifecycleProvider.
 func (p *Provider) Delete(ctx context.Context, ref core.MechanismRef, opts core.DeleteOptions) error {
 	switch ref.Type {
 	case core.MechanismGCPWorkloadIdentityPool:

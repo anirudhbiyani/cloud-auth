@@ -88,7 +88,6 @@ func (c *restClient) DeleteManagedIdentity(ctx context.Context, subscriptionID, 
 	return c.do(ctx, http.MethodDelete, endpoint, armScope, nil, nil, name)
 }
 
-// GetManagedIdentityFederatedCredential reads one credential on an identity.
 func (c *restClient) GetManagedIdentityFederatedCredential(ctx context.Context, subscriptionID, resourceGroup, identityName, credentialName string) (*FederatedIdentityCredential, error) {
 	endpoint := c.identityURL(subscriptionID, resourceGroup, identityName, "/federatedIdentityCredentials/"+url.PathEscape(credentialName))
 
@@ -99,7 +98,6 @@ func (c *restClient) GetManagedIdentityFederatedCredential(ctx context.Context, 
 	return out.toDomain(), nil
 }
 
-// CreateManagedIdentityFederatedCredential adds a credential to an identity.
 func (c *restClient) CreateManagedIdentityFederatedCredential(ctx context.Context, subscriptionID, resourceGroup, identityName string, cred *FederatedIdentityCredential) (*FederatedIdentityCredential, error) {
 	if err := validateFIC(cred); err != nil {
 		return nil, err
@@ -133,13 +131,11 @@ func (c *restClient) CreateManagedIdentityFederatedCredential(ctx context.Contex
 	}, nil
 }
 
-// DeleteManagedIdentityFederatedCredential removes a credential from an identity.
 func (c *restClient) DeleteManagedIdentityFederatedCredential(ctx context.Context, subscriptionID, resourceGroup, identityName, credentialName string) error {
 	endpoint := c.identityURL(subscriptionID, resourceGroup, identityName, "/federatedIdentityCredentials/"+url.PathEscape(credentialName))
 	return c.do(ctx, http.MethodDelete, endpoint, armScope, nil, nil, credentialName)
 }
 
-// CreateRoleAssignment grants a role at a scope.
 func (c *restClient) CreateRoleAssignment(ctx context.Context, scope, roleDefinitionID, principalID string) error {
 	if scope == "" || roleDefinitionID == "" || principalID == "" {
 		return fmt.Errorf("azure: scope, role definition and principal are required")
@@ -165,7 +161,6 @@ func (c *restClient) CreateRoleAssignment(ctx context.Context, scope, roleDefini
 	return err
 }
 
-// DeleteRoleAssignment removes a role assignment.
 func (c *restClient) DeleteRoleAssignment(ctx context.Context, scope, roleAssignmentID string) error {
 	endpoint := fmt.Sprintf("%s/%s/providers/Microsoft.Authorization/roleAssignments/%s?api-version=%s",
 		c.armURL, trimLeadingSlash(scope), url.PathEscape(roleAssignmentID), armRoleAPIVersion)
@@ -209,7 +204,6 @@ func (c *restClient) ListRoleAssignments(ctx context.Context, scope, principalID
 // trimLeadingSlash normalizes an ARM scope so it can be joined to the base URL without producing a double slash, which ARM answers with a confusing 400.
 func trimLeadingSlash(scope string) string { return strings.TrimLeft(scope, "/") }
 
-// ListManagedIdentityFederatedCredentials lists one identity's credentials.
 func (c *restClient) ListManagedIdentityFederatedCredentials(ctx context.Context, subscriptionID, resourceGroup, identityName string) ([]*FederatedIdentityCredential, error) {
 	endpoint := c.identityURL(subscriptionID, resourceGroup, identityName, "/federatedIdentityCredentials")
 

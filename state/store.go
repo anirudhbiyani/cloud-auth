@@ -51,7 +51,6 @@ type Store struct {
 // backoff is the base delay between attempts.
 const backoff = 5 * time.Millisecond
 
-// Option configures a Store.
 type Option func(*Store)
 
 // WithMaxAttempts overrides the compare-and-swap retry budget.
@@ -59,7 +58,6 @@ func WithMaxAttempts(n int) Option {
 	return func(s *Store) { s.maxAttempts = n }
 }
 
-// New builds a StateStore over an ObjectStore.
 func New(objects ObjectStore, opts ...Option) *Store {
 	s := &Store{objects: objects, maxAttempts: 8}
 	for _, o := range opts {
@@ -68,7 +66,6 @@ func New(objects ObjectStore, opts ...Option) *Store {
 	return s
 }
 
-// retryDelay returns how long to wait before the next attempt.
 func retryDelay(attempt int) time.Duration {
 	window := backoff << min(attempt, 6)
 	return time.Duration(rand.Int63n(int64(window) + 1)) // #nosec G404 -- load spreading, not a secret
@@ -137,7 +134,6 @@ func (s *Store) mutate(ctx context.Context, fn func(*stateDocument) error) error
 		s.objects.Describe(), s.maxAttempts, lastErr)
 }
 
-// Save stores a mechanism reference.
 func (s *Store) Save(ctx context.Context, ref core.MechanismRef) error {
 	if ref.ID == "" {
 		return fmt.Errorf("state: cannot save a mechanism with no ID")
@@ -148,7 +144,6 @@ func (s *Store) Save(ctx context.Context, ref core.MechanismRef) error {
 	})
 }
 
-// Get retrieves a mechanism reference by ID.
 func (s *Store) Get(ctx context.Context, id string) (*core.MechanismRef, error) {
 	doc, _, err := s.read(ctx)
 	if err != nil {
@@ -161,7 +156,6 @@ func (s *Store) Get(ctx context.Context, id string) (*core.MechanismRef, error) 
 	return &ref, nil
 }
 
-// List returns stored mechanisms matching the filter.
 func (s *Store) List(ctx context.Context, filter core.ListFilter) ([]core.MechanismRef, error) {
 	doc, _, err := s.read(ctx)
 	if err != nil {
@@ -171,7 +165,6 @@ func (s *Store) List(ctx context.Context, filter core.ListFilter) ([]core.Mechan
 	return filter.Apply(doc.Mechanisms), nil
 }
 
-// Delete removes a mechanism reference.
 func (s *Store) Delete(ctx context.Context, id string) error {
 	return s.mutate(ctx, func(doc *stateDocument) error {
 		if _, ok := doc.Mechanisms[id]; !ok {
@@ -182,8 +175,6 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	})
 }
 
-// Describe names the backing location.
 func (s *Store) Describe() string { return s.objects.Describe() }
 
-// compile-time check.
 var _ core.StateStore = (*Store)(nil)

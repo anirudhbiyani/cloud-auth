@@ -5,11 +5,15 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
+
+	"github.com/anirudhbiyani/cloud-auth/core"
 )
 
-// Exit codes.
 const (
 	exitError           = 1
 	exitValidationError = 2
@@ -18,20 +22,28 @@ const (
 // validationFailure marks a validation outcome, as opposed to an operational failure.
 type validationFailure struct{ error }
 
-// errValidationFailed wraps err as a validation failure.
 func errValidationFailed(err error) error { return validationFailure{err} }
 
 // Main runs the CLI with os.Args and exits. The arguments are the build metadata the binary was linked with.
 func Main(v, c, d string) {
 	version, commit, buildDate = v, c, d
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		printError(os.Stderr, err)
 
 		var vf validationFailure
 		if errors.As(err, &vf) {
 			os.Exit(exitValidationError)
 		}
 		os.Exit(exitError)
+	}
+}
+
+// printError writes the error line, then the details (hints) its CloudAuthErrors carry, one per line in key order.
+func printError(w io.Writer, err error) {
+	fmt.Fprintf(w, "Error: %v\n", err)
+	details := core.DetailsOf(err)
+	for _, k := range slices.Sorted(maps.Keys(details)) {
+		fmt.Fprintf(w, "  %s: %s\n", k, details[k])
 	}
 }
 

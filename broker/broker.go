@@ -19,7 +19,6 @@ type Broker struct {
 	retryDelay time.Duration
 }
 
-// Option configures a Broker.
 type Option func(*Broker)
 
 // WithRegistry overrides the source-detection registry.

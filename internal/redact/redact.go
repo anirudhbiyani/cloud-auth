@@ -58,7 +58,6 @@ type Scrubber struct {
 	literals []string
 }
 
-// NewScrubber returns an empty Scrubber.
 func NewScrubber() *Scrubber { return &Scrubber{} }
 
 // AddSecret registers an exact value that must never appear in output.

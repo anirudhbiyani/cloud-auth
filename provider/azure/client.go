@@ -103,7 +103,6 @@ type restClient struct {
 	sleep func(context.Context, time.Duration) error
 }
 
-// ClientOption configures the REST client.
 type ClientOption func(*restClient)
 
 // WithCredential overrides credential resolution, skipping DefaultAzureCredential.

@@ -25,7 +25,6 @@ type AWSExchanger struct {
 	maxRetries int
 }
 
-// AWSExchangerOption configures an AWSExchanger.
 type AWSExchangerOption func(*AWSExchanger)
 
 func WithAWSEndpoint(u string) AWSExchangerOption { return func(e *AWSExchanger) { e.endpoint = u } }
@@ -34,7 +33,6 @@ func WithAWSHTTPClient(h *http.Client) AWSExchangerOption {
 }
 func WithAWSMaxRetries(n int) AWSExchangerOption { return func(e *AWSExchanger) { e.maxRetries = n } }
 
-// NewAWSExchanger builds an AWSExchanger with defaults.
 func NewAWSExchanger(opts ...AWSExchangerOption) *AWSExchanger {
 	e := &AWSExchanger{
 		endpoint:   DefaultAWSSTSEndpoint,

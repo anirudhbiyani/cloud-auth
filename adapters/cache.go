@@ -39,7 +39,6 @@ type credCache struct {
 	skew time.Duration
 }
 
-// Option configures an adapter.
 type Option func(*credCache)
 
 // WithClock sets the clock used for cache expiry (defaults to system clock).
@@ -54,7 +53,6 @@ func withJitter(d time.Duration) Option { return func(x *credCache) { x.jitter =
 // withErrorTTL sets how long a fetch failure is remembered before another attempt is made.
 func withErrorTTL(d time.Duration) Option { return func(x *credCache) { x.errorTTL = d } }
 
-// newCredCache builds a cache around fetch.
 func newCredCache(fetch func(context.Context) (*core.Credentials, error), opts ...Option) *credCache {
 	c := &credCache{
 		fetch:        fetch,
@@ -128,7 +126,6 @@ func (c *credCache) serveLocked(now time.Time) *core.Credentials {
 	return &cp
 }
 
-// Invalidate drops the cached credentials.
 func (c *credCache) Invalidate() {
 	c.mu.Lock()
 	defer c.mu.Unlock()

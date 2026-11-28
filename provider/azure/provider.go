@@ -14,7 +14,6 @@ import (
 	"github.com/anirudhbiyani/cloud-auth/core"
 )
 
-// Provider implements core.LifecycleProvider for Azure.
 type Provider struct {
 	mu          sync.Mutex
 	graphClient GraphClient
@@ -54,9 +53,7 @@ func (p *Provider) resolve(ctx context.Context, needGraph, needARM bool) error {
 	return nil
 }
 
-// GraphClient abstracts Microsoft Graph API operations.
 type GraphClient interface {
-	// Application operations
 	GetApplication(ctx context.Context, id string) (*Application, error)
 	CreateApplication(ctx context.Context, app *Application) (*Application, error)
 	DeleteApplication(ctx context.Context, id string) error
@@ -66,29 +63,23 @@ type GraphClient interface {
 	// FindServicePrincipalByAppID returns nil, nil when the application has no service principal.
 	FindServicePrincipalByAppID(ctx context.Context, appID string) (*ServicePrincipal, error)
 
-	// Federated Identity Credential operations
 	GetFederatedIdentityCredential(ctx context.Context, appID, credentialID string) (*FederatedIdentityCredential, error)
 	CreateFederatedIdentityCredential(ctx context.Context, appID string, cred *FederatedIdentityCredential) (*FederatedIdentityCredential, error)
 	DeleteFederatedIdentityCredential(ctx context.Context, appID, credentialID string) error
 	ListFederatedIdentityCredentials(ctx context.Context, appID string) ([]*FederatedIdentityCredential, error)
 }
 
-// ARMClient abstracts Azure Resource Manager operations.
 type ARMClient interface {
-	// Managed Identity operations
 	GetManagedIdentity(ctx context.Context, subscriptionID, resourceGroup, name string) (*ManagedIdentity, error)
 	CreateManagedIdentity(ctx context.Context, subscriptionID, resourceGroup, name, location string) (*ManagedIdentity, error)
 	DeleteManagedIdentity(ctx context.Context, subscriptionID, resourceGroup, name string) error
 
-	// Role Assignment operations
 	CreateRoleAssignment(ctx context.Context, scope, roleDefinitionID, principalID string) error
 	DeleteRoleAssignment(ctx context.Context, scope, roleAssignmentID string) error
 	ListRoleAssignments(ctx context.Context, scope, principalID string) ([]*RoleAssignment, error)
 
-	// ListManagedIdentityFederatedCredentials lists one identity's credentials.
 	ListManagedIdentityFederatedCredentials(ctx context.Context, subscriptionID, resourceGroup, identityName string) ([]*FederatedIdentityCredential, error)
 
-	// Federated Credential for Managed Identity
 	GetManagedIdentityFederatedCredential(ctx context.Context, subscriptionID, resourceGroup, identityName, credentialName string) (*FederatedIdentityCredential, error)
 	CreateManagedIdentityFederatedCredential(ctx context.Context, subscriptionID, resourceGroup, identityName string, cred *FederatedIdentityCredential) (*FederatedIdentityCredential, error)
 	DeleteManagedIdentityFederatedCredential(ctx context.Context, subscriptionID, resourceGroup, identityName, credentialName string) error
@@ -104,13 +95,11 @@ type Application struct {
 	Tags []string `json:"tags,omitempty"`
 }
 
-// ServicePrincipal represents an Azure AD service principal.
 type ServicePrincipal struct {
 	ID    string `json:"id"`
 	AppID string `json:"appId"`
 }
 
-// FederatedIdentityCredential represents a federated identity credential.
 type FederatedIdentityCredential struct {
 	ID          string   `json:"id,omitempty"`
 	Name        string   `json:"name,omitempty"`
@@ -120,7 +109,6 @@ type FederatedIdentityCredential struct {
 	Description string   `json:"description,omitempty"`
 }
 
-// ManagedIdentity represents an Azure managed identity.
 type ManagedIdentity struct {
 	ID            string
 	Name          string
@@ -129,7 +117,6 @@ type ManagedIdentity struct {
 	ResourceGroup string
 }
 
-// RoleAssignment represents an Azure RBAC role assignment.
 type RoleAssignment struct {
 	ID               string
 	RoleDefinitionID string
@@ -137,20 +124,16 @@ type RoleAssignment struct {
 	Scope            string
 }
 
-// ProviderOption configures the Provider.
 type ProviderOption func(*Provider)
 
-// WithGraphClient sets the Graph client.
 func WithGraphClient(client GraphClient) ProviderOption {
 	return func(p *Provider) { p.graphClient = client }
 }
 
-// WithARMClient sets the ARM client.
 func WithARMClient(client ARMClient) ProviderOption {
 	return func(p *Provider) { p.armClient = client }
 }
 
-// New creates a new Azure provider.
 func New(opts ...ProviderOption) *Provider {
 	p := &Provider{}
 	for _, opt := range opts {
@@ -159,10 +142,8 @@ func New(opts ...ProviderOption) *Provider {
 	return p
 }
 
-// Name implements core.Provider.
 func (p *Provider) Name() core.Cloud { return core.Azure }
 
-// Capabilities implements core.Provider.
 func (p *Provider) Capabilities() []core.Capability { return core.LifecycleCapabilities() }
 
 // requireClients reports whether this provider can talk to Azure at all.
@@ -177,7 +158,6 @@ func (p *Provider) requireClients(ctx context.Context, needGraph, needARM bool) 
 	return nil
 }
 
-// Setup implements core.LifecycleProvider.
 func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core.SetupOptions) (*core.Outputs, error) {
 	// Which clients a run needs depends on the path it takes (Graph for an app registration, ARM for a managed identity or any role assignment); each path asks for its own.
 	switch s := spec.(type) {
@@ -231,7 +211,6 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 			// The previous fallback assigned spec.ApplicationID to BOTH ids.
 			return nil, core.ErrValidation("cannot resolve the application's object id without a Graph client").
 				WithProvider(core.Azure).
-				WithResource("application", spec.ApplicationID).
 				WithDetail("hint", "Pass azure.WithGraphClient, or use --dry-run")
 		}
 		app, err := p.graphClient.GetApplication(ctx, spec.ApplicationID)
@@ -241,8 +220,7 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 		appID = app.AppID
 		appObjectID = app.ID
 		if appObjectID == "" {
-			return nil, core.ErrInternal("Graph returned an application with no object id").
-				WithResource("application", spec.ApplicationID)
+			return nil, core.ErrInternal("Graph returned an application with no object id")
 		}
 	} else if spec.ApplicationDisplayName != "" {
 		// Reuse an application of that name if there is exactly one: display names are not unique in Entra, and creating unconditionally made every re-run add another registration.
@@ -257,7 +235,7 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 		if existing != nil && !slices.Contains(existing.Tags, cloudAuthAppTag) && !opts.Force {
 			return nil, core.ErrValidation(fmt.Sprintf(
 				"an application named %q already exists but was not created by cloud-auth", spec.ApplicationDisplayName)).
-				WithProvider(core.Azure).WithResource("application", existing.ID).
+				WithProvider(core.Azure).
 				WithDetail("hint", "pass its application id (--app-id) to use it deliberately, choose another display name, or pass Force")
 		}
 		if existing != nil {
@@ -322,7 +300,7 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 					if diff := credentialMismatch(c, spec); diff != "" && !opts.Force {
 						return nil, core.ErrValidation(fmt.Sprintf(
 							"federated credential %q already exists and differs from the spec: %s", c.Name, diff)).
-							WithProvider(core.Azure).WithResource("federated-identity-credential", c.ID).
+							WithProvider(core.Azure).
 							WithDetail("hint", "choose a different federated credential name, or delete the existing one")
 					}
 					resourceIDs["federated_credential_id"] = c.ID
@@ -418,7 +396,7 @@ func (p *Provider) setupManagedIdentityFederated(ctx context.Context, spec *core
 			identityExists = true
 		case isNotFoundError(err):
 		default:
-			return nil, permErr("could not determine whether the managed identity exists", err).WithResource("managed-identity", spec.ManagedIdentityName)
+			return nil, permErr("could not determine whether the managed identity exists", err)
 		}
 	}
 
@@ -480,7 +458,6 @@ func (p *Provider) setupManagedIdentityFederated(ctx context.Context, spec *core
 	return federatedOutputs(resourceIDs, spec, opts, createdIdentity, planned, "client_id", instructions), nil
 }
 
-// Validate implements core.LifecycleProvider.
 func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts core.ValidateOptions) (*core.ValidationReport, error) {
 	if err := p.requireClients(ctx, ref.ResourceIDs["app_object_id"] != "", ref.ResourceIDs["identity_name"] != ""); err != nil {
 		return nil, err
@@ -541,7 +518,6 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 	return core.RunValidation(ctx, ref, validators), nil
 }
 
-// Delete implements core.LifecycleProvider.
 func (p *Provider) Delete(ctx context.Context, ref core.MechanismRef, opts core.DeleteOptions) error {
 	if opts.DryRun {
 		return nil
@@ -566,7 +542,6 @@ func (p *Provider) Delete(ctx context.Context, ref core.MechanismRef, opts core.
 				}
 			}
 
-			// Delete application if owned
 			if ref.Owned {
 				if err := p.graphClient.DeleteApplication(ctx, appID); err != nil && !isNotFoundError(err) {
 					return permErr("failed to delete application", err)
@@ -574,7 +549,6 @@ func (p *Provider) Delete(ctx context.Context, ref core.MechanismRef, opts core.
 			}
 		}
 
-		// For managed identity
 		if identityName := ref.ResourceIDs["identity_name"]; identityName != "" {
 			credName := ref.ResourceIDs["federated_credential_name"]
 			if credName == "" {
@@ -592,7 +566,6 @@ func (p *Provider) Delete(ctx context.Context, ref core.MechanismRef, opts core.
 				}
 			}
 
-			// Delete managed identity if owned
 			if ref.Owned {
 				err := p.armClient.DeleteManagedIdentity(ctx,
 					ref.ResourceIDs["subscription_id"],
@@ -813,7 +786,7 @@ func (p *Provider) revokeRoles(ctx context.Context, ref core.MechanismRef) error
 			if isNotFoundError(err) {
 				continue
 			}
-			return permErr("failed to list role assignments", err).WithResource("scope", scope)
+			return permErr("failed to list role assignments", err)
 		}
 		for _, a := range live {
 			// Only the assignment made AT this scope: one inherited from above was not created here.
@@ -822,7 +795,7 @@ func (p *Provider) revokeRoles(ctx context.Context, ref core.MechanismRef) error
 			}
 			id := a.ID[strings.LastIndex(a.ID, "/")+1:]
 			if err := p.armClient.DeleteRoleAssignment(ctx, scope, id); err != nil && !isNotFoundError(err) {
-				return permErr("failed to delete role assignment", err).WithResource("role-assignment", a.ID)
+				return permErr("failed to delete role assignment", err)
 			}
 		}
 	}

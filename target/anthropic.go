@@ -29,20 +29,16 @@ type AnthropicExchanger struct {
 	httpClient *http.Client
 }
 
-// AnthropicOption configures the exchanger.
 type AnthropicOption func(*AnthropicExchanger)
 
-// WithAnthropicEndpoint overrides the token endpoint.
 func WithAnthropicEndpoint(url string) AnthropicOption {
 	return func(e *AnthropicExchanger) { e.endpoint = url }
 }
 
-// WithAnthropicHTTPClient overrides the HTTP client.
 func WithAnthropicHTTPClient(c *http.Client) AnthropicOption {
 	return func(e *AnthropicExchanger) { e.httpClient = c }
 }
 
-// NewAnthropicExchanger builds the exchanger.
 func NewAnthropicExchanger(opts ...AnthropicOption) *AnthropicExchanger {
 	e := &AnthropicExchanger{
 		endpoint:   DefaultAnthropicEndpoint,

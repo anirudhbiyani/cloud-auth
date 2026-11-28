@@ -17,8 +17,7 @@ type preflight struct {
 	runtime *core.Runtime
 	// detectErr is the error returned by source detection, if any.
 	detectErr error
-	// target is the requested target binding.
-	target core.Target
+	target    core.Target
 	// token is the minted source proof (nil if minting failed).
 	token *core.SourceToken
 	// mintErr is the error returned by Mint, if any.
@@ -56,7 +55,6 @@ func diagnose(p preflight) []diagnosis {
 	p = p.normalize()
 	var out []diagnosis
 
-	// Detection outcome.
 	if p.detectErr != nil {
 		out = append(out, diagnosis{false, fmt.Sprintf(
 			"could not detect a source runtime: %v\n    (not running on a supported cloud? checks below cannot run)", p.detectErr)})
@@ -145,7 +143,6 @@ func diagnoseToken(p preflight) []diagnosis {
 		out = append(out, diagnosis{true, fmt.Sprintf("audience matches target (%s)", p.target.Audience())})
 	}
 
-	// Expiry / clock skew.
 	if !tok.Expiry.IsZero() {
 		if tok.Expired(p.now, p.skew) {
 			out = append(out, diagnosis{false, fmt.Sprintf(

@@ -21,19 +21,11 @@ type MechanismSpec interface {
 	TargetProvider() Cloud
 }
 
-// ListFilter specifies criteria for listing mechanisms.
 type ListFilter struct {
-	// Type filters by mechanism type.
-	Type MechanismType
-
-	// Provider filters by cloud provider.
+	Type     MechanismType
 	Provider Cloud
-
-	// Limit is the maximum number of results to return.
-	Limit int
-
-	// Offset is the starting index for pagination.
-	Offset int
+	Limit    int
+	Offset   int
 }
 
 // Provider is the base interface for cloud provider implementations.
@@ -82,7 +74,6 @@ type Exchanger interface {
 	Exchange(ctx context.Context, tok *SourceToken, target Target) (*Credentials, error)
 }
 
-// Sentinel errors.
 var (
 	// ErrNotThisRuntime means a SourceProvider is not running in its cloud.
 	ErrNotThisRuntime = errors.New("cloud-auth: not running in this runtime")

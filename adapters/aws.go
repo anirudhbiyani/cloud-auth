@@ -18,7 +18,6 @@ func NewAWS(src core.SourceProvider, ex core.Exchanger, target core.Target, opts
 	return &AWSProvider{cache: newCache(src, ex, target, opts)}
 }
 
-// Retrieve implements aws.CredentialsProvider.
 func (p *AWSProvider) Retrieve(ctx context.Context) (awssdk.Credentials, error) {
 	c, err := p.cache.Get(ctx)
 	if err != nil {

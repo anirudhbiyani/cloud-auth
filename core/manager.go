@@ -9,13 +9,11 @@ import (
 	"github.com/google/uuid"
 )
 
-// DefaultManager is the default mechanism manager implementation.
 type DefaultManager struct {
 	registry   *Registry
 	stateStore StateStore
 }
 
-// ManagerOption configures the DefaultManager.
 type ManagerOption func(*DefaultManager)
 
 func WithRegistry(r *Registry) ManagerOption { return func(m *DefaultManager) { m.registry = r } }
@@ -40,7 +38,7 @@ func NewManager(opts ...ManagerOption) *DefaultManager {
 // Setup validates the spec, runs the provider and records the result.
 func (m *DefaultManager) Setup(ctx context.Context, spec MechanismSpec, opts SetupOptions) (*Outputs, error) {
 	if err := spec.Validate(); err != nil {
-		return nil, ErrValidation(err.Error()).WithOperation("setup")
+		return nil, ErrValidation(err.Error())
 	}
 
 	targetProvider := spec.TargetProvider()
@@ -131,15 +129,13 @@ func (m *DefaultManager) Delete(ctx context.Context, ref MechanismRef, opts Dele
 		if err != nil {
 			if IsCategory(err, ErrCategoryNotFound) {
 				if !opts.Force {
-					return ErrPermission("mechanism not owned by cloud-auth; use Force to override").
-						WithResource("mechanism", ref.ID)
+					return ErrPermission("mechanism not owned by cloud-auth; use Force to override")
 				}
 			} else {
 				return err
 			}
 		} else if !storedRef.Owned && !opts.Force {
-			return ErrPermission("mechanism not owned by cloud-auth; use Force to override").
-				WithResource("mechanism", ref.ID)
+			return ErrPermission("mechanism not owned by cloud-auth; use Force to override")
 		} else {
 			// Ownership was established for the STORED record, so that is what gets deleted: the caller's copy carries the same ID but may name other resources.
 			ref = *storedRef
@@ -169,7 +165,6 @@ func (m *DefaultManager) List(ctx context.Context, filter ListFilter) ([]Mechani
 	return m.stateStore.List(ctx, filter)
 }
 
-// generateMechanismID generates a unique ID for a mechanism.
 func generateMechanismID(mechType MechanismType, provider Cloud) string {
 	return fmt.Sprintf("%s-%s-%s", mechType, provider, strings.ReplaceAll(uuid.New().String(), "-", "")[:16])
 }

@@ -68,7 +68,6 @@ func (e *apiError) statusName() string {
 	return http.StatusText(e.StatusCode)
 }
 
-// NotFound reports absence.
 func (e *apiError) NotFound() bool {
 	return e.StatusCode == http.StatusNotFound || e.Status == "NOT_FOUND"
 }
@@ -106,7 +105,6 @@ type restClient struct {
 	sleep func(context.Context, time.Duration) error
 }
 
-// ClientOption configures the REST client.
 type ClientOption func(*restClient)
 
 // WithTokenSource overrides credential resolution, skipping ADC.
@@ -281,7 +279,6 @@ func (c *restClient) GetServiceAccount(ctx context.Context, name string) (*Servi
 	return &out, nil
 }
 
-// CreateServiceAccount creates a service account in projectID.
 func (c *restClient) CreateServiceAccount(ctx context.Context, projectID, accountID, displayName string) (*ServiceAccount, error) {
 	endpoint := fmt.Sprintf("%s/projects/%s/serviceAccounts", c.iamURL, url.PathEscape(projectID))
 	body := map[string]any{
@@ -300,7 +297,6 @@ func (c *restClient) CreateServiceAccount(ctx context.Context, projectID, accoun
 // policyVersion 3 is required for conditional bindings.
 const policyVersion = 3
 
-// GetIAMPolicy reads the IAM policy on a resource.
 func (c *restClient) GetIAMPolicy(ctx context.Context, resource string) (*IAMPolicy, error) {
 	endpoint := fmt.Sprintf("%s/%s:getIamPolicy", c.iamURL, resource)
 	body := map[string]any{
@@ -313,7 +309,6 @@ func (c *restClient) GetIAMPolicy(ctx context.Context, resource string) (*IAMPol
 	return &out, nil
 }
 
-// SetIAMPolicy writes the IAM policy on a resource.
 func (c *restClient) SetIAMPolicy(ctx context.Context, resource string, policy *IAMPolicy) error {
 	if policy == nil {
 		return fmt.Errorf("gcp: policy is required")

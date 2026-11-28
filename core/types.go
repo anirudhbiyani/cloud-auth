@@ -10,15 +10,10 @@ import (
 type Capability string
 
 const (
-	// CapabilitySetup indicates support for mechanism setup/creation.
-	CapabilitySetup Capability = "setup"
-	// CapabilityValidate indicates support for configuration validation.
-	CapabilityValidate Capability = "validate"
-	// CapabilityDelete indicates support for mechanism deletion.
-	CapabilityDelete Capability = "delete"
-	// CapabilityDryRun indicates support for dry-run mode.
-	CapabilityDryRun Capability = "dry_run"
-	// CapabilityFederationOIDC indicates support for OIDC federation.
+	CapabilitySetup          Capability = "setup"
+	CapabilityValidate       Capability = "validate"
+	CapabilityDelete         Capability = "delete"
+	CapabilityDryRun         Capability = "dry_run"
 	CapabilityFederationOIDC Capability = "federation_oidc"
 )
 
@@ -28,13 +23,9 @@ const (
 type MechanismType string
 
 const (
-	// MechanismAWSRoleTrustOIDC represents an AWS IAM Role trusting an OIDC IdP.
-	MechanismAWSRoleTrustOIDC MechanismType = "aws_role_trust_oidc"
-	// MechanismGCPWorkloadIdentityPool represents a GCP Workload Identity Pool.
-	MechanismGCPWorkloadIdentityPool MechanismType = "gcp_workload_identity_pool"
-	// MechanismAzureFederatedCredential represents an Azure Federated Credential.
-	MechanismAzureFederatedCredential MechanismType = "azure_federated_credential"
-	// MechanismK8sServiceAccountFederation represents K8s SA to cloud identity mapping.
+	MechanismAWSRoleTrustOIDC            MechanismType = "aws_role_trust_oidc"
+	MechanismGCPWorkloadIdentityPool     MechanismType = "gcp_workload_identity_pool"
+	MechanismAzureFederatedCredential    MechanismType = "azure_federated_credential"
 	MechanismK8sServiceAccountFederation MechanismType = "k8s_service_account_federation"
 	// MechanismAnthropicFederation represents a Claude Platform federation rule: issuer + rule + service account.
 	MechanismAnthropicFederation MechanismType = "anthropic_federation"
@@ -42,19 +33,14 @@ const (
 
 // MechanismRef is a stable reference to a created mechanism instance.
 type MechanismRef struct {
-	// ID is a unique identifier for this mechanism instance.
 	ID string `json:"id"`
 
-	// Type identifies the mechanism type.
 	Type MechanismType `json:"type"`
 
-	// Provider is the cloud provider managing this mechanism.
 	Provider Cloud `json:"provider"`
 
-	// ResourceIDs contains cloud-specific resource identifiers.
 	ResourceIDs map[string]string `json:"resource_ids"`
 
-	// CreatedAt is when this mechanism was created.
 	CreatedAt time.Time `json:"created_at"`
 
 	// Owned indicates whether the mechanism was created by cloud-auth and can be safely deleted.
@@ -66,7 +52,6 @@ type MechanismRef struct {
 
 // Outputs contains non-secret outputs from a mechanism setup operation.
 type Outputs struct {
-	// Ref is the reference to the created mechanism.
 	Ref MechanismRef `json:"ref"`
 
 	// Values contains non-secret output values.
@@ -115,50 +100,35 @@ const (
 
 // ValidationCheck represents a single validation check result.
 type ValidationCheck struct {
-	// ID is a unique identifier for this check type.
 	ID string `json:"id"`
 
-	// Name is a human-readable name for the check.
 	Name string `json:"name"`
 
-	// Description explains what this check validates.
 	Description string `json:"description"`
 
-	// Status is the check result.
 	Status CheckStatus `json:"status"`
 
 	// Severity indicates how serious a failure would be.
 	Severity Severity `json:"severity"`
 
-	// Evidence contains data supporting the check result.
 	Evidence map[string]interface{} `json:"evidence,omitempty"`
 
 	// Message is a short human-readable summary of the outcome — in particular what was NOT verified when a check is skipped.
 	Message string `json:"message,omitempty"`
 
-	// Remediation contains steps to fix a failed check.
 	Remediation string `json:"remediation,omitempty"`
 
-	// Duration is how long the check took to run.
 	Duration time.Duration `json:"duration"`
 }
 
 // ValidationReport contains the results of validating a mechanism.
 type ValidationReport struct {
-	// Ref identifies the validated mechanism.
-	Ref MechanismRef `json:"ref"`
-
-	// Checks contains all validation check results.
-	Checks []ValidationCheck `json:"checks"`
-
-	// Summary provides aggregate status.
-	Summary ValidationSummary `json:"summary"`
-
-	// ValidatedAt is when validation was performed.
-	ValidatedAt time.Time `json:"validated_at"`
+	Ref         MechanismRef      `json:"ref"`
+	Checks      []ValidationCheck `json:"checks"`
+	Summary     ValidationSummary `json:"summary"`
+	ValidatedAt time.Time         `json:"validated_at"`
 }
 
-// ValidationSummary provides aggregate validation statistics.
 type ValidationSummary struct {
 	TotalChecks   int  `json:"total_checks"`
 	PassedChecks  int  `json:"passed_checks"`
@@ -218,7 +188,6 @@ func (r MechanismRef) String() string {
 	return string(data)
 }
 
-// SetupOptions configures a Setup operation.
 type SetupOptions struct {
 	// DryRun if true, makes no changes and reports the plan in Outputs.Values["plan"].
 	DryRun bool
@@ -230,16 +199,13 @@ type SetupOptions struct {
 	Tags map[string]string
 }
 
-// ValidateOptions configures a Validate operation.
 type ValidateOptions struct {
 	// IncludeTokenTest if true, attempts actual token acquisition.
 	IncludeTokenTest bool
 
-	// Timeout for the validation operation.
 	Timeout time.Duration
 }
 
-// DeleteOptions configures a Delete operation.
 type DeleteOptions struct {
 	// DryRun if true, makes no changes.
 	DryRun bool

@@ -10,7 +10,6 @@ type Scrubber struct {
 	*redact.Scrubber
 }
 
-// NewScrubber returns an empty Scrubber.
 func NewScrubber() *Scrubber { return &Scrubber{Scrubber: redact.NewScrubber()} }
 
 // AddCredentials registers every secret-bearing field of a credential set.

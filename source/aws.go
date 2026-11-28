@@ -55,7 +55,6 @@ type AWS struct {
 	cfgErr  error
 }
 
-// AWSOption configures an AWS provider.
 type AWSOption func(*AWS)
 
 func WithAWSEnv(f func(string) string) AWSOption             { return func(a *AWS) { a.getenv = f } }
@@ -66,7 +65,6 @@ func WithAWSCredentials(p aws.CredentialsProvider) AWSOption { return func(a *AW
 // WithAWSK8sTokenClient injects a Kubernetes TokenRequest client used by the EKS-IRSA mint path to dynamically re-mint a projected token for a requested audience.
 func WithAWSK8sTokenClient(c k8sTokenMinter) AWSOption { return func(a *AWS) { a.k8sClient = c } }
 
-// NewAWS builds an AWS provider with defaults.
 func NewAWS(opts ...AWSOption) *AWS {
 	a := &AWS{
 		getenv:      os.Getenv,

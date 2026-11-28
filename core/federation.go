@@ -161,5 +161,4 @@ func NewFakeClock(t time.Time) *FakeClock { return &FakeClock{t: t} }
 
 func (f *FakeClock) Now() time.Time { return f.t }
 
-// Advance moves the fake clock forward by d.
 func (f *FakeClock) Advance(d time.Duration) { f.t = f.t.Add(d) }

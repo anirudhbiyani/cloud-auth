@@ -24,7 +24,6 @@ type Azure struct {
 	k8sClient  k8sTokenMinter // injected for tests; nil => derive in-cluster
 }
 
-// AzureOption configures an Azure provider.
 type AzureOption func(*Azure)
 
 func WithAzureIMDSURL(u string) AzureOption          { return func(a *Azure) { a.imdsURL = u } }
@@ -36,7 +35,6 @@ func WithAzureK8sTokenClient(c k8sTokenMinter) AzureOption {
 	return func(a *Azure) { a.k8sClient = c }
 }
 
-// NewAzure builds an Azure provider with defaults.
 func NewAzure(opts ...AzureOption) *Azure {
 	a := &Azure{
 		imdsURL:    DefaultAzureIMDSURL,

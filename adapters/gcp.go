@@ -13,12 +13,10 @@ type GCPProvider struct {
 	cache *credCache
 }
 
-// NewGCP builds a GCPProvider.
 func NewGCP(src core.SourceProvider, ex core.Exchanger, target core.Target, opts ...Option) *GCPProvider {
 	return &GCPProvider{cache: newCache(src, ex, target, opts)}
 }
 
-// Token implements oauth2.TokenSource.
 func (p *GCPProvider) Token() (*oauth2.Token, error) {
 	c, err := p.cache.Get(context.Background())
 	if err != nil {

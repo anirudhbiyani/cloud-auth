@@ -14,12 +14,10 @@ type AzureProvider struct {
 	cache *credCache
 }
 
-// NewAzure builds an AzureProvider.
 func NewAzure(src core.SourceProvider, ex core.Exchanger, target core.Target, opts ...Option) *AzureProvider {
 	return &AzureProvider{cache: newCache(src, ex, target, opts)}
 }
 
-// GetToken implements azcore.TokenCredential.
 func (p *AzureProvider) GetToken(ctx context.Context, _ policy.TokenRequestOptions) (azcore.AccessToken, error) {
 	c, err := p.cache.Get(ctx)
 	if err != nil {

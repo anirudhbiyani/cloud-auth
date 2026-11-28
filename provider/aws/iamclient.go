@@ -45,7 +45,6 @@ type iamAPI interface {
 // realIAMClient implements IAMClient against the AWS IAM API.
 type realIAMClient struct{ api iamAPI }
 
-// compile-time proof the wrapper satisfies the provider's interface.
 var _ IAMClient = (*realIAMClient)(nil)
 
 // credentialResolveTimeout bounds how long the SDK's default chain may spend looking for credentials.

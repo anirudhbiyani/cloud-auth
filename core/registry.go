@@ -5,13 +5,11 @@ import (
 	"sync"
 )
 
-// Registry manages provider registration and discovery.
 type Registry struct {
 	mu        sync.RWMutex
 	providers map[Cloud]Provider
 }
 
-// DefaultRegistry is the global provider registry.
 var DefaultRegistry = NewRegistry()
 
 func NewRegistry() *Registry { return &Registry{providers: make(map[Cloud]Provider)} }
@@ -54,10 +52,8 @@ func (r *Registry) GetLifecycleProvider(name Cloud) (LifecycleProvider, error) {
 	return lp, nil
 }
 
-// Register adds a provider to the default registry.
 func Register(p Provider) error { return DefaultRegistry.Register(p) }
 
-// ProviderInfo contains metadata about a registered provider.
 type ProviderInfo struct {
 	Name         Cloud
 	Capabilities []Capability

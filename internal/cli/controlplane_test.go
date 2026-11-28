@@ -826,3 +826,25 @@ func TestLoadSpecRejectsUnknownFields(t *testing.T) {
 		t.Error("loadSpec accepted a spec with the misspelled key `subjct`")
 	}
 }
+
+// Error() leaves the details out, so the hint a provider attaches reaches the user only if the CLI prints it under the error line.
+func TestErrorDetailsReachStderr(t *testing.T) {
+	err := fmt.Errorf("setup: %w", core.ErrValidation("AWS IAM client not configured").
+		WithProvider(core.AWS).
+		WithDetail("note", "nothing was created").
+		WithDetail("hint", "Configure AWS credentials (env, shared config, or SSO), or use --dry-run"))
+	var stderr strings.Builder
+	printError(&stderr, err)
+	want := "Error: setup: [aws:validation] AWS IAM client not configured\n" +
+		"  hint: Configure AWS credentials (env, shared config, or SSO), or use --dry-run\n" +
+		"  note: nothing was created\n"
+	if stderr.String() != want {
+		t.Errorf("stderr:\n%s\nwant:\n%s", stderr.String(), want)
+	}
+
+	stderr.Reset()
+	printError(&stderr, errors.New("plain failure"))
+	if stderr.String() != "Error: plain failure\n" {
+		t.Errorf("an error without details printed %q", stderr.String())
+	}
+}

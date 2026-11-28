@@ -36,13 +36,11 @@ type Client struct {
 	tokenExp time.Time
 }
 
-// Option configures a Client.
 type Option func(*Client)
 
 // WithBaseURL overrides the IMDS endpoint (used in tests).
 func WithBaseURL(u string) Option { return func(c *Client) { c.baseURL = u } }
 
-// WithHTTPClient sets the underlying HTTP client.
 func WithHTTPClient(h *http.Client) Option { return func(c *Client) { c.httpClient = h } }
 
 // WithTokenTTL sets the session-token TTL requested from IMDS.
@@ -78,7 +76,6 @@ func (c *Client) sessionToken(ctx context.Context) (string, error) {
 	return tok, nil
 }
 
-// mintToken mints a fresh IMDSv2 session token.
 func (c *Client) mintToken(ctx context.Context) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.baseURL+tokenPath, nil)
 	if err != nil {

@@ -38,7 +38,6 @@ func run(args []string) error {
 		return nil
 	}
 
-	// Setup context with signal handling
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -135,19 +134,14 @@ Examples:
 For more information, visit: https://github.com/anirudhbiyani/cloud-auth`)
 }
 
-// CLI options for setup
 type setupOpts struct {
-	// Input mode
 	specFile string
 
-	// Common options
 	dryRun, force, verbose bool
 	statePath              string
 
-	// Mechanism type
 	mechType string
 
-	// Common identity options
 	source, audience, subject, issuer string
 
 	// Deliberate opt-out of subject scoping, plus the reason it is acceptable.
@@ -266,7 +260,6 @@ func parseSetupOpts(args []string) (*setupOpts, error) {
 	return opts, nil
 }
 
-// buildSpecFromFlags creates a MechanismSpec from command-line flags
 func buildSpecFromFlags(opts *setupOpts) (core.MechanismSpec, error) {
 	sourceProvider := parseSourceProvider(opts.source)
 
@@ -475,7 +468,6 @@ func buildK8sSpec(opts *setupOpts) (*core.K8sServiceAccountFederationSpec, error
 		OIDCIssuerURL:        opts.oidcURL,
 	}
 
-	// Parse target cloud and build cloud-specific config
 	switch strings.ToLower(opts.targetCloud) {
 	case "aws":
 		spec.TargetCloud = core.AWS

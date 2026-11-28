@@ -49,7 +49,6 @@ var throttleCodes = []string{"Throttling", "ThrottlingException", "SlowDown",
 // propagationCodes are 4xx answers meaning "the trust is right, it is not replicated yet" — as opposed to "the trust is wrong", which is what every other 4xx here means.
 var propagationCodes = []string{"AADSTS70021"}
 
-// retryable reports whether an error should be retried.
 func retryable(err error) bool {
 	var he *httpError
 	if errors.As(err, &he) {

@@ -34,7 +34,6 @@ type GCPExchanger struct {
 	httpClient  *http.Client
 }
 
-// GCPExchangerOption configures a GCPExchanger.
 type GCPExchangerOption func(*GCPExchanger)
 
 func WithGCPSTSEndpoint(u string) GCPExchangerOption {
@@ -47,7 +46,6 @@ func WithGCPHTTPClient(h *http.Client) GCPExchangerOption {
 	return func(e *GCPExchanger) { e.httpClient = h }
 }
 
-// NewGCPExchanger builds a GCPExchanger with defaults.
 func NewGCPExchanger(opts ...GCPExchangerOption) *GCPExchanger {
 	e := &GCPExchanger{
 		stsEndpoint: DefaultGCPSTSEndpoint,

@@ -22,7 +22,6 @@ type AzureExchanger struct {
 	httpClient *http.Client
 }
 
-// AzureExchangerOption configures an AzureExchanger.
 type AzureExchangerOption func(*AzureExchanger)
 
 func WithAzureEndpoint(u string) AzureExchangerOption {
@@ -32,7 +31,6 @@ func WithAzureHTTPClient(h *http.Client) AzureExchangerOption {
 	return func(e *AzureExchanger) { e.httpClient = h }
 }
 
-// NewAzureExchanger builds an AzureExchanger with defaults.
 func NewAzureExchanger(opts ...AzureExchangerOption) *AzureExchanger {
 	e := &AzureExchanger{
 		endpoint:   DefaultAzureEndpoint,

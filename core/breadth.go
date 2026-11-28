@@ -43,8 +43,7 @@ func (b Breadth) String() string {
 // BreadthAssessment is a scored subject with the reasoning attached.
 type BreadthAssessment struct {
 	// Subject is the pattern as written.
-	Subject string `json:"subject"`
-	// Breadth is the score.
+	Subject string  `json:"subject"`
 	Breadth Breadth `json:"-"`
 	// BreadthText is Breadth for JSON consumers.
 	BreadthText string `json:"breadth"`

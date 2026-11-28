@@ -82,9 +82,8 @@ type Case struct {
 	// ExpectError names the sentinel a case with expect="error" must match, e.g. "ErrNoFirstClassPath" for the documented AWS-EC2→Azure gap.
 	ExpectError string `json:"expect_error,omitempty"`
 	// SourceRuntime is the canonical runtime this case runs on.
-	SourceRuntime string `json:"source_runtime"`
-	// Target is the explicit target binding.
-	Target TargetSpec `json:"target"`
+	SourceRuntime string     `json:"source_runtime"`
+	Target        TargetSpec `json:"target"`
 	// Probe optionally names a post-exchange check that the credentials really work.
 	Probe string `json:"probe,omitempty"`
 	// AWSProof pins the AWS source proof for this case ("sigv4" or "oidc"); empty leaves auto. A SigV4 trust must be tested with SigV4 whatever the account's outbound-federation state.
@@ -214,7 +213,6 @@ func (p *Plan) Validate() error {
 	return nil
 }
 
-// Validate checks a single case.
 func (c Case) Validate() error {
 	if strings.TrimSpace(c.Name) == "" {
 		return errors.New("name is required")

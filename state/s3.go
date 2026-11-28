@@ -60,7 +60,6 @@ func ParseS3URL(raw string) (bucket, key string, ok bool) {
 	return bucket, key, true
 }
 
-// Describe names the object.
 func (o *S3Objects) Describe() string { return "s3://" + o.bucket + "/" + o.key }
 
 // Get reads the document and its ETag.

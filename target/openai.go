@@ -27,20 +27,16 @@ type OpenAIExchanger struct {
 	httpClient *http.Client
 }
 
-// OpenAIOption configures the exchanger.
 type OpenAIOption func(*OpenAIExchanger)
 
-// WithOpenAIEndpoint overrides the token endpoint.
 func WithOpenAIEndpoint(url string) OpenAIOption {
 	return func(e *OpenAIExchanger) { e.endpoint = url }
 }
 
-// WithOpenAIHTTPClient overrides the HTTP client.
 func WithOpenAIHTTPClient(c *http.Client) OpenAIOption {
 	return func(e *OpenAIExchanger) { e.httpClient = c }
 }
 
-// NewOpenAIExchanger builds the exchanger.
 func NewOpenAIExchanger(opts ...OpenAIOption) *OpenAIExchanger {
 	e := &OpenAIExchanger{
 		endpoint:   DefaultOpenAIEndpoint,

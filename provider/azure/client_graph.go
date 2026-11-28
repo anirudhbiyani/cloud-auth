@@ -20,7 +20,6 @@ func (c *restClient) GetApplication(ctx context.Context, id string) (*Applicatio
 	return &out, nil
 }
 
-// CreateApplication registers a new application.
 func (c *restClient) CreateApplication(ctx context.Context, app *Application) (*Application, error) {
 	if app == nil || app.DisplayName == "" {
 		return nil, fmt.Errorf("azure: application display name is required")
@@ -71,7 +70,6 @@ func (c *restClient) ListApplications(ctx context.Context) ([]*Application, erro
 	return all, nil
 }
 
-// CreateServicePrincipal creates a service principal for an application.
 func (c *restClient) CreateServicePrincipal(ctx context.Context, appID string) (*ServicePrincipal, error) {
 	if appID == "" {
 		return nil, fmt.Errorf("azure: application id is required")
@@ -84,7 +82,6 @@ func (c *restClient) CreateServicePrincipal(ctx context.Context, appID string) (
 	return &out, nil
 }
 
-// GetFederatedIdentityCredential reads one credential on an application.
 func (c *restClient) GetFederatedIdentityCredential(ctx context.Context, appID, credentialID string) (*FederatedIdentityCredential, error) {
 	var out FederatedIdentityCredential
 	endpoint := fmt.Sprintf("%s/applications/%s/federatedIdentityCredentials/%s",
@@ -95,7 +92,6 @@ func (c *restClient) GetFederatedIdentityCredential(ctx context.Context, appID, 
 	return &out, nil
 }
 
-// ListFederatedIdentityCredentials lists the credentials on an application.
 func (c *restClient) ListFederatedIdentityCredentials(ctx context.Context, appID string) ([]*FederatedIdentityCredential, error) {
 	var page struct {
 		Value []*FederatedIdentityCredential `json:"value"`
@@ -108,7 +104,6 @@ func (c *restClient) ListFederatedIdentityCredentials(ctx context.Context, appID
 	return append([]*FederatedIdentityCredential{}, page.Value...), nil
 }
 
-// CreateFederatedIdentityCredential adds a credential to an application.
 func (c *restClient) CreateFederatedIdentityCredential(ctx context.Context, appID string, cred *FederatedIdentityCredential) (*FederatedIdentityCredential, error) {
 	if err := validateFIC(cred); err != nil {
 		return nil, err
@@ -134,7 +129,6 @@ func (c *restClient) CreateFederatedIdentityCredential(ctx context.Context, appI
 	return &out, nil
 }
 
-// DeleteFederatedIdentityCredential removes a credential from an application.
 func (c *restClient) DeleteFederatedIdentityCredential(ctx context.Context, appID, credentialID string) error {
 	endpoint := fmt.Sprintf("%s/applications/%s/federatedIdentityCredentials/%s",
 		c.graphURL, url.PathEscape(appID), url.PathEscape(credentialID))
@@ -189,7 +183,6 @@ func validateFIC(cred *FederatedIdentityCredential) error {
 	return nil
 }
 
-// FindServicePrincipalByAppID implements GraphClient.
 func (c *restClient) FindServicePrincipalByAppID(ctx context.Context, appID string) (*ServicePrincipal, error) {
 	if appID == "" {
 		return nil, fmt.Errorf("azure: application id is required")

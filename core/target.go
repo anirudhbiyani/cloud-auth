@@ -32,7 +32,6 @@ func (NoTarget) Validate() error {
 	return fmt.Errorf("no target: pass --to, or --config with --target")
 }
 
-// Default audiences.
 const (
 	// DefaultAWSAudience is the audience AWS STS accepts for web identity.
 	DefaultAWSAudience = "sts.amazonaws.com"
@@ -43,7 +42,6 @@ const (
 
 // AWSTarget requests credentials for an IAM role via sts:AssumeRoleWithWebIdentity.
 type AWSTarget struct {
-	// RoleARN is the role to assume.
 	RoleARN string
 
 	// TokenAudience overrides the audience the proof is pinned to.
@@ -129,7 +127,6 @@ type AzureTarget struct {
 	// TokenAudience overrides the assertion audience.
 	TokenAudience string
 
-	// Scope is the resource scope to request.
 	Scope string
 }
 

@@ -26,7 +26,6 @@ const (
 	OpDelete Operation = "delete"
 )
 
-// Outcomes.
 const (
 	OutcomeSuccess = "success"
 	OutcomeFailure = "failure"
@@ -60,7 +59,6 @@ type Logger struct {
 	w  io.Writer
 }
 
-// New builds a Logger writing to w.
 func New(w io.Writer) *Logger { return &Logger{w: w} }
 
 // Emit writes one event as a JSON line.

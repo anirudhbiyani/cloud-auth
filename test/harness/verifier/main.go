@@ -71,7 +71,6 @@ func lambdaLoop(ctx context.Context, api string, args []string) int {
 	}
 }
 
-// options are the parsed flags.
 type options struct {
 	targets     string
 	runtime     string

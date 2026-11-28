@@ -26,14 +26,12 @@ type GCP struct {
 	getenv      func(string) string
 }
 
-// GCPOption configures a GCP provider.
 type GCPOption func(*GCP)
 
 func WithGCPMetadataURL(u string) GCPOption      { return func(g *GCP) { g.metadataURL = u } }
 func WithGCPHTTPClient(h *http.Client) GCPOption { return func(g *GCP) { g.httpClient = h } }
 func WithGCPEnv(f func(string) string) GCPOption { return func(g *GCP) { g.getenv = f } }
 
-// NewGCP builds a GCP provider with defaults.
 func NewGCP(opts ...GCPOption) *GCP {
 	g := &GCP{
 		metadataURL: DefaultGCPMetadataURL,

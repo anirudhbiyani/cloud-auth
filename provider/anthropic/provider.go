@@ -18,10 +18,8 @@ type Provider struct {
 	client *Client
 }
 
-// ProviderOption configures a Provider.
 type ProviderOption func(*Provider)
 
-// WithClient injects the Admin API client.
 func WithClient(c *Client) ProviderOption { return func(p *Provider) { p.client = c } }
 
 // New builds the provider; the client defaults to one reading ANTHROPIC_AUTH_TOKEN.
@@ -36,10 +34,8 @@ func New(opts ...ProviderOption) *Provider {
 	return p
 }
 
-// Name implements core.Provider.
 func (p *Provider) Name() core.Cloud { return core.Anthropic }
 
-// Capabilities implements core.Provider.
 func (p *Provider) Capabilities() []core.Capability { return core.LifecycleCapabilities() }
 
 func (p *Provider) requireClient() error {
@@ -65,7 +61,6 @@ const (
 	keyCreatedSA     = "created_service_account"
 )
 
-// Setup implements core.LifecycleProvider.
 func (p *Provider) Setup(ctx context.Context, in core.MechanismSpec, opts core.SetupOptions) (*core.Outputs, error) {
 	spec, ok := in.(*core.AnthropicFederationSpec)
 	if !ok {
@@ -250,7 +245,6 @@ func optFlag(flag, v string) string {
 	return flag + v
 }
 
-// Validate implements core.LifecycleProvider.
 func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts core.ValidateOptions) (*core.ValidationReport, error) {
 	if err := p.requireClient(); err != nil {
 		return nil, err

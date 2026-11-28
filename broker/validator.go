@@ -29,7 +29,6 @@ func (v *TokenTestValidator) Description() string {
 	return "Detects the local source runtime, mints a proof for the target's audience, and exchanges it; the credentials are discarded."
 }
 
-// Validate implements core.Validator.
 func (v *TokenTestValidator) Validate(ctx context.Context, _ core.MechanismRef) core.ValidationCheck {
 	check := core.NewCheck(v, core.SeverityError)
 	start := time.Now()

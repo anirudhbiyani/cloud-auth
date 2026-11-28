@@ -97,7 +97,6 @@ func (s *MemoryStateStore) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
-// FileStateStore is a file-based StateStore implementation.
 type FileStateStore struct {
 	mu       sync.RWMutex
 	filePath string

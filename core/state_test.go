@@ -397,3 +397,24 @@ func TestOIDCDiscoveryRefusesHTTPAndRedirects(t *testing.T) {
 		t.Errorf("redirecting issuer: %s %q", c.Status, c.Message)
 	}
 }
+
+// Details are what carry the remediation hint; DetailsOf has to find them behind any wrapping, on every CloudAuthError in the chain.
+func TestDetailsOfWalksTheChain(t *testing.T) {
+	inner := ErrPermission("denied").WithDetail("hint", "inner hint").WithDetail("attempts", 3)
+	outer := ErrValidation("setup failed").WithCause(fmt.Errorf("step 2: %w", inner)).WithDetail("hint", "outer hint")
+	got := DetailsOf(fmt.Errorf("setup: %w", outer))
+	want := map[string]string{"hint": "outer hint", "attempts": "3"}
+	if len(got) != len(want) {
+		t.Fatalf("DetailsOf = %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("DetailsOf[%q] = %q, want %q", k, got[k], v)
+		}
+	}
+	for _, err := range []error{nil, errors.New("plain"), ErrInternal("no details")} {
+		if d := DetailsOf(err); len(d) != 0 {
+			t.Errorf("DetailsOf(%v) = %v, want none", err, d)
+		}
+	}
+}
