@@ -35,8 +35,6 @@ const (
 	// operationPollInterval is how often a pending operation is re-read.
 	operationPollInterval = time.Second
 
-	// errorBodyLimit caps an upstream error body kept for diagnostics.
-	errorBodyLimit = 512
 )
 
 // GCP's documented limits on a workload identity pool provider.
