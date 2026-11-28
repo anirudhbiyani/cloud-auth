@@ -19,16 +19,6 @@ func (s *stubWIF) GetWorkloadIdentityPoolProvider(context.Context, string) (*Wor
 	return s.provider, s.err
 }
 
-type stubIAM struct {
-	IAMClient
-	policy *IAMPolicy
-	err    error
-}
-
-func (s *stubIAM) GetIAMPolicy(context.Context, string) (*IAMPolicy, error) {
-	return s.policy, s.err
-}
-
 const (
 	providerName = "projects/1/locations/global/workloadIdentityPools/p/providers/eks"
 	saEmail      = "sa@proj.iam.gserviceaccount.com"
