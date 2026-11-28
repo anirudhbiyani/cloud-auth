@@ -14,27 +14,7 @@ import (
 // captureStdout runs fn with os.Stdout redirected and returns what it wrote.
 func captureStdout(t *testing.T, fn func() error) (string, error) {
 	t.Helper()
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("pipe: %v", err)
-	}
-	saved := os.Stdout
-	os.Stdout = w
-	runErr := fn()
-	os.Stdout = saved
-	if err := w.Close(); err != nil {
-		t.Fatalf("close: %v", err)
-	}
-	var sb strings.Builder
-	buf := make([]byte, 4096)
-	for {
-		n, err := r.Read(buf)
-		sb.Write(buf[:n])
-		if err != nil {
-			break
-		}
-	}
-	return sb.String(), runErr
+	return capture(t, &os.Stdout, fn)
 }
 
 // stateFile writes a state document and returns its path.

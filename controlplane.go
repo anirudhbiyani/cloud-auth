@@ -671,7 +671,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 	outputs, err := manager.Setup(ctx, spec, setupOpts)
 	// Created but not recorded: the outputs are real and still printed, and the command then fails.
 	var saveErr *core.StateSaveError
-	if err != nil && !(errors.As(err, &saveErr) && outputs != nil) {
+	if err != nil && (!errors.As(err, &saveErr) || outputs == nil) {
 		return aud.finish(fmt.Errorf("setup failed: %w", err))
 	}
 	aud.with(func(e *audit.Event) {

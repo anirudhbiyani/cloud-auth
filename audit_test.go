@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,27 +19,25 @@ import (
 // captureStderr runs fn with os.Stderr redirected and returns what it wrote.
 func captureStderr(t *testing.T, fn func() error) (string, error) {
 	t.Helper()
+	return capture(t, &os.Stderr, fn)
+}
+
+// capture redirects *stream into a pipe while fn runs. The pipe is drained concurrently: a Windows pipe holds 4 KiB, and a write past that blocks until someone reads.
+func capture(t *testing.T, stream **os.File, fn func() error) (string, error) {
+	t.Helper()
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatalf("pipe: %v", err)
 	}
-	saved := os.Stderr
-	os.Stderr = w
+	out := make(chan []byte)
+	go func() { b, _ := io.ReadAll(r); out <- b }()
+
+	saved := *stream
+	*stream = w
 	runErr := fn()
-	os.Stderr = saved
-	if err := w.Close(); err != nil {
-		t.Fatalf("close: %v", err)
-	}
-	var sb strings.Builder
-	buf := make([]byte, 4096)
-	for {
-		n, readErr := r.Read(buf)
-		sb.Write(buf[:n])
-		if readErr != nil {
-			break
-		}
-	}
-	return sb.String(), runErr
+	*stream = saved
+	_ = w.Close()
+	return string(<-out), runErr
 }
 
 // auditRecords extracts the JSON audit lines from mixed stderr output.

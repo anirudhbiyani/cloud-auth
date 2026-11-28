@@ -638,7 +638,7 @@ func (p *Provider) deleteWorkloadIdentityPool(ctx context.Context, ref core.Mech
 	member, recorded := ref.ResourceIDs["impersonation_member"]
 	var drop func(m string) bool
 	switch {
-	case recorded && !(shared && strings.HasSuffix(member, "/"+poolName+"/*")):
+	case recorded && (!shared || !strings.HasSuffix(member, "/"+poolName+"/*")):
 		drop = func(m string) bool { return m == member }
 	case !recorded && !shared:
 		drop = func(m string) bool { return strings.Contains(m, "/"+poolName+"/") }
