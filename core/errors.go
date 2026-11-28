@@ -126,8 +126,6 @@ func (e *CloudAuthError) WithDetail(key string, value interface{}) *CloudAuthErr
 	return e
 }
 
-// Convenience constructors for common error types
-
 // ErrAuth creates an authentication error.
 func ErrAuth(message string) *CloudAuthError {
 	return newError(ErrCategoryAuth, message)
@@ -154,25 +152,9 @@ func ErrNotFound(resourceType, resourceID string) *CloudAuthError {
 		WithResource(resourceType, resourceID)
 }
 
-// ErrConflict creates a conflict error.
-func ErrConflict(resourceType, resourceID string) *CloudAuthError {
-	return newError(ErrCategoryConflict, fmt.Sprintf("%s already exists: %s", resourceType, resourceID)).
-		WithResource(resourceType, resourceID)
-}
-
-// ErrRateLimit creates a rate limit error.
-func ErrRateLimit(message string) *CloudAuthError {
-	return newError(ErrCategoryRateLimit, message).WithRetryable(true)
-}
-
 // ErrInternal creates an internal error.
 func ErrInternal(message string) *CloudAuthError {
 	return newError(ErrCategoryInternal, message)
-}
-
-// ErrTimeout creates a timeout error.
-func ErrTimeout(message string) *CloudAuthError {
-	return newError(ErrCategoryTimeout, message).WithRetryable(true)
 }
 
 // IsCategory checks if an error is of a specific category.

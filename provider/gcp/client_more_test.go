@@ -17,11 +17,6 @@ func TestServiceAccountAndDeleteEndpoints(t *testing.T) {
 		f.json(w, 200, map[string]any{"name": sa, "email": "x@p.iam.gserviceaccount.com"})
 	})
 	f.handle("/v1/"+sa, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete {
-			deleted = append(deleted, "sa")
-			f.json(w, 200, map[string]any{})
-			return
-		}
 		f.json(w, 200, map[string]any{"name": sa, "email": "x@p.iam.gserviceaccount.com"})
 	})
 	f.handle("/v1/"+pool, func(w http.ResponseWriter, r *http.Request) {
@@ -53,14 +48,13 @@ func TestServiceAccountAndDeleteEndpoints(t *testing.T) {
 	for _, del := range []func() error{
 		func() error { return c.DeleteWorkloadIdentityPoolProvider(ctx, pool+"/providers/prov") },
 		func() error { return c.DeleteWorkloadIdentityPool(ctx, pool) },
-		func() error { return c.DeleteServiceAccount(ctx, sa) },
 	} {
 		if err := del(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(deleted) != 3 {
-		t.Errorf("deleted %v, want provider, pool and service account", deleted)
+	if len(deleted) != 2 {
+		t.Errorf("deleted %v, want provider and pool", deleted)
 	}
 }
 

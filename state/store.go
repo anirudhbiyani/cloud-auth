@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
-	"sort"
 	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
@@ -58,16 +57,6 @@ type Option func(*Store)
 // WithMaxAttempts overrides the compare-and-swap retry budget.
 func WithMaxAttempts(n int) Option {
 	return func(s *Store) { s.maxAttempts = n }
-}
-
-// WithBackoff overrides the base delay between compare-and-swap attempts.
-func WithBackoff(d time.Duration) Option {
-	return func(s *Store) { s.backoff = d }
-}
-
-// WithSleep overrides how the retry loop waits. For tests.
-func WithSleep(fn func(context.Context, time.Duration) error) Option {
-	return func(s *Store) { s.sleep = fn }
 }
 
 // New builds a StateStore over an ObjectStore.
@@ -206,28 +195,7 @@ func (s *Store) List(ctx context.Context, filter core.ListFilter) ([]core.Mechan
 		return nil, err
 	}
 
-	var refs []core.MechanismRef
-	for _, ref := range doc.Mechanisms {
-		if filter.Type != "" && ref.Type != filter.Type {
-			continue
-		}
-		if filter.Provider != "" && ref.Provider != filter.Provider {
-			continue
-		}
-		refs = append(refs, ref)
-	}
-	sort.Slice(refs, func(i, j int) bool { return refs[i].ID < refs[j].ID })
-
-	if filter.Offset > 0 {
-		if filter.Offset >= len(refs) {
-			return []core.MechanismRef{}, nil
-		}
-		refs = refs[filter.Offset:]
-	}
-	if filter.Limit > 0 && filter.Limit < len(refs) {
-		refs = refs[:filter.Limit]
-	}
-	return refs, nil
+	return filter.Apply(doc.Mechanisms), nil
 }
 
 // Delete removes a mechanism reference.

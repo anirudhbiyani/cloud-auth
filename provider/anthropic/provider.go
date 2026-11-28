@@ -45,16 +45,6 @@ func (p *Provider) Capabilities() []core.Capability {
 	return []core.Capability{core.CapabilitySetup, core.CapabilityValidate, core.CapabilityDelete, core.CapabilityDryRun, core.CapabilityFederationOIDC}
 }
 
-// HasCapability implements core.Provider.
-func (p *Provider) HasCapability(c core.Capability) bool {
-	for _, have := range p.Capabilities() {
-		if have == c {
-			return true
-		}
-	}
-	return false
-}
-
 func (p *Provider) requireClient() error {
 	if p.client == nil || !p.client.HasToken() {
 		return core.ErrValidation("Anthropic Admin API token not configured: export ANTHROPIC_AUTH_TOKEN " +

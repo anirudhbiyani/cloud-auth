@@ -3,6 +3,7 @@ package vault
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,8 +21,6 @@ type fakeVault struct {
 	enableErr      error
 	writeRoleErr   error
 	deleteErrs     map[string]error
-	awsCreds       *AWSCredentials
-	genCredsErr    error
 	writePolicyOK  bool
 	roles          []string // what ListRoleNames reports as still on the mount
 	prevJWTRole    *JWTRole // what ReadJWTRole reports; nil means no such role
@@ -116,17 +115,6 @@ func (f *fakeVault) WritePolicy(context.Context, string, string) error {
 func (f *fakeVault) DeletePolicy(context.Context, string) error {
 	f.record("delete-policy")
 	return f.deleteErrs["delete-policy"]
-}
-
-func (f *fakeVault) GenerateAWSCredentials(context.Context, string, string) (*AWSCredentials, error) {
-	f.record("gen-aws-creds")
-	if f.genCredsErr != nil {
-		return nil, f.genCredsErr
-	}
-	if f.awsCreds != nil {
-		return f.awsCreds, nil
-	}
-	return &AWSCredentials{AccessKey: "AKIA-vault", SecretKey: "secret", LeaseDuration: 3600}, nil
 }
 
 func jwtSpec() *VaultBrokerSpec {
@@ -319,37 +307,12 @@ func TestVaultDeleteDryRunMakesNoCalls(t *testing.T) {
 	}
 }
 
-// Vault mints real AWS credentials, so the redaction rules apply to whatever it hands back.
-func TestVaultGeneratedCredentialsCarryALifetime(t *testing.T) {
-	f := newFakeVault()
-	out, err := New(WithVaultClient(f)).GenerateAWSCredentials(context.Background(),
-		&GenerateAWSCredentialsInput{SecretsEnginePath: "aws", RoleName: "deploy"})
-	if err != nil {
-		t.Fatalf("GenerateAWSCredentials: %v", err)
-	}
-	if out.ExpiresAt.IsZero() {
-		t.Error("generated credentials must carry an expiry, or a cache cannot date them")
-	}
-	if out.Token == "" {
-		t.Error("no credentials returned")
-	}
-}
-
-func TestVaultGenerateSurfacesAFailure(t *testing.T) {
-	f := newFakeVault()
-	f.genCredsErr = errors.New("lease denied")
-	if _, err := New(WithVaultClient(f)).GenerateAWSCredentials(context.Background(),
-		&GenerateAWSCredentialsInput{SecretsEnginePath: "aws", RoleName: "deploy"}); err == nil {
-		t.Fatal("want the failure to surface")
-	}
-}
-
 func TestVaultProviderIdentity(t *testing.T) {
 	p := New()
 	if p.Name() != core.Vault {
 		t.Errorf("Name() = %s", p.Name())
 	}
-	if !p.HasCapability(core.CapabilitySetup) {
+	if !slices.Contains(p.Capabilities(), core.CapabilitySetup) {
 		t.Error("should advertise setup")
 	}
 }
@@ -367,12 +330,6 @@ func TestVaultNoPanicWithoutAClient(t *testing.T) {
 		"Delete": func() error { return New().Delete(ctx, ref, core.DeleteOptions{}) },
 		"Validate": func() error {
 			_, err := New().Validate(ctx, ref, core.ValidateOptions{})
-			return err
-		},
-		"GenerateAWSCredentials": func() error {
-			_, err := New().GenerateAWSCredentials(ctx, &GenerateAWSCredentialsInput{
-				SecretsEnginePath: "aws", RoleName: "r",
-			})
 			return err
 		},
 	}

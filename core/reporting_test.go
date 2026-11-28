@@ -18,9 +18,8 @@ func (f *failingStore) Save(context.Context, MechanismRef) error {
 
 type stubLifecycle struct{ ref MechanismRef }
 
-func (s *stubLifecycle) Name() Cloud                   { return AWS }
-func (s *stubLifecycle) Capabilities() []Capability    { return []Capability{CapabilitySetup} }
-func (s *stubLifecycle) HasCapability(Capability) bool { return true }
+func (s *stubLifecycle) Name() Cloud                { return AWS }
+func (s *stubLifecycle) Capabilities() []Capability { return []Capability{CapabilitySetup} }
 func (s *stubLifecycle) Setup(context.Context, MechanismSpec, SetupOptions) (*Outputs, error) {
 	return &Outputs{Ref: s.ref, Values: map[string]string{"role_arn": "arn:aws:iam::1:role/r"}}, nil
 }

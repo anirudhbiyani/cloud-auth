@@ -22,9 +22,8 @@ import (
 
 // Provider implements core.LifecycleProvider for AWS.
 type Provider struct {
-	mu        sync.Mutex
-	client    IAMClient
-	stsClient STSClient
+	mu     sync.Mutex
+	client IAMClient
 
 	// resolveFailed caches a credential-resolution failure so the second call reports the original cause rather than re-running a lookup that fails the same way — and, on a host with no credentials at all, so the AWS SDK's resolver chain is walked once per process instead of once per call.
 	resolveFailed error
@@ -53,102 +52,6 @@ func (p *Provider) iam(ctx context.Context) (IAMClient, error) {
 	}
 	p.client = c
 	return c, nil
-}
-
-// STSClient abstracts AWS STS operations for token acquisition.
-type STSClient interface {
-	// AssumeRoleWithWebIdentity exchanges an OIDC token for AWS credentials.
-	AssumeRoleWithWebIdentity(ctx context.Context, input *AssumeRoleWithWebIdentityInput) (*AssumeRoleWithWebIdentityOutput, error)
-	// GetCallerIdentity returns details about the IAM identity making the call.
-	GetCallerIdentity(ctx context.Context) (*GetCallerIdentityOutput, error)
-	// SignRequest signs an HTTP request using AWS SigV4.
-	SignRequest(ctx context.Context, input *SignRequestInput) (*SignRequestOutput, error)
-}
-
-// GetCallerIdentityOutput contains the response from GetCallerIdentity.
-type GetCallerIdentityOutput struct {
-	Account string
-	ARN     string
-	UserID  string
-}
-
-// SignRequestInput contains parameters for signing an HTTP request.
-type SignRequestInput struct {
-	Method  string
-	URL     string
-	Headers map[string]string
-	Region  string
-	Service string
-}
-
-// SignRequestOutput contains the signed request details.
-type SignRequestOutput struct {
-	URL     string
-	Method  string
-	Headers []SignedHeader
-}
-
-// SignedHeader represents a header in the signed request.
-type SignedHeader struct {
-	Key   string `json:"key"`
-	Value string `json:"value"`
-}
-
-// CrossCloudTokenOutput contains a token that can be used for cross-cloud authentication.
-type CrossCloudTokenOutput struct {
-	// Token is the token value (format depends on target cloud).
-	Token string
-	// TokenType describes the type of token.
-	TokenType string
-	// Audience is the intended audience for the token.
-	Audience string
-	// ExpiresAt is when the token expires (if applicable).
-	ExpiresAt time.Time
-}
-
-// GCPWorkloadIdentityInput contains parameters for generating a GCP WIF token.
-type GCPWorkloadIdentityInput struct {
-	// ProjectNumber is the GCP project number (not project ID).
-	ProjectNumber string
-	// PoolID is the Workload Identity Pool ID.
-	PoolID string
-	// ProviderID is the provider ID within the pool.
-	ProviderID string
-	// Region is the AWS region (optional, uses default if empty).
-	Region string
-}
-
-// AzureFederatedTokenInput contains parameters for generating an Azure federated token.
-type AzureFederatedTokenInput struct {
-	// TenantID is the Azure AD tenant ID.
-	TenantID string
-	// ClientID is the Azure AD application client ID.
-	ClientID string
-}
-
-// AssumeRoleWithWebIdentityInput contains parameters for AssumeRoleWithWebIdentity.
-type AssumeRoleWithWebIdentityInput struct {
-	RoleARN          string
-	RoleSessionName  string
-	WebIdentityToken string
-	DurationSeconds  int32
-	Policy           string
-	PolicyARNs       []string
-}
-
-// AssumeRoleWithWebIdentityOutput contains the response from AssumeRoleWithWebIdentity.
-type AssumeRoleWithWebIdentityOutput struct {
-	AccessKeyID     string
-	SecretAccessKey string
-	SessionToken    string
-	Expiration      time.Time
-	AssumedRoleUser *AssumedRoleUser
-}
-
-// AssumedRoleUser contains information about the assumed role.
-type AssumedRoleUser struct {
-	ARN           string
-	AssumedRoleID string
 }
 
 // IAMClient abstracts AWS IAM operations for testing.
@@ -224,13 +127,6 @@ func WithIAMClient(client IAMClient) ProviderOption {
 	}
 }
 
-// WithSTSClient sets the STS client for token operations.
-func WithSTSClient(client STSClient) ProviderOption {
-	return func(p *Provider) {
-		p.stsClient = client
-	}
-}
-
 // WithThumbprintTLSConfig sets the TLS configuration used when reading an OIDC issuer's certificate chain.
 func WithThumbprintTLSConfig(cfg *tls.Config) ProviderOption {
 	return func(p *Provider) {
@@ -263,16 +159,6 @@ func (p *Provider) Capabilities() []core.Capability {
 	}
 }
 
-// HasCapability implements core.Provider.
-func (p *Provider) HasCapability(cap core.Capability) bool {
-	for _, c := range p.Capabilities() {
-		if c == cap {
-			return true
-		}
-	}
-	return false
-}
-
 // Setup implements core.LifecycleProvider.
 func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core.SetupOptions) (*core.Outputs, error) {
 	switch s := spec.(type) {
@@ -301,7 +187,6 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 	var plan core.Plan
 	var oidcProviderARN string
 
-	// Determine role name
 	roleName := spec.RoleName
 	if spec.RoleARN != "" {
 		parts := strings.Split(spec.RoleARN, "/")
@@ -318,7 +203,6 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 	case spec.OIDCProviderURL != "" && !needsOIDCProviderResource(spec.OIDCProviderURL):
 		// Nothing to create; buildTrustPolicy uses the bare host as principal.
 	case spec.OIDCProviderURL != "":
-		// Check if provider already exists
 		existingARN, err := p.findOIDCProviderByURL(ctx, spec.OIDCProviderURL)
 		if err != nil {
 			return nil, err
@@ -328,16 +212,10 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 			oidcProviderARN = existingARN
 		} else {
 			// Need to create OIDC provider
-			action := core.PlannedAction{
-				Operation:    "create",
-				ResourceType: "iam:oidc-provider",
-				Details: map[string]interface{}{
-					"url":      spec.OIDCProviderURL,
-					"audience": spec.Audience,
-				},
-				Reversible: true,
-			}
-			plan.Actions = append(plan.Actions, action)
+			plan.Add("create", "iam:oidc-provider", map[string]interface{}{
+				"url":      spec.OIDCProviderURL,
+				"audience": spec.Audience,
+			})
 
 			if !opts.DryRun {
 				thumbprint, err := p.oidcThumbprint(ctx, spec.OIDCProviderURL)
@@ -352,8 +230,7 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 					Tags:           mergeTags(spec.Tags, opts.Tags),
 				})
 				if err != nil {
-					return nil, core.ErrPermission("failed to create OIDC provider").
-						WithCause(err).WithProvider(core.AWS)
+					return nil, permErr("failed to create OIDC provider", err)
 				}
 				oidcProviderARN = arn
 				createdOIDCProvider = true
@@ -386,15 +263,11 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 		case isNotFoundError(roleErr):
 			roleExists = false
 		default:
-			return nil, core.ErrPermission("could not determine whether role exists").
-				WithCause(roleErr).
-				WithResource("iam:role", roleName).
-				WithProvider(core.AWS)
+			return nil, permErr("could not determine whether role exists", roleErr).WithResource("iam:role", roleName)
 		}
 	}
 
 	if roleExists && existingRole != nil {
-		// Update existing role
 		action := core.PlannedAction{
 			Operation:    "update",
 			ResourceType: "iam:role",
@@ -404,14 +277,7 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 		}
 		plan.Actions = append(plan.Actions, action)
 	} else {
-		// Create new role
-		action := core.PlannedAction{
-			Operation:    "create",
-			ResourceType: "iam:role",
-			Details:      map[string]interface{}{"role_name": roleName},
-			Reversible:   true,
-		}
-		plan.Actions = append(plan.Actions, action)
+		plan.Add("create", "iam:role", map[string]interface{}{"role_name": roleName})
 	}
 
 	var roleARN string
@@ -463,7 +329,6 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 			}
 		}
 
-		// Build trust policy
 		trustPolicy, err := buildTrustPolicy(oidcProviderARN, spec)
 		if err != nil {
 			return nil, err
@@ -474,15 +339,12 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 		}
 
 		if roleExists {
-			// Update trust policy
 			if err := p.client.UpdateAssumeRolePolicy(ctx, roleName, string(trustPolicyJSON)); err != nil {
-				return nil, core.ErrPermission("failed to update role trust policy").
-					WithCause(err).WithResource("iam:role", roleName)
+				return nil, permErr("failed to update role trust policy", err).WithResource("iam:role", roleName)
 			}
 			trustUpdated = true
 			roleARN = existingRole.ARN
 		} else {
-			// Create role
 			description := spec.Description
 			if description == "" {
 				description = fmt.Sprintf("Cross-cloud auth role for %s federation", spec.Source)
@@ -502,8 +364,7 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 				Tags:                     mergeTags(spec.Tags, opts.Tags),
 			})
 			if err != nil {
-				return nil, rollback(core.ErrPermission("failed to create role").
-					WithCause(err).WithResource("iam:role", roleName))
+				return nil, rollback(permErr("failed to create role", err).WithResource("iam:role", roleName))
 			}
 			roleARN = role.ARN
 			createdRole = true
@@ -512,8 +373,7 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 		// Step 3: Attach policies
 		for _, policyARN := range spec.PolicyARNs {
 			if err := p.client.AttachRolePolicy(ctx, roleName, policyARN); err != nil {
-				return nil, rollback(core.ErrPermission("failed to attach policy").
-					WithCause(err).WithResource("iam:policy", policyARN))
+				return nil, rollback(permErr("failed to attach policy", err).WithResource("iam:policy", policyARN))
 			}
 			attachedNow = append(attachedNow, policyARN)
 		}
@@ -521,12 +381,11 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 		// Step 4: Add inline policy if specified
 		if spec.InlinePolicy != "" {
 			if err := p.client.PutRolePolicy(ctx, roleName, "cloud-auth-inline-policy", spec.InlinePolicy); err != nil {
-				return nil, rollback(core.ErrPermission("failed to add inline policy").WithCause(err))
+				return nil, rollback(permErr("failed to add inline policy", err))
 			}
 		}
 	}
 
-	// Build output
 	resourceIDs := map[string]string{
 		"role_arn":  roleARN,
 		"role_name": roleName,
@@ -587,7 +446,6 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 
 	var validators []core.Validator
 
-	// Add standard validators based on mechanism type
 	switch ref.Type {
 	case core.MechanismAWSRoleTrustOIDC:
 		roleName := ref.ResourceIDs["role_name"]
@@ -677,8 +535,7 @@ func (p *Provider) deleteRoleTrustOIDC(ctx context.Context, ref core.MechanismRe
 		case isNotFoundError(err):
 			ownRole = true // already gone; the deletes below are idempotent
 		default:
-			return core.ErrPermission("could not determine whether role was created by cloud-auth").
-				WithCause(err).WithResource("iam:role", roleName)
+			return permErr("could not determine whether role was created by cloud-auth", err).WithResource("iam:role", roleName)
 		}
 	}
 
@@ -689,8 +546,7 @@ func (p *Provider) deleteRoleTrustOIDC(ctx context.Context, ref core.MechanismRe
 		}
 	case prev != "":
 		if err := p.client.UpdateAssumeRolePolicy(ctx, roleName, prev); err != nil && !isNotFoundError(err) {
-			return core.ErrPermission("failed to restore the role's previous trust policy").
-				WithCause(err).WithResource("iam:role", roleName)
+			return permErr("failed to restore the role's previous trust policy", err).WithResource("iam:role", roleName)
 		}
 	default:
 		// Succeeding here would report "deleted" while the trust stays live.
@@ -713,8 +569,7 @@ func (p *Provider) deleteRoleTrustOIDC(ctx context.Context, ref core.MechanismRe
 		}
 	}
 	if err := p.client.DeleteOpenIDConnectProvider(ctx, oidcARN); err != nil && !isNotFoundError(err) {
-		return core.ErrPermission("failed to delete OIDC provider").
-			WithCause(err).WithResource("iam:oidc-provider", oidcARN)
+		return permErr("failed to delete OIDC provider", err).WithResource("iam:oidc-provider", oidcARN)
 	}
 	return nil
 }
@@ -725,8 +580,7 @@ func (p *Provider) deleteOwnedRole(ctx context.Context, roleName string) error {
 	if err == nil {
 		for _, policyARN := range attachedPolicies {
 			if err := p.client.DetachRolePolicy(ctx, roleName, policyARN); err != nil {
-				return core.ErrPermission("failed to detach policy").
-					WithCause(err).WithResource("iam:policy", policyARN)
+				return permErr("failed to detach policy", err).WithResource("iam:policy", policyARN)
 			}
 		}
 	}
@@ -735,99 +589,16 @@ func (p *Provider) deleteOwnedRole(ctx context.Context, roleName string) error {
 	if err == nil {
 		for _, policyName := range inlinePolicies {
 			if err := p.client.DeleteRolePolicy(ctx, roleName, policyName); err != nil {
-				return core.ErrPermission("failed to delete inline policy").
-					WithCause(err).WithResource("iam:inline-policy", policyName)
+				return permErr("failed to delete inline policy", err).WithResource("iam:inline-policy", policyName)
 			}
 		}
 	}
 
 	if err := p.client.DeleteRole(ctx, roleName); err != nil && !isNotFoundError(err) {
-		return core.ErrPermission("failed to delete role").
-			WithCause(err).WithResource("iam:role", roleName)
+		return permErr("failed to delete role", err).WithResource("iam:role", roleName)
 	}
 	return nil
 }
-
-// GenerateGCPWorkloadIdentityToken creates a signed AWS STS GetCallerIdentity request that can be used with GCP Workload Identity Federation.
-func (p *Provider) GenerateGCPWorkloadIdentityToken(ctx context.Context, input *GCPWorkloadIdentityInput) (*CrossCloudTokenOutput, error) {
-	if p.stsClient == nil {
-		return nil, core.ErrValidation("AWS STS client not configured").
-			WithProvider(core.AWS).
-			WithDetail("hint", "Configure AWS STS client using WithSTSClient option")
-	}
-
-	// Validate input
-	if input.ProjectNumber == "" {
-		return nil, core.ErrValidation("ProjectNumber is required").WithProvider(core.AWS)
-	}
-	if input.PoolID == "" {
-		return nil, core.ErrValidation("PoolID is required").WithProvider(core.AWS)
-	}
-	if input.ProviderID == "" {
-		return nil, core.ErrValidation("ProviderID is required").WithProvider(core.AWS)
-	}
-
-	// Build the GCP audience (full resource name of the WIF provider)
-	audience := fmt.Sprintf("//iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s/providers/%s",
-		input.ProjectNumber, input.PoolID, input.ProviderID)
-
-	// Set default region
-	region := input.Region
-	if region == "" {
-		region = "us-east-1"
-	}
-
-	// Create the STS GetCallerIdentity request to sign
-	stsURL := fmt.Sprintf("https://sts.%s.amazonaws.com/?Action=GetCallerIdentity&Version=2011-06-15", region)
-
-	// Sign the request with the x-goog-cloud-target-resource header
-	signInput := &SignRequestInput{
-		Method:  "POST",
-		URL:     stsURL,
-		Region:  region,
-		Service: "sts",
-		Headers: map[string]string{
-			"x-goog-cloud-target-resource": audience,
-		},
-	}
-
-	signOutput, err := p.stsClient.SignRequest(ctx, signInput)
-	if err != nil {
-		return nil, core.ErrAuth("failed to sign request for GCP WIF").
-			WithCause(err).WithProvider(core.AWS)
-	}
-
-	// Build the token in the format expected by GCP
-	token := map[string]interface{}{
-		"url":     signOutput.URL,
-		"method":  signOutput.Method,
-		"headers": signOutput.Headers,
-	}
-
-	tokenJSON, err := json.Marshal(token)
-	if err != nil {
-		return nil, core.ErrInternal("failed to marshal GCP WIF token").WithCause(err)
-	}
-
-	return &CrossCloudTokenOutput{
-		Token:     string(tokenJSON),
-		TokenType: "urn:ietf:params:aws:token-type:aws4_request",
-		Audience:  audience,
-		// AWS signed requests are valid for a short time (typically 15 minutes)
-		ExpiresAt: time.Now().Add(15 * time.Minute),
-	}, nil
-}
-
-// GenerateAzureFederatedToken is not implemented here, and deliberately so.
-func (p *Provider) GenerateAzureFederatedToken(ctx context.Context, input *AzureFederatedTokenInput) (*CrossCloudTokenOutput, error) {
-	return nil, core.ErrValidation("minting an AWS identity token is a data-plane operation, not a provider one").
-		WithProvider(core.AWS).
-		WithDetail("reason", "this provider holds administrative credentials; a proof of identity must be minted by the workload it identifies").
-		WithDetail("use_instead", "source.NewAWS().Mint(ctx, \"api://AzureADTokenExchange\"), then target.NewAzureExchanger().Exchange — or broker.Exchange for both").
-		WithDetail("prerequisite", "the account must have outbound identity federation enabled: aws iam enable-outbound-web-identity-federation")
-}
-
-// Helper functions
 
 func (p *Provider) findOIDCProviderByURL(ctx context.Context, url string) (string, error) {
 	// Without a usable client (e.g. a dry run with no credentials) we cannot look, so report "not found" and let the caller plan a create.
@@ -955,7 +726,6 @@ func mergeTags(base, overlay map[string]string) map[string]string {
 	for k, v := range overlay {
 		result[k] = v
 	}
-	// Add standard cloud-auth tag
 	result["managed-by"] = "cloud-auth"
 	return result
 }
@@ -1079,4 +849,9 @@ func init() {
 	if err := core.Register(New()); err != nil {
 		panic("cloud-auth/provider/aws: registering the AWS provider: " + err.Error())
 	}
+}
+
+// permErr is a permission failure from this provider, wrapping the API error that caused it.
+func permErr(msg string, err error) *core.CloudAuthError {
+	return core.ErrPermission(msg).WithCause(err).WithProvider(core.AWS)
 }

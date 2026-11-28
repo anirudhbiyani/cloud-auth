@@ -90,14 +90,6 @@ func (myProvider) Name() core.Cloud { return "mycloud" }
 func (myProvider) Capabilities() []core.Capability {
 	return []core.Capability{core.CapabilitySetup, core.CapabilityValidate, core.CapabilityDelete, core.CapabilityDryRun}
 }
-func (p myProvider) HasCapability(c core.Capability) bool {
-	for _, have := range p.Capabilities() {
-		if have == c {
-			return true
-		}
-	}
-	return false
-}
 
 // Setup must be idempotent (a re-run lands on the same resources), honour DryRun without credentials, and roll back what it created when a later step fails (return *core.RollbackError).
 func (myProvider) Setup(ctx context.Context, spec core.MechanismSpec, opts core.SetupOptions) (*core.Outputs, error) {

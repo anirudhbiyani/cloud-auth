@@ -11,9 +11,8 @@ type fakeLifecycleProvider struct {
 	report *ValidationReport
 }
 
-func (f *fakeLifecycleProvider) Name() Cloud                     { return AWS }
-func (f *fakeLifecycleProvider) Capabilities() []Capability      { return []Capability{CapabilityValidate} }
-func (f *fakeLifecycleProvider) HasCapability(c Capability) bool { return true }
+func (f *fakeLifecycleProvider) Name() Cloud                { return AWS }
+func (f *fakeLifecycleProvider) Capabilities() []Capability { return []Capability{CapabilityValidate} }
 func (f *fakeLifecycleProvider) Setup(context.Context, MechanismSpec, SetupOptions) (*Outputs, error) {
 	return nil, nil
 }

@@ -44,8 +44,6 @@ func TestClientReadsDecodeTheDataEnvelope(t *testing.T) {
 			writeJSON(w, 200, map[string]any{"data": map[string]any{"bound_issuer": "https://issuer"}})
 		case "/v1/auth/aws/role/r":
 			writeJSON(w, 200, map[string]any{"data": map[string]any{"auth_type": "iam"}})
-		case "/v1/sys/policies/acl/p":
-			writeJSON(w, 200, map[string]any{"data": map[string]any{"policy": "path \"x\" {}"}})
 		case "/v1/sys/auth":
 			writeJSON(w, 200, map[string]any{"data": map[string]any{"jwt-github/": map[string]any{"type": "jwt"}}})
 		case "/v1/auth/jwt/role":
@@ -60,9 +58,6 @@ func TestClientReadsDecodeTheDataEnvelope(t *testing.T) {
 	}
 	if role, err := c.ReadAWSRole(ctx, "aws", "r"); err != nil || role == nil {
 		t.Errorf("ReadAWSRole = %+v, %v", role, err)
-	}
-	if doc, err := c.ReadPolicy(ctx, "p"); err != nil || doc == "" {
-		t.Errorf("ReadPolicy = %q, %v", doc, err)
 	}
 	mounts, err := c.ListAuthMethods(ctx)
 	if err != nil || mounts["jwt-github"] == nil || mounts["jwt-github"].Type != "jwt" {

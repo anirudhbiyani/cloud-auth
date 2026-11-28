@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -222,9 +221,3 @@ func parseAPIError(status int, raw []byte, path string) error {
 	}
 	return e
 }
-
-// urlQueryEscape escapes a query value.
-func urlQueryEscape(v string) string { return url.QueryEscape(v) }
-
-// sortStrings sorts in place. Kept local so the helpers file needs no import.
-func sortStrings(in []string) { slices.Sort(in) }

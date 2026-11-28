@@ -82,20 +82,18 @@ func (s *MemoryStateStore) Get(ctx context.Context, id string) (*MechanismRef, e
 	return &ref, nil
 }
 
-// paginate sorts refs and applies the filter's window.
-func paginate(refs []MechanismRef, filter ListFilter) []MechanismRef {
-	slices.SortFunc(refs, func(a, b MechanismRef) int {
-		return strings.Compare(a.ID, b.ID)
-	})
-
-	if filter.Offset > 0 {
-		if filter.Offset >= len(refs) {
-			return []MechanismRef{}
+// Apply selects the mechanisms the filter admits, in ID order, and applies its window.
+func (f ListFilter) Apply(mechanisms map[string]MechanismRef) []MechanismRef {
+	refs := []MechanismRef{}
+	for _, ref := range mechanisms {
+		if (f.Type == "" || ref.Type == f.Type) && (f.Provider == "" || ref.Provider == f.Provider) {
+			refs = append(refs, ref)
 		}
-		refs = refs[filter.Offset:]
 	}
-	if filter.Limit > 0 && filter.Limit < len(refs) {
-		refs = refs[:filter.Limit]
+	slices.SortFunc(refs, func(a, b MechanismRef) int { return strings.Compare(a.ID, b.ID) })
+	refs = refs[min(f.Offset, len(refs)):]
+	if f.Limit > 0 && f.Limit < len(refs) {
+		refs = refs[:f.Limit]
 	}
 	return refs
 }
@@ -105,18 +103,7 @@ func (s *MemoryStateStore) List(ctx context.Context, filter ListFilter) ([]Mecha
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	var refs []MechanismRef
-	for _, ref := range s.state.Mechanisms {
-		if filter.Type != "" && ref.Type != filter.Type {
-			continue
-		}
-		if filter.Provider != "" && ref.Provider != filter.Provider {
-			continue
-		}
-		refs = append(refs, ref)
-	}
-
-	return paginate(refs, filter), nil
+	return filter.Apply(s.state.Mechanisms), nil
 }
 
 // Delete implements StateStore.
@@ -177,7 +164,6 @@ func NewFileStateStore(filePath string) (*FileStateStore, error) {
 		},
 	}
 
-	// Try to load existing state
 	if err := s.load(); err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("failed to load state: %w", err)
 	}
@@ -208,25 +194,13 @@ func (s *FileStateStore) load() error {
 			s.filePath, state.Version, stateStoreVersion)
 	}
 
-	// Handle version migration
-	if state.Version != stateStoreVersion {
-		if err := s.migrate(&state); err != nil {
-			return fmt.Errorf("state migration failed: %w", err)
-		}
-	}
+	state.Version = stateStoreVersion
 
 	if state.Mechanisms == nil {
 		state.Mechanisms = make(map[string]MechanismRef)
 	}
 
 	s.state = state
-	return nil
-}
-
-// migrate handles schema version upgrades.
-func (s *FileStateStore) migrate(state *stateData) error {
-	// Currently only version 1, no migration needed Future versions would add migration logic here
-	state.Version = stateStoreVersion
 	return nil
 }
 
@@ -364,18 +338,7 @@ func (s *FileStateStore) List(ctx context.Context, filter ListFilter) ([]Mechani
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	var refs []MechanismRef
-	for _, ref := range s.state.Mechanisms {
-		if filter.Type != "" && ref.Type != filter.Type {
-			continue
-		}
-		if filter.Provider != "" && ref.Provider != filter.Provider {
-			continue
-		}
-		refs = append(refs, ref)
-	}
-
-	return paginate(refs, filter), nil
+	return filter.Apply(s.state.Mechanisms), nil
 }
 
 // Delete implements StateStore.

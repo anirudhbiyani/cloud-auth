@@ -17,7 +17,6 @@ import (
 	"golang.org/x/oauth2/google"
 
 	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
-	"github.com/anirudhbiyani/cloud-auth/internal/redact"
 )
 
 // This file is the concrete client behind provider/gcp's three interfaces.
@@ -25,10 +24,6 @@ import (
 const (
 	// iamEndpoint serves workload identity pools, providers and service accounts.
 	iamEndpoint = "https://iam.googleapis.com/v1"
-	// stsEndpoint exchanges an external token for a federated access token.
-	stsEndpoint = "https://sts.googleapis.com/v1"
-	// credentialsEndpoint mints tokens as a service account.
-	credentialsEndpoint = "https://iamcredentials.googleapis.com/v1"
 
 	// cloudPlatformScope is the scope the admin calls need.
 	cloudPlatformScope = "https://www.googleapis.com/auth/cloud-platform"
@@ -52,8 +47,6 @@ const (
 	maxAttributeMappingBytes = 8192
 	// GCP's per-project, per-minute rate quotas.
 	wifWritesPerMinute = 60
-	// stsExchangesPerMinute governs token exchanges.
-	stsExchangesPerMinute = 6000
 
 	// maxMappedSubjectBytes is the ceiling on the resolved google.subject.
 	maxMappedSubjectBytes = 127
@@ -91,27 +84,19 @@ func (e *apiError) RateLimited() bool {
 	return e.StatusCode == http.StatusTooManyRequests || e.Status == "RESOURCE_EXHAUSTED"
 }
 
-// AlreadyExists reports that the resource is already there, which Setup treats as success rather than failure when it was creating idempotently.
-func (e *apiError) AlreadyExists() bool {
-	return e.StatusCode == http.StatusConflict || e.Status == "ALREADY_EXISTS"
-}
-
-// Clients bundles the three interfaces a fully wired GCP provider needs.
+// Clients bundles the interfaces a fully wired GCP provider needs.
 type Clients struct {
 	IAM      IAMClient
 	Workload WorkloadIdentityClient
-	STS      STSClient
 }
 
-// restClient implements all three interfaces over the REST APIs.
+// restClient implements both interfaces over the REST APIs.
 type restClient struct {
 	http   *http.Client
 	tokens oauth2.TokenSource
 
 	// Endpoints are fields rather than constants so tests can point them at an httptest server.
-	iamURL         string
-	stsURL         string
-	credentialsURL string
+	iamURL string
 
 	// pollInterval is the LRO poll cadence, shortened by tests.
 	pollInterval time.Duration
@@ -141,24 +126,20 @@ func WithTokenSource(ts oauth2.TokenSource) ClientOption {
 }
 
 // WithEndpoints points the client at alternative bases. For tests.
-func WithEndpoints(iam, sts, credentials string) ClientOption {
-	return func(r *restClient) {
-		r.iamURL, r.stsURL, r.credentialsURL = iam, sts, credentials
-	}
+func WithEndpoints(iam string) ClientOption {
+	return func(r *restClient) { r.iamURL = iam }
 }
 
-// NewClients resolves Application Default Credentials and returns clients for the IAM, Workload Identity and STS surfaces.
+// NewClients resolves Application Default Credentials and returns clients for the IAM and Workload Identity surfaces.
 func NewClients(ctx context.Context, opts ...ClientOption) (*Clients, error) {
 	c := &restClient{
 		// Proxy-respecting and redirect-refusing: these are ordinary internet calls a corporate egress proxy legitimately handles, but a redirect from an admin endpoint carrying a bearer token is not something to follow.
-		http:           httpx.NewSTSClient(requestTimeout),
-		iamURL:         iamEndpoint,
-		stsURL:         stsEndpoint,
-		credentialsURL: credentialsEndpoint,
-		pollInterval:   operationPollInterval,
-		writeInterval:  time.Minute / wifWritesPerMinute,
-		now:            time.Now,
-		sleep:          sleepCtx,
+		http:          httpx.NewSTSClient(requestTimeout),
+		iamURL:        iamEndpoint,
+		pollInterval:  operationPollInterval,
+		writeInterval: time.Minute / wifWritesPerMinute,
+		now:           time.Now,
+		sleep:         sleepCtx,
 	}
 	for _, o := range opts {
 		o(c)
@@ -171,7 +152,7 @@ func NewClients(ctx context.Context, opts ...ClientOption) (*Clients, error) {
 		}
 		c.tokens = creds.TokenSource
 	}
-	return &Clients{IAM: c, Workload: c, STS: c}, nil
+	return &Clients{IAM: c, Workload: c}, nil
 }
 
 // sleepCtx waits for d, or until ctx is done.
@@ -244,43 +225,7 @@ func (c *restClient) do(ctx context.Context, method, endpoint string, body, out 
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return annotateQuota(parseAPIError(resp.StatusCode, raw, resource), endpoint)
-	}
-	if out == nil || len(raw) == 0 {
-		return nil
-	}
-	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("gcp: decoding response: %w", err)
-	}
-	return nil
-}
-
-// postUnauthenticated posts JSON without a bearer header.
-func (c *restClient) postUnauthenticated(ctx context.Context, endpoint string, body, out any) error {
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		return fmt.Errorf("gcp: encoding request: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(encoded))
-	if err != nil {
-		return fmt.Errorf("gcp: building request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("gcp: POST %s: %w", redactedPath(endpoint), err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return fmt.Errorf("gcp: reading response: %w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		// The request body carried an assertion, and STS error bodies echo parts of it back.
-		return parseAPIError(resp.StatusCode, []byte(redact.Body(string(raw), errorBodyLimit)), "")
+		return annotateQuota(parseAPIError(resp.StatusCode, raw, resource))
 	}
 	if out == nil || len(raw) == 0 {
 		return nil
@@ -323,7 +268,7 @@ func parseAPIError(status int, raw []byte, resource string) error {
 }
 
 // annotateQuota names the quota behind a RESOURCE_EXHAUSTED answer.
-func annotateQuota(err error, endpoint string) error {
+func annotateQuota(err error) error {
 	var apiErr *apiError
 	if !errors.As(err, &apiErr) || !apiErr.RateLimited() {
 		return err
@@ -331,10 +276,6 @@ func annotateQuota(err error, endpoint string) error {
 
 	quota := fmt.Sprintf("workload identity writes are capped at %d per project per minute",
 		wifWritesPerMinute)
-	if strings.Contains(endpoint, "/token") || strings.Contains(endpoint, "sts.googleapis.com") {
-		quota = fmt.Sprintf("STS token exchanges are capped at %d per project per minute",
-			stsExchangesPerMinute)
-	}
 	apiErr.Message = fmt.Sprintf("%s (%s)", apiErr.Message, quota)
 	return apiErr
 }

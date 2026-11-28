@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -270,66 +269,6 @@ func TestCreateFICIsSerializedAndPaced(t *testing.T) {
 	}
 }
 
-// A newly created federated credential legitimately fails for a few minutes while Entra replicates it.
-func TestExchangeRetriesOnlyPropagationFailures(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		code        string
-		description string
-		wantCalls   int
-		wantErrHas  string
-	}{
-		{
-			name: "propagation delay is retried",
-			code: "invalid_client",
-			description: "AADSTS70021: No matching federated identity record found for " +
-				"presented assertion.",
-			wantCalls:  propagationRetries,
-			wantErrHas: "had not propagated",
-		},
-		{
-			name:        "a wrong subject fails immediately",
-			code:        "invalid_client",
-			description: "AADSTS700213: No matching federated identity record found for presented assertion subject.",
-			wantCalls:   1,
-			wantErrHas:  "AADSTS700213",
-		},
-		{
-			name:        "an unknown client fails immediately",
-			code:        "unauthorized_client",
-			description: "AADSTS700016: Application with identifier was not found.",
-			wantCalls:   1,
-			wantErrHas:  "AADSTS700016",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newFakeAzure(t)
-			var calls atomic.Int32
-			f.handle("/", func(w http.ResponseWriter, _ *http.Request) {
-				calls.Add(1)
-				f.json(w, http.StatusUnauthorized, map[string]any{
-					"error": tc.code, "error_description": tc.description,
-				})
-			})
-
-			c := f.client(t)
-			c.http = f.server.Client()
-			_, err := c.exchangeWithPropagationRetry(context.Background(), f.server.URL+"/token",
-				url.Values{"client_id": {"c"}})
-
-			if err == nil {
-				t.Fatal("want an error")
-			}
-			if got := int(calls.Load()); got != tc.wantCalls {
-				t.Errorf("made %d attempts, want %d", got, tc.wantCalls)
-			}
-			if !strings.Contains(err.Error(), tc.wantErrHas) {
-				t.Errorf("error = %q, want it to contain %q", err, tc.wantErrHas)
-			}
-		})
-	}
-}
-
 // Entra hides the actionable identifier inside error_description; the code field is "invalid_client" for a dozen distinct causes.
 func TestParseAPIErrorExtractsTheAADSTSCode(t *testing.T) {
 	err := parseAPIError(http.StatusUnauthorized, []byte(
@@ -507,20 +446,6 @@ func TestCreateApplicationDefaultsToSingleTenant(t *testing.T) {
 	}
 }
 
-// Scope has no safe default: a resource-wide one hands out more than was asked for.
-func TestExchangeTokenRequiresAScope(t *testing.T) {
-	f := newFakeAzure(t)
-	_, err := f.client(t).ExchangeToken(context.Background(), &ExchangeTokenInput{
-		TenantID: "tenant", ClientID: "client", FederatedToken: "tok",
-	})
-	if err == nil {
-		t.Fatal("want an error: there is no safe default scope")
-	}
-	if f.calls.Load() != 0 {
-		t.Error("the request was sent anyway")
-	}
-}
-
 // Without credentials the provider must say so, and must not claim the feature is unimplemented — which is what "client not configured" used to mean.
 func TestRequireClientsReportsCredentialFailure(t *testing.T) {
 	p := New()
@@ -555,14 +480,8 @@ func TestGraphWriteAndDeleteRoutes(t *testing.T) {
 	c := f.client(t)
 	ctx := context.Background()
 
-	if err := c.UpdateApplication(ctx, appID, &Application{DisplayName: "renamed"}); err != nil {
-		t.Fatalf("UpdateApplication: %v", err)
-	}
 	if _, err := c.CreateServicePrincipal(ctx, "app-id"); err != nil {
 		t.Fatalf("CreateServicePrincipal: %v", err)
-	}
-	if _, err := c.GetServicePrincipal(ctx, "sp-1"); err != nil {
-		t.Fatalf("GetServicePrincipal: %v", err)
 	}
 	if _, err := c.GetFederatedIdentityCredential(ctx, appID, "cred-1"); err != nil {
 		t.Fatalf("GetFederatedIdentityCredential: %v", err)
@@ -570,21 +489,14 @@ func TestGraphWriteAndDeleteRoutes(t *testing.T) {
 	if err := c.DeleteFederatedIdentityCredential(ctx, appID, "cred-1"); err != nil {
 		t.Fatalf("DeleteFederatedIdentityCredential: %v", err)
 	}
-	if err := c.DeleteServicePrincipal(ctx, "sp-1"); err != nil {
-		t.Fatalf("DeleteServicePrincipal: %v", err)
-	}
 	if err := c.DeleteApplication(ctx, appID); err != nil {
 		t.Fatalf("DeleteApplication: %v", err)
 	}
 
 	want := []string{
-		// PATCH, not PUT: Graph replaces the whole object on PUT, so an update that sent PUT would silently clear every field it did not set.
-		"PATCH /v1.0/applications/" + appID,
 		"POST /v1.0/servicePrincipals",
-		"GET /v1.0/servicePrincipals/sp-1",
 		"GET /v1.0/applications/" + appID + "/federatedIdentityCredentials/cred-1",
 		"DELETE /v1.0/applications/" + appID + "/federatedIdentityCredentials/cred-1",
-		"DELETE /v1.0/servicePrincipals/sp-1",
 		"DELETE /v1.0/applications/" + appID,
 	}
 	if len(got) != len(want) {

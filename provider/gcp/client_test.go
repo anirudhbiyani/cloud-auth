@@ -63,7 +63,7 @@ func (f *fakeGCP) client(t *testing.T) *restClient {
 	base := f.server.URL
 	clients, err := NewClients(context.Background(),
 		WithTokenSource(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "test-token"})),
-		WithEndpoints(base+"/v1", base+"/sts/v1", base+"/credentials/v1"),
+		WithEndpoints(base+"/v1"),
 	)
 	if err != nil {
 		t.Fatalf("NewClients: %v", err)
@@ -262,76 +262,6 @@ func TestGetIAMPolicyRequestsVersion3(t *testing.T) {
 	}
 	if v, _ := opts["requestedPolicyVersion"].(float64); int(v) != policyVersion {
 		t.Errorf("requestedPolicyVersion = %v, want %d", opts["requestedPolicyVersion"], policyVersion)
-	}
-}
-
-// The STS token endpoint takes no caller credential — the subject token IS the proof.
-func TestExchangeTokenSendsNoBearerHeader(t *testing.T) {
-	f := newFakeGCP(t)
-	var sawAuth string
-	f.handle("/sts/v1/token", func(w http.ResponseWriter, r *http.Request) {
-		sawAuth = r.Header.Get("Authorization")
-		f.json(w, http.StatusOK, map[string]any{
-			"access_token": "ya29.federated", "token_type": "Bearer", "expires_in": 3600,
-		})
-	})
-
-	out, err := f.client(t).ExchangeToken(context.Background(), &ExchangeTokenInput{
-		Audience:         "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/ci/providers/gh",
-		SubjectToken:     "header.payload.signature",
-		SubjectTokenType: "urn:ietf:params:oauth:token-type:jwt",
-	})
-	if err != nil {
-		t.Fatalf("ExchangeToken: %v", err)
-	}
-	if sawAuth != "" {
-		t.Errorf("Authorization header sent to the STS endpoint: %q", sawAuth)
-	}
-	if out.AccessToken != "ya29.federated" {
-		t.Errorf("AccessToken = %q", out.AccessToken)
-	}
-	// Defaults must be filled in rather than sent empty.
-	if f.lastReq["grantType"] != "urn:ietf:params:oauth:grant-type:token-exchange" {
-		t.Errorf("grantType = %v", f.lastReq["grantType"])
-	}
-}
-
-// STS error bodies echo the assertion back.
-func TestExchangeTokenRedactsTheEchoedAssertion(t *testing.T) {
-	f := newFakeGCP(t)
-	const assertion = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJyZXBvOm9yZy9yZXBvIn0.c2lnbmF0dXJlLXRoYXQtaXMtdmVyeS1sb25nLWFuZC1zZWNyZXQtMTIzNDU2Nzg5MA"
-	f.handle("/sts/v1/token", func(w http.ResponseWriter, _ *http.Request) {
-		f.json(w, http.StatusBadRequest, map[string]any{
-			"error":             "invalid_grant",
-			"error_description": "The subject token " + assertion + " is invalid.",
-		})
-	})
-
-	_, err := f.client(t).ExchangeToken(context.Background(), &ExchangeTokenInput{
-		Audience: "//iam.googleapis.com/projects/1/x", SubjectToken: assertion,
-	})
-	if err == nil {
-		t.Fatal("want an error")
-	}
-	if strings.Contains(err.Error(), "c2lnbmF0dXJlLXRoYXQtaXMtdmVyeS1sb25nLWFuZC1zZWNyZXQtMTIzNDU2Nzg5MA") {
-		t.Errorf("the assertion survived into the error: %v", err)
-	}
-	// ...but the error must still be diagnosable, or we have traded a leak for an unusable message.
-	if !strings.Contains(err.Error(), "invalid_grant") && !strings.Contains(err.Error(), "400") {
-		t.Errorf("error is no longer diagnosable: %v", err)
-	}
-}
-
-func TestGenerateIDTokenRequiresAnAudience(t *testing.T) {
-	f := newFakeGCP(t)
-	_, err := f.client(t).GenerateIDToken(context.Background(), &GenerateIDTokenInput{
-		ServiceAccountEmail: "sa@p.iam.gserviceaccount.com",
-	})
-	if err == nil {
-		t.Fatal("want an error: an ID token with no audience is unverifiable by any recipient")
-	}
-	if f.calls.Load() != 0 {
-		t.Error("the request was sent anyway")
 	}
 }
 

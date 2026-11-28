@@ -85,7 +85,6 @@ func (e *apiError) Conflict() bool { return e.StatusCode == http.StatusConflict 
 type Clients struct {
 	Graph GraphClient
 	ARM   ARMClient
-	Token TokenClient
 }
 
 // restClient implements the Graph and ARM interfaces.
@@ -145,7 +144,7 @@ func NewClients(_ context.Context, opts ...ClientOption) (*Clients, error) {
 		}
 		c.credential = cred
 	}
-	return &Clients{Graph: c, ARM: c, Token: c}, nil
+	return &Clients{Graph: c, ARM: c}, nil
 }
 
 // sleepCtx waits for d, or until ctx is done.
@@ -292,23 +291,6 @@ func extractAADSTS(description string) string {
 		return ""
 	}
 	return rest[:end]
-}
-
-// readLimited reads a capped response body.
-func readLimited(resp *http.Response) ([]byte, error) {
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, fmt.Errorf("azure: reading response: %w", err)
-	}
-	return raw, nil
-}
-
-// jsonUnmarshal decodes a response body, wrapping the error with context.
-func jsonUnmarshal(raw []byte, out any) error {
-	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("azure: decoding response: %w", err)
-	}
-	return nil
 }
 
 // asAPIError unwraps err into an *apiError if present.

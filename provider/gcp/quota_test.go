@@ -47,7 +47,7 @@ func TestQuotaErrorsNameTheQuota(t *testing.T) {
 
 			clients, err := NewClients(context.Background(),
 				WithTokenSource(staticToken{}),
-				WithEndpoints(srv.URL, srv.URL, srv.URL))
+				WithEndpoints(srv.URL))
 			if err != nil {
 				t.Fatalf("NewClients: %v", err)
 			}
@@ -82,7 +82,7 @@ func TestNonQuotaErrorsAreNotAnnotated(t *testing.T) {
 	defer srv.Close()
 
 	clients, _ := NewClients(context.Background(),
-		WithTokenSource(staticToken{}), WithEndpoints(srv.URL, srv.URL, srv.URL))
+		WithTokenSource(staticToken{}), WithEndpoints(srv.URL))
 	_, err := clients.Workload.GetWorkloadIdentityPool(context.Background(),
 		"projects/1/locations/global/workloadIdentityPools/p")
 	if err == nil {
@@ -120,7 +120,7 @@ func TestWorkloadIdentityWritesArePaced(t *testing.T) {
 	defer srv.Close()
 
 	clients, _ := NewClients(context.Background(),
-		WithTokenSource(staticToken{}), WithEndpoints(srv.URL, srv.URL, srv.URL))
+		WithTokenSource(staticToken{}), WithEndpoints(srv.URL))
 	c := clients.Workload.(*restClient)
 
 	var waited []time.Duration
@@ -159,20 +159,5 @@ func TestWorkloadIdentityWritesArePaced(t *testing.T) {
 		if d > time.Minute/wifWritesPerMinute {
 			t.Errorf("waited %s, longer than the %s interval", d, time.Minute/wifWritesPerMinute)
 		}
-	}
-}
-
-// The STS exchange quota is a different number, and the message must say which one applies.
-func TestSTSQuotaIsNamedSeparately(t *testing.T) {
-	err := annotateQuota(&apiError{
-		StatusCode: http.StatusTooManyRequests, Status: "RESOURCE_EXHAUSTED",
-		Message: "Quota exceeded.",
-	}, "https://sts.googleapis.com/v1/token")
-
-	if !strings.Contains(err.Error(), "STS token exchanges are capped at 6000") {
-		t.Errorf("the STS quota was not named: %v", err)
-	}
-	if strings.Contains(err.Error(), "workload identity writes") {
-		t.Errorf("the wrong quota was named: %v", err)
 	}
 }

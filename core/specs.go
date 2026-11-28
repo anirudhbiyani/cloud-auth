@@ -580,8 +580,6 @@ func (s *K8sServiceAccountFederationSpec) TargetProvider() Cloud {
 	return s.TargetCloud
 }
 
-// Helper functions for identity validation
-
 var (
 	awsAccountIDRegex = regexp.MustCompile(`^\d{12}$`)
 	// Every AWS partition, not just the commercial one: aws-us-gov and aws-cn role ARNs were rejected outright.

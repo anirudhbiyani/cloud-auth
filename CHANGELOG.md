@@ -26,6 +26,9 @@ Breaking changes are called out explicitly.
 - First live proof of all six first-class cross-cloud pairs (GKE/EKS/AKS → AWS/GCP/Azure) through the harness.
 
 ### Changed
+- **Breaking (Go API):** removed the runtime token-generation methods from the control-plane providers (`GenerateAWSRoleAssumptionToken`, `GenerateGCPWorkloadIdentityToken`, `GenerateAzureFederatedToken`, Vault `Generate*Credentials`) with their input/output types, `WithSTSClient`/`WithTokenClient`, and the Vault secrets-engine and token client methods. Use `broker.Exchange` with a `core.Target`; it is the path the CLI uses.
+- **Breaking (Go API):** removed `Provider.HasCapability` (use `slices.Contains(p.Capabilities(), c)`), the unimplemented `core.Mechanism` and `core.MechanismManager` interfaces with `DefaultManager.Get`, `core.ErrConflict`/`ErrRateLimit`/`ErrTimeout`, `ListFilter.Tags`, `CapabilityFederationSAML`, `cache.WithFetchTimeout`, `state.WithBackoff`/`WithSleep`, and unused client methods (`gcp` `DeleteServiceAccount`; `azure` `UpdateApplication`, `GetServicePrincipal`, `DeleteServicePrincipal`). `gcp.WithEndpoints` takes one URL.
+- `cloud-auth help` no longer lists every flag; `cloud-auth <command> --help` prints them, and the warnings the tables carried now sit on the flags. Added `core.Plan.Add` and `core.ListFilter.Apply`.
 - **Behaviour:** a transient Anthropic exchange failure is retried up to twice by the broker, each time with a freshly minted proof (the exchanger itself still never resends one).
 - **Behaviour:** Vault and Azure `Validate` return an error for a record with no identifiers to check, instead of an empty report.
 - **Licence:** relicensed from AGPL-3.0 to Apache-2.0.

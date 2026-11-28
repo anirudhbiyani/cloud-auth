@@ -3,6 +3,7 @@ package azure
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -179,44 +180,9 @@ func TestCapabilities(t *testing.T) {
 		core.CapabilitySetup, core.CapabilityValidate,
 		core.CapabilityDelete, core.CapabilityDryRun,
 	} {
-		if !p.HasCapability(want) {
-			t.Errorf("HasCapability(%v) = false, but the provider implements it", want)
+		if !slices.Contains(caps, want) {
+			t.Errorf("capability %v is not declared, but the provider implements it", want)
 		}
-	}
-	if p.HasCapability(core.Capability("not-a-capability")) {
-		t.Error("HasCapability returned true for a capability that does not exist")
-	}
-
-	// Every declared capability must answer true, or the two disagree about the same provider.
-	for _, c := range caps {
-		if !p.HasCapability(c) {
-			t.Errorf("Capabilities lists %v but HasCapability says false", c)
-		}
-	}
-}
-
-// Same-cloud token generation is out of scope by design — the PRD lists it as a non-goal — and the refusal must say so rather than fail obscurely.
-func TestSameCloudTokenGenerationIsRefused(t *testing.T) {
-	p := New()
-	ctx := context.Background()
-
-	for name, call := range map[string]func() error{
-		"AWS role assumption": func() error {
-			_, err := p.GenerateAWSRoleAssumptionToken(ctx, &AWSRoleAssumptionInput{})
-			return err
-		},
-		"GCP workload identity": func() error {
-			_, err := p.GenerateGCPWorkloadIdentityToken(ctx, &GCPWorkloadIdentityInput{})
-			return err
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if err := call(); err == nil {
-				t.Error("want an error: this provider has no token client configured")
-			} else if strings.TrimSpace(err.Error()) == "" {
-				t.Error("the refusal says nothing")
-			}
-		})
 	}
 }
 

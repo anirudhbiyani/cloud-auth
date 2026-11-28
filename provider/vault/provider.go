@@ -47,7 +47,6 @@ type VaultClient interface {
 	EnableAuthMethod(ctx context.Context, path string, methodType string, config *AuthMethodConfig) error
 	DisableAuthMethod(ctx context.Context, path string) error
 	ReadAuthMethod(ctx context.Context, path string) (*AuthMethod, error)
-	TuneAuthMethod(ctx context.Context, path string, config *AuthMethodConfig) error
 
 	// Enumeration, for `cloud-auth audit`.
 	ListAuthMethods(ctx context.Context) (map[string]*AuthMethod, error)
@@ -67,31 +66,9 @@ type VaultClient interface {
 	DeleteAWSRole(ctx context.Context, path, roleName string) error
 	WriteAWSConfig(ctx context.Context, path string, config *AWSAuthConfig) error
 
-	// Secrets Engine operations
-	EnableSecretsEngine(ctx context.Context, path, engineType string, config *SecretsEngineConfig) error
-	DisableSecretsEngine(ctx context.Context, path string) error
-
-	// AWS Secrets Engine operations
-	WriteAWSSecretsRole(ctx context.Context, path, roleName string, role *AWSSecretsRole) error
-	ReadAWSSecretsRole(ctx context.Context, path, roleName string) (*AWSSecretsRole, error)
-	GenerateAWSCredentials(ctx context.Context, path, roleName string) (*AWSCredentials, error)
-	GenerateAWSCredentialsWithTTL(ctx context.Context, path, roleName, ttl string) (*AWSCredentials, error)
-	GenerateAWSSTSCredentials(ctx context.Context, path, roleName, roleARN, ttl string) (*AWSCredentials, error)
-
-	// GCP Secrets Engine operations
-	GenerateGCPAccessToken(ctx context.Context, path, roleName string) (*GCPAccessToken, error)
-	GenerateGCPServiceAccountKey(ctx context.Context, path, roleName string) (*GCPServiceAccountKey, error)
-
-	// Azure Secrets Engine operations
-	GenerateAzureCredentials(ctx context.Context, path, roleName string) (*AzureCredentials, error)
-
 	// Policy operations
 	WritePolicy(ctx context.Context, name, policy string) error
 	DeletePolicy(ctx context.Context, name string) error
-	ReadPolicy(ctx context.Context, name string) (string, error)
-
-	// Token operations
-	CreateToken(ctx context.Context, opts *CreateTokenOptions) (*TokenResponse, error)
 }
 
 // AuthMethod represents a Vault auth method.
@@ -163,128 +140,6 @@ type AWSAuthConfig struct {
 	STSEndpoint       string   `json:"sts_endpoint,omitempty" yaml:"sts_endpoint,omitempty"`
 	STSRegion         string   `json:"sts_region,omitempty" yaml:"sts_region,omitempty"`
 	AllowedSTSHeaders []string `json:"allowed_sts_header_values,omitempty" yaml:"allowed_sts_header_values,omitempty"`
-}
-
-// SecretsEngineConfig contains secrets engine configuration.
-type SecretsEngineConfig struct {
-	DefaultLeaseTTL string
-	MaxLeaseTTL     string
-	Description     string
-}
-
-// AWSSecretsRole represents a Vault AWS secrets engine role.
-type AWSSecretsRole struct {
-	CredentialType      string   `json:"credential_type" yaml:"credential_type"`
-	RoleARNs            []string `json:"role_arns,omitempty" yaml:"role_arns,omitempty"`
-	PolicyARNs          []string `json:"policy_arns,omitempty" yaml:"policy_arns,omitempty"`
-	PolicyDocument      string   `json:"policy_document,omitempty" yaml:"policy_document,omitempty"`
-	IAMGroups           []string `json:"iam_groups,omitempty" yaml:"iam_groups,omitempty"`
-	DefaultSTSTTL       int      `json:"default_sts_ttl,omitempty" yaml:"default_sts_ttl,omitempty"`
-	MaxSTSTTL           int      `json:"max_sts_ttl,omitempty" yaml:"max_sts_ttl,omitempty"`
-	UserPath            string   `json:"user_path,omitempty" yaml:"user_path,omitempty"`
-	PermissionsBoundary string   `json:"permissions_boundary_arn,omitempty" yaml:"permissions_boundary_arn,omitempty"`
-}
-
-// AWSCredentials represents generated AWS credentials.
-type AWSCredentials struct {
-	AccessKey     string
-	SecretKey     string
-	SessionToken  string
-	LeaseDuration int
-	LeaseID       string
-}
-
-// GCPAccessToken represents a generated GCP access token.
-type GCPAccessToken struct {
-	Token            string
-	ExpiresAtSeconds int64
-	TokenTTL         int
-	LeaseID          string
-	LeaseDuration    int
-}
-
-// GCPServiceAccountKey represents a generated GCP service account key.
-type GCPServiceAccountKey struct {
-	PrivateKeyData string // Base64-encoded JSON key
-	KeyAlgorithm   string
-	KeyType        string
-	LeaseID        string
-	LeaseDuration  int
-}
-
-// AzureCredentials represents generated Azure credentials.
-type AzureCredentials struct {
-	ClientID      string
-	ClientSecret  string
-	LeaseDuration int
-	LeaseID       string
-}
-
-// CreateTokenOptions contains options for creating a Vault token.
-type CreateTokenOptions struct {
-	Policies    []string
-	TTL         string
-	DisplayName string
-	NumUses     int
-	Renewable   bool
-	Metadata    map[string]string
-}
-
-// TokenResponse contains a created Vault token.
-type TokenResponse struct {
-	Token         string
-	Accessor      string
-	LeaseDuration int
-	Renewable     bool
-	Policies      []string
-}
-
-// CrossCloudTokenOutput contains credentials for cross-cloud authentication.
-type CrossCloudTokenOutput struct {
-	// Token is the primary credential (access token or access key).
-	Token string
-	// Secret is the secondary credential if applicable (secret key).
-	Secret string
-	// SessionToken is an optional session token (for AWS STS).
-	SessionToken string
-	// TokenType describes the type of credentials.
-	TokenType string
-	// ExpiresAt is when the credentials expire.
-	ExpiresAt time.Time
-	// Provider is the target cloud provider.
-	Provider core.Cloud
-	// LeaseID is the Vault lease ID for renewal/revocation.
-	LeaseID string
-}
-
-// GenerateAWSCredentialsInput contains parameters for generating AWS credentials via Vault.
-type GenerateAWSCredentialsInput struct {
-	// SecretsEnginePath is the path to the AWS secrets engine (default: "aws").
-	SecretsEnginePath string
-	// RoleName is the name of the AWS secrets engine role.
-	RoleName string
-	// TTL is the requested credential TTL (optional).
-	TTL string
-	// RoleARN is for assuming a specific AWS role (STS credentials only).
-	RoleARN string
-}
-
-// GenerateAzureCredentialsInput contains parameters for generating Azure credentials via Vault.
-type GenerateAzureCredentialsInput struct {
-	// SecretsEnginePath is the path to the Azure secrets engine (default: "azure").
-	SecretsEnginePath string
-	// RoleName is the name of the Azure secrets engine role.
-	RoleName string
-}
-
-// GenerateGCPCredentialsInput contains parameters for generating GCP credentials via Vault.
-type GenerateGCPCredentialsInput struct {
-	// SecretsEnginePath is the path to the GCP secrets engine (default: "gcp").
-	SecretsEnginePath string
-	// RoleName is the name of the GCP secrets engine role.
-	RoleName string
-	// KeyType is the type of key to generate ("access_token" or "service_account_key").
-	KeyType string
 }
 
 // VaultBrokerSpec specifies a Vault identity broker configuration.
@@ -416,16 +271,6 @@ func (p *Provider) Capabilities() []core.Capability {
 	}
 }
 
-// HasCapability implements core.Provider.
-func (p *Provider) HasCapability(cap core.Capability) bool {
-	for _, c := range p.Capabilities() {
-		if c == cap {
-			return true
-		}
-	}
-	return false
-}
-
 // requireClient reports whether this provider can reach Vault.
 func (p *Provider) requireClient() error {
 	if err := p.resolve(); err != nil {
@@ -520,22 +365,15 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 	}
 
 	if !authExists {
-		action := core.PlannedAction{
-			Operation:    "create",
-			ResourceType: "auth-method",
-			Details: map[string]interface{}{
-				"path": vaultSpec.AuthMethodPath,
-				"type": vaultSpec.AuthMethodType,
-			},
-			Reversible: true,
-		}
-		plan.Actions = append(plan.Actions, action)
+		plan.Add("create", "auth-method", map[string]interface{}{
+			"path": vaultSpec.AuthMethodPath,
+			"type": vaultSpec.AuthMethodType,
+		})
 
 		if !opts.DryRun {
 			err := p.client.EnableAuthMethod(ctx, vaultSpec.AuthMethodPath, vaultSpec.AuthMethodType, nil)
 			if err != nil {
-				return nil, core.ErrPermission("failed to enable auth method").
-					WithCause(err).WithProvider(core.Vault)
+				return nil, permErr("failed to enable auth method", err)
 			}
 			enabledMount = true
 		}
@@ -543,52 +381,32 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 
 	// Step 2: Configure auth method
 	if vaultSpec.JWTConfig != nil {
-		action := core.PlannedAction{
-			Operation:    "update",
-			ResourceType: "jwt-config",
-			Details:      map[string]interface{}{"path": vaultSpec.AuthMethodPath},
-			Reversible:   true,
-		}
-		plan.Actions = append(plan.Actions, action)
+		plan.Add("update", "jwt-config", map[string]interface{}{"path": vaultSpec.AuthMethodPath})
 
 		if !opts.DryRun {
 			if err := p.client.WriteJWTConfig(ctx, vaultSpec.AuthMethodPath, vaultSpec.JWTConfig); err != nil {
-				return nil, fail(core.ErrPermission("failed to configure JWT auth").
-					WithCause(err).WithProvider(core.Vault))
+				return nil, fail(permErr("failed to configure JWT auth", err))
 			}
 			configOverwritten()
 		}
 	}
 
 	if vaultSpec.AWSConfig != nil {
-		action := core.PlannedAction{
-			Operation:    "update",
-			ResourceType: "aws-config",
-			Details:      map[string]interface{}{"path": vaultSpec.AuthMethodPath},
-			Reversible:   true,
-		}
-		plan.Actions = append(plan.Actions, action)
+		plan.Add("update", "aws-config", map[string]interface{}{"path": vaultSpec.AuthMethodPath})
 
 		if !opts.DryRun {
 			if err := p.client.WriteAWSConfig(ctx, vaultSpec.AuthMethodPath, vaultSpec.AWSConfig); err != nil {
-				return nil, fail(core.ErrPermission("failed to configure AWS auth").
-					WithCause(err).WithProvider(core.Vault))
+				return nil, fail(permErr("failed to configure AWS auth", err))
 			}
 			configOverwritten()
 		}
 	}
 
 	// Step 3: Create role
-	action := core.PlannedAction{
-		Operation:    "create",
-		ResourceType: "auth-role",
-		Details: map[string]interface{}{
-			"path": vaultSpec.AuthMethodPath,
-			"name": vaultSpec.RoleName,
-		},
-		Reversible: true,
-	}
-	plan.Actions = append(plan.Actions, action)
+	plan.Add("create", "auth-role", map[string]interface{}{
+		"path": vaultSpec.AuthMethodPath,
+		"name": vaultSpec.RoleName,
+	})
 
 	if !opts.DryRun {
 		switch vaultSpec.AuthMethodType {
@@ -596,8 +414,7 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 			if vaultSpec.JWTRole != nil {
 				prev, readErr := p.client.ReadJWTRole(ctx, vaultSpec.AuthMethodPath, vaultSpec.RoleName)
 				if err := p.client.WriteJWTRole(ctx, vaultSpec.AuthMethodPath, vaultSpec.RoleName, vaultSpec.JWTRole); err != nil {
-					return nil, fail(core.ErrPermission("failed to create JWT role").
-						WithCause(err).WithProvider(core.Vault))
+					return nil, fail(permErr("failed to create JWT role", err))
 				}
 				roleRes := "auth/" + vaultSpec.AuthMethodPath + "/role/" + vaultSpec.RoleName
 				switch {
@@ -618,8 +435,7 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 			if vaultSpec.AWSRole != nil {
 				prev, readErr := p.client.ReadAWSRole(ctx, vaultSpec.AuthMethodPath, vaultSpec.RoleName)
 				if err := p.client.WriteAWSRole(ctx, vaultSpec.AuthMethodPath, vaultSpec.RoleName, vaultSpec.AWSRole); err != nil {
-					return nil, fail(core.ErrPermission("failed to create AWS role").
-						WithCause(err).WithProvider(core.Vault))
+					return nil, fail(permErr("failed to create AWS role", err))
 				}
 				roleRes := "auth/" + vaultSpec.AuthMethodPath + "/role/" + vaultSpec.RoleName
 				switch {
@@ -641,18 +457,11 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 	// Step 4: Create policy if specified
 	if vaultSpec.PolicyDocument != "" {
 		policyName := "cloud-auth-" + vaultSpec.RoleName
-		action := core.PlannedAction{
-			Operation:    "create",
-			ResourceType: "policy",
-			Details:      map[string]interface{}{"name": policyName},
-			Reversible:   true,
-		}
-		plan.Actions = append(plan.Actions, action)
+		plan.Add("create", "policy", map[string]interface{}{"name": policyName})
 
 		if !opts.DryRun {
 			if err := p.client.WritePolicy(ctx, policyName, vaultSpec.PolicyDocument); err != nil {
-				return nil, fail(core.ErrPermission("failed to create policy").
-					WithCause(err).WithProvider(core.Vault))
+				return nil, fail(permErr("failed to create policy", err))
 			}
 			resourceIDs["policy_name"] = policyName
 		}
@@ -745,8 +554,7 @@ func (p *Provider) Delete(ctx context.Context, ref core.MechanismRef, opts core.
 		}
 		for _, err := range errs {
 			if err != nil && !isNotFoundError(err) {
-				return core.ErrPermission("failed to delete auth role").
-					WithCause(err).WithProvider(core.Vault).WithResource("auth-role", authPath+"/"+roleName)
+				return permErr("failed to delete auth role", err).WithResource("auth-role", authPath+"/"+roleName)
 			}
 		}
 	}
@@ -754,8 +562,7 @@ func (p *Provider) Delete(ctx context.Context, ref core.MechanismRef, opts core.
 	// Delete policy if we created one
 	if policyName := ref.ResourceIDs["policy_name"]; policyName != "" {
 		if err := p.client.DeletePolicy(ctx, policyName); err != nil && !isNotFoundError(err) {
-			return core.ErrPermission("failed to delete policy").
-				WithCause(err).WithProvider(core.Vault).WithResource("policy", policyName)
+			return permErr("failed to delete policy", err).WithResource("policy", policyName)
 		}
 	}
 
@@ -766,7 +573,7 @@ func (p *Provider) Delete(ctx context.Context, ref core.MechanismRef, opts core.
 			return nil
 		}
 		if err := p.client.DisableAuthMethod(ctx, authPath); err != nil && !isNotFoundError(err) {
-			return core.ErrPermission("failed to disable auth method").WithCause(err)
+			return permErr("failed to disable auth method", err)
 		}
 	}
 
@@ -792,171 +599,6 @@ func (p *Provider) checkAddress(want string) error {
 func isNotFoundError(err error) bool {
 	var nf interface{ NotFound() bool }
 	return errors.As(err, &nf) && nf.NotFound()
-}
-
-// GenerateAWSCredentials generates AWS credentials using Vault's AWS secrets engine.
-func (p *Provider) GenerateAWSCredentials(ctx context.Context, input *GenerateAWSCredentialsInput) (*CrossCloudTokenOutput, error) {
-	if input == nil {
-		return nil, core.ErrValidation("input is required").WithProvider(core.Vault)
-	}
-	if p.client == nil {
-		return nil, core.ErrValidation("Vault client not configured").
-			WithProvider(core.Vault).
-			WithDetail("hint", "Configure Vault client using WithVaultClient option")
-	}
-
-	// Validate input
-	if input.RoleName == "" {
-		return nil, core.ErrValidation("RoleName is required").WithProvider(core.Vault)
-	}
-
-	path := input.SecretsEnginePath
-	if path == "" {
-		path = "aws"
-	}
-
-	var creds *AWSCredentials
-	var err error
-
-	if input.RoleARN != "" {
-		// Generate STS credentials with role assumption
-		creds, err = p.client.GenerateAWSSTSCredentials(ctx, path, input.RoleName, input.RoleARN, input.TTL)
-	} else if input.TTL != "" {
-		creds, err = p.client.GenerateAWSCredentialsWithTTL(ctx, path, input.RoleName, input.TTL)
-	} else {
-		creds, err = p.client.GenerateAWSCredentials(ctx, path, input.RoleName)
-	}
-
-	if err != nil {
-		return nil, core.ErrAuth("failed to generate AWS credentials from Vault").
-			WithCause(err).
-			WithProvider(core.Vault).
-			WithResource("vault:aws-secrets-role", input.RoleName)
-	}
-
-	expiresAt := time.Now().Add(time.Duration(creds.LeaseDuration) * time.Second)
-
-	return &CrossCloudTokenOutput{
-		Token:        creds.AccessKey,
-		Secret:       creds.SecretKey,
-		SessionToken: creds.SessionToken,
-		TokenType:    "aws-credentials",
-		ExpiresAt:    expiresAt,
-		Provider:     core.AWS,
-		LeaseID:      creds.LeaseID,
-	}, nil
-}
-
-// GenerateGCPCredentials generates GCP credentials using Vault's GCP secrets engine.
-func (p *Provider) GenerateGCPCredentials(ctx context.Context, input *GenerateGCPCredentialsInput) (*CrossCloudTokenOutput, error) {
-	if input == nil {
-		return nil, core.ErrValidation("input is required").WithProvider(core.Vault)
-	}
-	if p.client == nil {
-		return nil, core.ErrValidation("Vault client not configured").
-			WithProvider(core.Vault).
-			WithDetail("hint", "Configure Vault client using WithVaultClient option")
-	}
-
-	// Validate input
-	if input.RoleName == "" {
-		return nil, core.ErrValidation("RoleName is required").WithProvider(core.Vault)
-	}
-
-	path := input.SecretsEnginePath
-	if path == "" {
-		path = "gcp"
-	}
-
-	keyType := input.KeyType
-	if keyType == "" {
-		keyType = "access_token" // Default to access tokens (more secure)
-	}
-
-	switch keyType {
-	case "access_token":
-		token, err := p.client.GenerateGCPAccessToken(ctx, path, input.RoleName)
-		if err != nil {
-			return nil, core.ErrAuth("failed to generate GCP access token from Vault").
-				WithCause(err).
-				WithProvider(core.Vault).
-				WithResource("vault:gcp-secrets-role", input.RoleName)
-		}
-
-		expiresAt := time.Unix(token.ExpiresAtSeconds, 0)
-
-		return &CrossCloudTokenOutput{
-			Token:     token.Token,
-			TokenType: "gcp-access-token",
-			ExpiresAt: expiresAt,
-			Provider:  core.GCP,
-			LeaseID:   token.LeaseID,
-		}, nil
-
-	case "service_account_key":
-		key, err := p.client.GenerateGCPServiceAccountKey(ctx, path, input.RoleName)
-		if err != nil {
-			return nil, core.ErrAuth("failed to generate GCP service account key from Vault").
-				WithCause(err).
-				WithProvider(core.Vault).
-				WithResource("vault:gcp-secrets-role", input.RoleName)
-		}
-
-		expiresAt := time.Now().Add(time.Duration(key.LeaseDuration) * time.Second)
-
-		return &CrossCloudTokenOutput{
-			Token:     key.PrivateKeyData, // Base64-encoded JSON key
-			TokenType: "gcp-service-account-key",
-			ExpiresAt: expiresAt,
-			Provider:  core.GCP,
-			LeaseID:   key.LeaseID,
-		}, nil
-
-	default:
-		return nil, core.ErrValidation(fmt.Sprintf("unsupported key type: %s, use 'access_token' or 'service_account_key'", keyType)).
-			WithProvider(core.Vault)
-	}
-}
-
-// GenerateAzureCredentials generates Azure credentials using Vault's Azure secrets engine.
-func (p *Provider) GenerateAzureCredentials(ctx context.Context, input *GenerateAzureCredentialsInput) (*CrossCloudTokenOutput, error) {
-	if input == nil {
-		return nil, core.ErrValidation("input is required").WithProvider(core.Vault)
-	}
-	if p.client == nil {
-		return nil, core.ErrValidation("Vault client not configured").
-			WithProvider(core.Vault).
-			WithDetail("hint", "Configure Vault client using WithVaultClient option")
-	}
-
-	// Validate input
-	if input.RoleName == "" {
-		return nil, core.ErrValidation("RoleName is required").WithProvider(core.Vault)
-	}
-
-	path := input.SecretsEnginePath
-	if path == "" {
-		path = "azure"
-	}
-
-	creds, err := p.client.GenerateAzureCredentials(ctx, path, input.RoleName)
-	if err != nil {
-		return nil, core.ErrAuth("failed to generate Azure credentials from Vault").
-			WithCause(err).
-			WithProvider(core.Vault).
-			WithResource("vault:azure-secrets-role", input.RoleName)
-	}
-
-	expiresAt := time.Now().Add(time.Duration(creds.LeaseDuration) * time.Second)
-
-	return &CrossCloudTokenOutput{
-		Token:     creds.ClientID,
-		Secret:    creds.ClientSecret,
-		TokenType: "azure-credentials",
-		ExpiresAt: expiresAt,
-		Provider:  core.Azure,
-		LeaseID:   creds.LeaseID,
-	}, nil
 }
 
 // Validators
@@ -1030,4 +672,9 @@ func init() {
 	if err := core.Register(New()); err != nil {
 		panic("cloud-auth/provider/vault: registering the Vault provider: " + err.Error())
 	}
+}
+
+// permErr is a permission failure from this provider, wrapping the API error that caused it.
+func permErr(msg string, err error) *core.CloudAuthError {
+	return core.ErrPermission(msg).WithCause(err).WithProvider(core.Vault)
 }

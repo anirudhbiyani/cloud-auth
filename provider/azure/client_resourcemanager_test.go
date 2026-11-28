@@ -297,21 +297,6 @@ func TestARMScopeIsNormalized(t *testing.T) {
 	}
 }
 
-// Reading IMDS belongs to the data plane, where source/azure.go already does it behind the check that matters: IDENTITY_ENDPOINT must be loopback or link-local before the IDENTITY_HEADER secret is sent.
-func TestManagedIdentityTokenIsDeliberatelyNotImplemented(t *testing.T) {
-	_, err := f0(t).GetManagedIdentityToken(context.Background(),
-		&GetManagedIdentityTokenInput{Resource: "https://management.azure.com/"})
-	if err == nil {
-		t.Fatal("want a refusal")
-	}
-	if !strings.Contains(err.Error(), "runtime concern") {
-		t.Errorf("the refusal does not explain where this belongs: %v", err)
-	}
-	if !strings.Contains(err.Error(), "cloud-auth exchange") {
-		t.Errorf("the refusal offers nowhere to go: %v", err)
-	}
-}
-
 // The inventory client methods.
 func TestListManagedIdentitiesFollowsPaging(t *testing.T) {
 	f := newFakeAzure(t)

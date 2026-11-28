@@ -17,7 +17,6 @@ import (
 
 	"github.com/anirudhbiyani/cloud-auth/broker"
 	"github.com/anirudhbiyani/cloud-auth/core"
-	"github.com/anirudhbiyani/cloud-auth/internal/jwt"
 )
 
 // Provider implements core.LifecycleProvider for GCP.
@@ -25,7 +24,6 @@ type Provider struct {
 	mu        sync.Mutex
 	iamClient IAMClient
 	wifClient WorkloadIdentityClient
-	stsClient STSClient
 
 	// resolveFailed records that Application Default Credentials could not be resolved, so the next call reports the original cause instead of silently retrying a lookup that will fail the same way.
 	resolveFailed error
@@ -58,116 +56,7 @@ func (p *Provider) resolve(ctx context.Context, needWIF, needIAM bool) error {
 	if p.wifClient == nil {
 		p.wifClient = clients.Workload
 	}
-	if p.stsClient == nil {
-		p.stsClient = clients.STS
-	}
 	return nil
-}
-
-// STSClient abstracts GCP Security Token Service operations for token exchange.
-type STSClient interface {
-	// ExchangeToken exchanges an external token for a GCP STS token.
-	ExchangeToken(ctx context.Context, input *ExchangeTokenInput) (*ExchangeTokenOutput, error)
-	// GenerateAccessToken generates an access token for a service account.
-	GenerateAccessToken(ctx context.Context, input *GenerateAccessTokenInput) (*GenerateAccessTokenOutput, error)
-	// GenerateIDToken generates an OIDC identity token for a service account.
-	GenerateIDToken(ctx context.Context, input *GenerateIDTokenInput) (*GenerateIDTokenOutput, error)
-}
-
-// GenerateIDTokenInput contains parameters for generating an OIDC identity token.
-type GenerateIDTokenInput struct {
-	// ServiceAccountEmail is the email of the service account.
-	ServiceAccountEmail string
-	// Audience is the intended recipient of the token.
-	Audience string
-	// IncludeEmail if true, includes the service account email in the token.
-	IncludeEmail bool
-	// Delegates is an optional chain of service accounts for delegation.
-	Delegates []string
-}
-
-// GenerateIDTokenOutput contains the generated identity token.
-type GenerateIDTokenOutput struct {
-	// Token is the OIDC identity token (JWT).
-	Token string
-}
-
-// CrossCloudTokenOutput contains a token that can be used for cross-cloud authentication.
-type CrossCloudTokenOutput struct {
-	// Token is the token value (JWT for OIDC).
-	Token string
-	// TokenType describes the type of token (e.g., "urn:ietf:params:oauth:token-type:jwt").
-	TokenType string
-	// Audience is the intended audience for the token.
-	Audience string
-	// ExpiresAt is when the token expires.
-	ExpiresAt time.Time
-	// Issuer is the token issuer (e.g., "https://accounts.google.com").
-	Issuer string
-}
-
-// AWSRoleAssumptionInput contains parameters for generating a token for AWS role assumption.
-type AWSRoleAssumptionInput struct {
-	// ServiceAccountEmail is the GCP service account to generate the token for.
-	ServiceAccountEmail string
-	// RoleARN is the AWS IAM role ARN to assume.
-	RoleARN string
-	// SessionName is the AWS role session name (optional).
-	SessionName string
-}
-
-// AzureFederatedTokenInput contains parameters for generating a token for Azure federation.
-type AzureFederatedTokenInput struct {
-	// ServiceAccountEmail is the GCP service account to generate the token for.
-	ServiceAccountEmail string
-	// TenantID is the Azure AD tenant ID.
-	TenantID string
-	// ClientID is the Azure AD application client ID.
-	ClientID string
-	// Audience is the Azure AD audience (defaults to "api://AzureADTokenExchange").
-	Audience string
-}
-
-// ExchangeTokenInput contains parameters for STS token exchange.
-type ExchangeTokenInput struct {
-	// Audience is the full resource name of the Workload Identity Pool provider.
-	Audience string
-	// GrantType is the grant type for token exchange (usually "urn:ietf:params:oauth:grant-type:token-exchange").
-	GrantType string
-	// RequestedTokenType is the type of token to return (usually "urn:ietf:params:oauth:token-type:access_token").
-	RequestedTokenType string
-	// SubjectToken is the external identity token (JWT, AWS signature, etc.).
-	SubjectToken string
-	// SubjectTokenType is the type of the subject token.
-	SubjectTokenType string
-	// Scope is the OAuth scope to request.
-	Scope string
-}
-
-// ExchangeTokenOutput contains the response from STS token exchange.
-type ExchangeTokenOutput struct {
-	AccessToken     string
-	IssuedTokenType string
-	TokenType       string
-	ExpiresIn       int // seconds
-}
-
-// GenerateAccessTokenInput contains parameters for generating a service account access token.
-type GenerateAccessTokenInput struct {
-	// ServiceAccountEmail is the email of the service account to impersonate.
-	ServiceAccountEmail string
-	// Scope is the OAuth scope(s) for the access token.
-	Scope []string
-	// Lifetime is the duration of the access token in seconds.
-	Lifetime int
-	// Delegates is an optional chain of service accounts for delegation.
-	Delegates []string
-}
-
-// GenerateAccessTokenOutput contains the generated access token.
-type GenerateAccessTokenOutput struct {
-	AccessToken string
-	ExpireTime  time.Time
 }
 
 // IAMClient abstracts GCP IAM operations for testing.
@@ -175,7 +64,6 @@ type IAMClient interface {
 	// Service Account operations
 	GetServiceAccount(ctx context.Context, name string) (*ServiceAccount, error)
 	CreateServiceAccount(ctx context.Context, projectID, accountID, displayName string) (*ServiceAccount, error)
-	DeleteServiceAccount(ctx context.Context, name string) error
 
 	// IAM Policy operations
 	GetIAMPolicy(ctx context.Context, resource string) (*IAMPolicy, error)
@@ -283,13 +171,6 @@ func WithWorkloadIdentityClient(client WorkloadIdentityClient) ProviderOption {
 	}
 }
 
-// WithSTSClient sets the STS client for token operations.
-func WithSTSClient(client STSClient) ProviderOption {
-	return func(p *Provider) {
-		p.stsClient = client
-	}
-}
-
 // New creates a new GCP provider.
 func New(opts ...ProviderOption) *Provider {
 	p := &Provider{}
@@ -313,16 +194,6 @@ func (p *Provider) Capabilities() []core.Capability {
 		core.CapabilityDryRun,
 		core.CapabilityFederationOIDC,
 	}
-}
-
-// HasCapability implements core.Provider.
-func (p *Provider) HasCapability(cap core.Capability) bool {
-	for _, c := range p.Capabilities() {
-		if c == cap {
-			return true
-		}
-	}
-	return false
 }
 
 // requireClients reports whether this provider can talk to GCP at all.
@@ -393,16 +264,10 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 	}
 
 	if !poolExists {
-		action := core.PlannedAction{
-			Operation:    "create",
-			ResourceType: "workload-identity-pool",
-			Details: map[string]interface{}{
-				"pool_id": spec.PoolID,
-				"project": spec.ProjectID,
-			},
-			Reversible: true,
-		}
-		plan.Actions = append(plan.Actions, action)
+		plan.Add("create", "workload-identity-pool", map[string]interface{}{
+			"pool_id": spec.PoolID,
+			"project": spec.ProjectID,
+		})
 
 		if !opts.DryRun {
 			if p.wifClient == nil {
@@ -424,8 +289,7 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 					Description: "Created by cloud-auth",
 				})
 			if err != nil {
-				return nil, core.ErrPermission("failed to create workload identity pool").
-					WithCause(err).WithProvider(core.GCP)
+				return nil, permErr("failed to create workload identity pool", err)
 			}
 			createdPool = true
 		}
@@ -448,16 +312,10 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 	}
 
 	if !providerExists {
-		action := core.PlannedAction{
-			Operation:    "create",
-			ResourceType: "workload-identity-provider",
-			Details: map[string]interface{}{
-				"provider_id":   spec.ProviderID,
-				"provider_type": spec.ProviderType,
-			},
-			Reversible: true,
-		}
-		plan.Actions = append(plan.Actions, action)
+		plan.Add("create", "workload-identity-provider", map[string]interface{}{
+			"provider_id":   spec.ProviderID,
+			"provider_type": spec.ProviderType,
+		})
 
 		if !opts.DryRun {
 			providerConfig := &WorkloadIdentityPoolProvider{
@@ -481,8 +339,7 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 			_, err := p.wifClient.CreateWorkloadIdentityPoolProvider(ctx, poolName, spec.ProviderID, providerConfig)
 			if err != nil {
 				// Roll the pool back only if THIS run created it.
-				failure := core.ErrPermission("failed to create workload identity provider").
-					WithCause(err).WithProvider(core.GCP)
+				failure := permErr("failed to create workload identity provider", err)
 				if createdPool {
 					if delErr := p.wifClient.DeleteWorkloadIdentityPool(ctx, poolName); delErr != nil {
 						return nil, &core.RollbackError{
@@ -546,48 +403,33 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 		}
 
 		if !saExists {
-			action := core.PlannedAction{
-				Operation:    "create",
-				ResourceType: "service-account",
-				Details:      map[string]interface{}{"email": saEmail},
-				Reversible:   true,
-			}
-			plan.Actions = append(plan.Actions, action)
+			plan.Add("create", "service-account", map[string]interface{}{"email": saEmail})
 
 			if !opts.DryRun && p.iamClient != nil {
 				_, err := p.iamClient.CreateServiceAccount(ctx, spec.ProjectID, accountID, "Cloud-auth managed SA")
 				if err != nil {
-					return nil, rollback(core.ErrPermission("failed to create service account").
-						WithCause(err).WithProvider(core.GCP))
+					return nil, rollback(permErr("failed to create service account", err))
 				}
 			}
 		}
 	}
 
 	// Step 4: Bind service account to workload identity
-	action := core.PlannedAction{
-		Operation:    "update",
-		ResourceType: "iam-binding",
-		Details: map[string]interface{}{
-			"service_account": spec.ServiceAccountEmail,
-			"pool":            poolName,
-		},
-		Reversible: true,
-	}
-	plan.Actions = append(plan.Actions, action)
+	plan.Add("update", "iam-binding", map[string]interface{}{
+		"service_account": spec.ServiceAccountEmail,
+		"pool":            poolName,
+	})
 
 	if !opts.DryRun && p.iamClient != nil {
-		// Get current policy
 		saResource := fmt.Sprintf("projects/%s/serviceAccounts/%s", spec.ProjectID, spec.ServiceAccountEmail)
 		policy, err := p.iamClient.GetIAMPolicy(ctx, saResource)
 		if err != nil {
-			return nil, rollback(core.ErrPermission("failed to get service account IAM policy").WithCause(err))
+			return nil, rollback(permErr("failed to get service account IAM policy", err))
 		}
 
 		// Add workload identity user binding, scoped as narrowly as the spec allows.
 		principalSet := spec.ImpersonationPrincipal(poolName)
 
-		// Check if binding already exists
 		bindingExists := false
 		for _, binding := range policy.Bindings {
 			if binding.Role == "roles/iam.workloadIdentityUser" {
@@ -613,11 +455,10 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 		}
 
 		if err := p.iamClient.SetIAMPolicy(ctx, saResource, policy); err != nil {
-			return nil, rollback(core.ErrPermission("failed to set service account IAM policy").WithCause(err))
+			return nil, rollback(permErr("failed to set service account IAM policy", err))
 		}
 	}
 
-	// Build output
 	resourceIDs := map[string]string{
 		"pool_name":             poolName,
 		"provider_name":         providerName,
@@ -773,7 +614,7 @@ func (p *Provider) deleteWorkloadIdentityPool(ctx context.Context, ref core.Mech
 	if providerName := ref.ResourceIDs["provider_name"]; providerName != "" {
 		if err := p.wifClient.DeleteWorkloadIdentityPoolProvider(ctx, providerName); err != nil {
 			if !isNotFoundError(err) {
-				return core.ErrPermission("failed to delete workload identity provider").WithCause(err)
+				return permErr("failed to delete workload identity provider", err)
 			}
 		}
 	}
@@ -783,7 +624,7 @@ func (p *Provider) deleteWorkloadIdentityPool(ctx context.Context, ref core.Mech
 	if poolName != "" {
 		others, err := p.wifClient.ListWorkloadIdentityPoolProviders(ctx, poolName)
 		if err != nil && !isNotFoundError(err) {
-			return core.ErrPermission("failed to list the pool's remaining providers").WithCause(err)
+			return permErr("failed to list the pool's remaining providers", err)
 		}
 		for _, o := range others {
 			if o != nil && o.State != "DELETED" {
@@ -809,11 +650,11 @@ func (p *Provider) deleteWorkloadIdentityPool(ctx context.Context, ref core.Mech
 		saResource := fmt.Sprintf("projects/%s/serviceAccounts/%s", ref.ResourceIDs["project_id"], sa)
 		policy, err := p.iamClient.GetIAMPolicy(ctx, saResource)
 		if err != nil && !isNotFoundError(err) {
-			return core.ErrPermission("failed to get service account IAM policy").WithCause(err)
+			return permErr("failed to get service account IAM policy", err)
 		}
 		if policy != nil && removeMembers(policy, drop) {
 			if err := p.iamClient.SetIAMPolicy(ctx, saResource, policy); err != nil {
-				return core.ErrPermission("failed to revoke impersonation on the service account").WithCause(err)
+				return permErr("failed to revoke impersonation on the service account", err)
 			}
 		}
 	}
@@ -823,7 +664,7 @@ func (p *Provider) deleteWorkloadIdentityPool(ctx context.Context, ref core.Mech
 	if poolName != "" && !shared && (created == "true" || (!known && ref.Owned)) {
 		if err := p.wifClient.DeleteWorkloadIdentityPool(ctx, poolName); err != nil {
 			if !isNotFoundError(err) {
-				return core.ErrPermission("failed to delete workload identity pool").WithCause(err)
+				return permErr("failed to delete workload identity pool", err)
 			}
 		}
 	}
@@ -889,124 +730,6 @@ func providerMismatch(live *WorkloadIdentityPoolProvider, spec *core.GCPWorkload
 	}
 	return ""
 }
-
-// GenerateAWSRoleAssumptionToken creates an OIDC identity token that can be used to assume an AWS IAM role via AssumeRoleWithWebIdentity.
-func (p *Provider) GenerateAWSRoleAssumptionToken(ctx context.Context, input *AWSRoleAssumptionInput) (*CrossCloudTokenOutput, error) {
-	if p.stsClient == nil {
-		return nil, core.ErrValidation("GCP STS client not configured").
-			WithProvider(core.GCP).
-			WithDetail("hint", "Configure GCP STS client using WithSTSClient option")
-	}
-
-	// Validate input
-	if input.ServiceAccountEmail == "" {
-		return nil, core.ErrValidation("ServiceAccountEmail is required").WithProvider(core.GCP)
-	}
-	if input.RoleARN == "" {
-		return nil, core.ErrValidation("RoleARN is required").WithProvider(core.GCP)
-	}
-
-	// For AWS, the audience should be "sts.amazonaws.com" (the standard AWS STS audience)
-	audience := "sts.amazonaws.com"
-
-	// Generate an OIDC identity token
-	idTokenInput := &GenerateIDTokenInput{
-		ServiceAccountEmail: input.ServiceAccountEmail,
-		Audience:            audience,
-		IncludeEmail:        true,
-	}
-
-	idTokenOutput, err := p.stsClient.GenerateIDToken(ctx, idTokenInput)
-	if err != nil {
-		return nil, core.ErrAuth("failed to generate identity token for AWS").
-			WithCause(err).
-			WithProvider(core.GCP).
-			WithResource("service-account", input.ServiceAccountEmail)
-	}
-
-	// Read the real expiry rather than assuming an hour.
-	expiresAt, err := tokenExpiry(idTokenOutput.Token)
-	if err != nil {
-		return nil, core.ErrInternal("generated identity token has no usable expiry").WithCause(err)
-	}
-
-	return &CrossCloudTokenOutput{
-		Token:     idTokenOutput.Token,
-		TokenType: "urn:ietf:params:oauth:token-type:jwt",
-		Audience:  audience,
-		ExpiresAt: expiresAt,
-		Issuer:    "https://accounts.google.com",
-	}, nil
-}
-
-// GenerateAzureFederatedToken creates an OIDC identity token that can be used to authenticate with Azure AD via federated credentials.
-func (p *Provider) GenerateAzureFederatedToken(ctx context.Context, input *AzureFederatedTokenInput) (*CrossCloudTokenOutput, error) {
-	if p.stsClient == nil {
-		return nil, core.ErrValidation("GCP STS client not configured").
-			WithProvider(core.GCP).
-			WithDetail("hint", "Configure GCP STS client using WithSTSClient option")
-	}
-
-	// Validate input
-	if input.ServiceAccountEmail == "" {
-		return nil, core.ErrValidation("ServiceAccountEmail is required").WithProvider(core.GCP)
-	}
-	if input.TenantID == "" {
-		return nil, core.ErrValidation("TenantID is required").WithProvider(core.GCP)
-	}
-	if input.ClientID == "" {
-		return nil, core.ErrValidation("ClientID is required").WithProvider(core.GCP)
-	}
-
-	// For Azure federated credentials, the default audience is "api://AzureADTokenExchange"
-	audience := input.Audience
-	if audience == "" {
-		audience = "api://AzureADTokenExchange"
-	}
-
-	// Generate an OIDC identity token
-	idTokenInput := &GenerateIDTokenInput{
-		ServiceAccountEmail: input.ServiceAccountEmail,
-		Audience:            audience,
-		IncludeEmail:        true,
-	}
-
-	idTokenOutput, err := p.stsClient.GenerateIDToken(ctx, idTokenInput)
-	if err != nil {
-		return nil, core.ErrAuth("failed to generate identity token for Azure").
-			WithCause(err).
-			WithProvider(core.GCP).
-			WithResource("service-account", input.ServiceAccountEmail)
-	}
-
-	// Read the real expiry rather than assuming an hour.
-	expiresAt, err := tokenExpiry(idTokenOutput.Token)
-	if err != nil {
-		return nil, core.ErrInternal("generated identity token has no usable expiry").WithCause(err)
-	}
-
-	return &CrossCloudTokenOutput{
-		Token:     idTokenOutput.Token,
-		TokenType: "urn:ietf:params:oauth:token-type:jwt",
-		Audience:  audience,
-		ExpiresAt: expiresAt,
-		Issuer:    "https://accounts.google.com",
-	}, nil
-}
-
-// tokenExpiry reads the exp claim from a minted identity token.
-func tokenExpiry(token string) (time.Time, error) {
-	claims, err := jwt.ParseUnverified(token)
-	if err != nil {
-		return time.Time{}, err
-	}
-	if claims.Expiry.IsZero() {
-		return time.Time{}, fmt.Errorf("token carries no exp claim")
-	}
-	return claims.Expiry, nil
-}
-
-// Helper functions
 
 // buildCredentialsConfig renders an external_account credential file, the shape GOOGLE_APPLICATION_CREDENTIALS expects.
 func buildCredentialsConfig(spec *core.GCPWorkloadIdentityPoolSpec) (string, error) {
@@ -1222,4 +945,9 @@ func init() {
 	if err := core.Register(New()); err != nil {
 		panic("cloud-auth/provider/gcp: registering the GCP provider: " + err.Error())
 	}
+}
+
+// permErr is a permission failure from this provider, wrapping the API error that caused it.
+func permErr(msg string, err error) *core.CloudAuthError {
+	return core.ErrPermission(msg).WithCause(err).WithProvider(core.GCP)
 }

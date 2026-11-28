@@ -120,14 +120,6 @@ func TestRequestPaths(t *testing.T) {
 			why:        "sys/auth/<path> is write-only; the readable form is sys/mounts/auth/<path>",
 		},
 		{
-			name: "tune auth method",
-			call: func(c *restClient) error {
-				return c.TuneAuthMethod(t.Context(), "jwt", &AuthMethodConfig{MaxLeaseTTL: "1h"})
-			},
-			wantMethod: http.MethodPost,
-			wantPath:   "/v1/sys/auth/jwt/tune",
-		},
-		{
 			name:       "JWT role uses the SINGULAR role",
 			call:       func(c *restClient) error { return c.WriteJWTRole(t.Context(), "jwt", "ci", &JWTRole{UserClaim: "sub"}) },
 			wantMethod: http.MethodPost,
@@ -151,21 +143,6 @@ func TestRequestPaths(t *testing.T) {
 			why:        "the AWS auth method has several config endpoints; the others configure nothing that matters here",
 		},
 		{
-			name:       "secrets engine mount",
-			call:       func(c *restClient) error { return c.EnableSecretsEngine(t.Context(), "aws", "aws", nil) },
-			wantMethod: http.MethodPost,
-			wantPath:   "/v1/sys/mounts/aws",
-		},
-		{
-			name: "secrets role uses the PLURAL roles",
-			call: func(c *restClient) error {
-				return c.WriteAWSSecretsRole(t.Context(), "aws", "deploy", &AWSSecretsRole{CredentialType: "assumed_role"})
-			},
-			wantMethod: http.MethodPost,
-			wantPath:   "/v1/aws/roles/deploy",
-			why:        "secrets engines use roles/, auth methods use role/ — a 404 on a mount that exists",
-		},
-		{
 			name: "policies live under sys/policies/acl",
 			call: func(c *restClient) error {
 				return c.WritePolicy(t.Context(), "ci", "path \"secret/*\" { capabilities = [\"read\"] }")
@@ -184,9 +161,7 @@ func TestRequestPaths(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeVaultServer(t)
 			f.respond(func(_ *recordedRequest, w http.ResponseWriter) {
-				writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{
-					"type": "jwt", "policy": "x", "credential_type": "assumed_role",
-				}})
+				writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{"type": "jwt"}})
 			})
 
 			if err := tc.call(f.client(t)); err != nil {
@@ -197,47 +172,6 @@ func TestRequestPaths(t *testing.T) {
 				t.Errorf("%s %s, want %s %s\n%s", got.Method, got.Path, tc.wantMethod, tc.wantPath, tc.why)
 			}
 		})
-	}
-}
-
-// The credential endpoints are separate for a reason: creds and sts issue different credential kinds, and assumed_role needs the sts one.
-func TestAWSCredentialEndpoints(t *testing.T) {
-	f := newFakeVaultServer(t)
-	f.respond(func(_ *recordedRequest, w http.ResponseWriter) {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"lease_id": "aws/creds/deploy/abc", "lease_duration": 3600,
-			"data": map[string]any{
-				"access_key": "ASIAEXAMPLE", "secret_key": "s3cret", "security_token": "tok",
-			},
-		})
-	})
-	c := f.client(t)
-
-	if _, err := c.GenerateAWSCredentials(t.Context(), "aws", "deploy"); err != nil {
-		t.Fatalf("GenerateAWSCredentials: %v", err)
-	}
-	if got := f.last().Path; got != "/v1/aws/creds/deploy" {
-		t.Errorf("creds path = %q", got)
-	}
-
-	creds, err := c.GenerateAWSSTSCredentials(t.Context(), "aws", "deploy",
-		"arn:aws:iam::123456789012:role/target", "15m")
-	if err != nil {
-		t.Fatalf("GenerateAWSSTSCredentials: %v", err)
-	}
-	last := f.last()
-	if last.Path != "/v1/aws/sts/deploy" {
-		t.Errorf("sts path = %q, want /v1/aws/sts/deploy", last.Path)
-	}
-	if !strings.Contains(last.Query, "role_arn=") || !strings.Contains(last.Query, "ttl=15m") {
-		t.Errorf("query = %q, want role_arn and ttl", last.Query)
-	}
-	// security_token is Vault's field name; the domain type calls it SessionToken.
-	if creds.SessionToken != "tok" {
-		t.Errorf("SessionToken = %q, want the security_token field mapped through", creds.SessionToken)
-	}
-	if creds.LeaseID != "aws/creds/deploy/abc" {
-		t.Errorf("LeaseID = %q, want it carried from the envelope", creds.LeaseID)
 	}
 }
 
@@ -346,44 +280,6 @@ func TestEmptyResponseIsNotAnError(t *testing.T) {
 	})
 	if err := f.client(t).WriteJWTRole(t.Context(), "jwt", "ci", &JWTRole{UserClaim: "sub"}); err != nil {
 		t.Errorf("a 204 write was reported as an error: %v", err)
-	}
-}
-
-// Token creation reads the auth block, not data.
-func TestCreateTokenReadsTheAuthBlock(t *testing.T) {
-	f := newFakeVaultServer(t)
-	f.respond(func(_ *recordedRequest, w http.ResponseWriter) {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"data": nil,
-			"auth": map[string]any{
-				"client_token": "hvs.newtoken", "accessor": "acc",
-				"policies": []string{"default", "ci"}, "lease_duration": 3600, "renewable": true,
-			},
-		})
-	})
-
-	tok, err := f.client(t).CreateToken(t.Context(), &CreateTokenOptions{
-		Policies: []string{"ci"}, TTL: "1h", Renewable: true,
-	})
-	if err != nil {
-		t.Fatalf("CreateToken: %v", err)
-	}
-	if tok.Token != "hvs.newtoken" {
-		t.Errorf("Token = %q", tok.Token)
-	}
-	if !tok.Renewable || tok.LeaseDuration != 3600 {
-		t.Errorf("lease fields not mapped: %+v", tok)
-	}
-}
-
-// A response with no auth block must be an error, not a TokenResponse holding an empty string that fails at the point of use.
-func TestCreateTokenRejectsAMissingAuthBlock(t *testing.T) {
-	f := newFakeVaultServer(t)
-	f.respond(func(_ *recordedRequest, w http.ResponseWriter) {
-		writeJSON(w, http.StatusOK, map[string]any{"data": map[string]any{}})
-	})
-	if _, err := f.client(t).CreateToken(t.Context(), nil); err == nil {
-		t.Error("want an error when the response carries no auth block")
 	}
 }
 

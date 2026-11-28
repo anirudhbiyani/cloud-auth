@@ -2,6 +2,7 @@ package gcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -49,11 +50,6 @@ func (c *restClient) CreateServiceAccount(ctx context.Context, projectID, accoun
 		return nil, err
 	}
 	return out.toDomain(), nil
-}
-
-// DeleteServiceAccount deletes a service account by resource name.
-func (c *restClient) DeleteServiceAccount(ctx context.Context, name string) error {
-	return c.do(ctx, http.MethodDelete, c.iamURL+"/"+name, nil, nil, name)
 }
 
 // wirePolicy is the wire shape of an IAM policy.
@@ -134,7 +130,7 @@ func (c *restClient) SetIAMPolicy(ctx context.Context, resource string, policy *
 // isEtagConflict reports a lost compare-and-swap, so the caller can say what actually happened instead of reporting a bare 409.
 func isEtagConflict(err error) bool {
 	var apiErr *apiError
-	if !errorsAs(err, &apiErr) {
+	if !errors.As(err, &apiErr) {
 		return false
 	}
 	return apiErr.StatusCode == http.StatusConflict &&

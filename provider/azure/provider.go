@@ -19,7 +19,6 @@ type Provider struct {
 	mu          sync.Mutex
 	graphClient GraphClient
 	armClient   ARMClient
-	tokenClient TokenClient
 
 	// resolveFailed caches a credential-resolution failure so the second call reports the original cause rather than silently retrying a lookup that will fail the same way.
 	resolveFailed error
@@ -52,103 +51,7 @@ func (p *Provider) resolve(ctx context.Context, needGraph, needARM bool) error {
 	if p.armClient == nil {
 		p.armClient = clients.ARM
 	}
-	if p.tokenClient == nil {
-		p.tokenClient = clients.Token
-	}
 	return nil
-}
-
-// TokenClient abstracts Azure token acquisition operations.
-type TokenClient interface {
-	// ExchangeToken exchanges a federated identity token for an Azure AD token.
-	ExchangeToken(ctx context.Context, input *ExchangeTokenInput) (*ExchangeTokenOutput, error)
-	// GetManagedIdentityToken gets an access token from the Azure Instance Metadata Service.
-	GetManagedIdentityToken(ctx context.Context, input *GetManagedIdentityTokenInput) (*GetManagedIdentityTokenOutput, error)
-}
-
-// GetManagedIdentityTokenInput contains parameters for getting a managed identity token.
-type GetManagedIdentityTokenInput struct {
-	// Resource is the Azure resource to get a token for.
-	Resource string
-	// ClientID is the client ID of a user-assigned managed identity (optional).
-	ClientID string
-}
-
-// GetManagedIdentityTokenOutput contains the managed identity token.
-type GetManagedIdentityTokenOutput struct {
-	AccessToken string
-	ExpiresOn   time.Time
-	Resource    string
-	TokenType   string
-	ClientID    string
-}
-
-// CrossCloudTokenOutput contains a token that can be used for cross-cloud authentication.
-type CrossCloudTokenOutput struct {
-	// Token is the token value (JWT for OIDC).
-	Token string
-	// TokenType describes the type of token.
-	TokenType string
-	// Audience is the intended audience for the token.
-	Audience string
-	// ExpiresAt is when the token expires.
-	ExpiresAt time.Time
-	// Issuer is the token issuer.
-	Issuer string
-}
-
-// AWSRoleAssumptionInput contains parameters for generating a token for AWS role assumption.
-type AWSRoleAssumptionInput struct {
-	// TenantID is the Azure AD tenant ID.
-	TenantID string
-	// ClientID is the Azure AD application or managed identity client ID.
-	ClientID string
-	// RoleARN is the AWS IAM role ARN to assume.
-	RoleARN string
-	// UseManagedIdentity if true, uses Azure managed identity instead of app registration.
-	UseManagedIdentity bool
-}
-
-// GCPWorkloadIdentityInput contains parameters for generating a token for GCP WIF.
-type GCPWorkloadIdentityInput struct {
-	// TenantID is the Azure AD tenant ID.
-	TenantID string
-	// ClientID is the Azure AD application or managed identity client ID.
-	ClientID string
-	// ProjectNumber is the GCP project number.
-	ProjectNumber string
-	// PoolID is the Workload Identity Pool ID.
-	PoolID string
-	// ProviderID is the provider ID within the pool.
-	ProviderID string
-	// UseManagedIdentity if true, uses Azure managed identity instead of app registration.
-	UseManagedIdentity bool
-}
-
-// ExchangeTokenInput contains parameters for Azure AD token exchange.
-type ExchangeTokenInput struct {
-	// TenantID is the Azure AD tenant ID.
-	TenantID string
-	// ClientID is the client/application ID of the Azure AD app or managed identity.
-	ClientID string
-	// FederatedToken is the external identity token (JWT) from the federated IdP.
-	FederatedToken string
-	// Scope is the resource/scope to request access to.
-	Scope string
-	// ClientAssertion is an alternative to FederatedToken for client credential flow.
-	ClientAssertion string
-	// ClientAssertionType specifies the type of client assertion.
-	ClientAssertionType string
-}
-
-// ExchangeTokenOutput contains the response from Azure AD token exchange.
-type ExchangeTokenOutput struct {
-	AccessToken  string
-	TokenType    string
-	ExpiresIn    int // seconds
-	ExtExpiresIn int // extended expiry in seconds
-	ExpiresOn    time.Time
-	Resource     string
 }
 
 // GraphClient abstracts Microsoft Graph API operations.
@@ -156,16 +59,12 @@ type GraphClient interface {
 	// Application operations
 	GetApplication(ctx context.Context, id string) (*Application, error)
 	CreateApplication(ctx context.Context, app *Application) (*Application, error)
-	UpdateApplication(ctx context.Context, id string, app *Application) error
 	DeleteApplication(ctx context.Context, id string) error
 	ListApplications(ctx context.Context) ([]*Application, error)
 
-	// Service Principal operations
-	GetServicePrincipal(ctx context.Context, id string) (*ServicePrincipal, error)
 	CreateServicePrincipal(ctx context.Context, appID string) (*ServicePrincipal, error)
 	// FindServicePrincipalByAppID returns nil, nil when the application has no service principal.
 	FindServicePrincipalByAppID(ctx context.Context, appID string) (*ServicePrincipal, error)
-	DeleteServicePrincipal(ctx context.Context, id string) error
 
 	// Federated Identity Credential operations
 	GetFederatedIdentityCredential(ctx context.Context, appID, credentialID string) (*FederatedIdentityCredential, error)
@@ -263,13 +162,6 @@ func WithARMClient(client ARMClient) ProviderOption {
 	}
 }
 
-// WithTokenClient sets the token client for credential acquisition.
-func WithTokenClient(client TokenClient) ProviderOption {
-	return func(p *Provider) {
-		p.tokenClient = client
-	}
-}
-
 // New creates a new Azure provider.
 func New(opts ...ProviderOption) *Provider {
 	p := &Provider{}
@@ -293,16 +185,6 @@ func (p *Provider) Capabilities() []core.Capability {
 		core.CapabilityDryRun,
 		core.CapabilityFederationOIDC,
 	}
-}
-
-// HasCapability implements core.Provider.
-func (p *Provider) HasCapability(cap core.Capability) bool {
-	for _, c := range p.Capabilities() {
-		if c == cap {
-			return true
-		}
-	}
-	return false
 }
 
 // requireClients reports whether this provider can talk to Azure at all.
@@ -397,8 +279,7 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 		if p.graphClient != nil {
 			var err error
 			if existing, err = p.findApplicationByDisplayName(ctx, spec.ApplicationDisplayName); err != nil {
-				return nil, core.ErrPermission("failed to look up application by display name").
-					WithCause(err).WithProvider(core.Azure)
+				return nil, permErr("failed to look up application by display name", err)
 			}
 		}
 		// A display name is not an identity: anyone who can register an application can take a predictable one first, and adopting theirs would hang this trust on an app they own. Only one carrying the tag this tool writes is adopted.
@@ -412,14 +293,7 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 			appID = existing.AppID
 			appObjectID = existing.ID
 		} else {
-			// Create new application
-			action := core.PlannedAction{
-				Operation:    "create",
-				ResourceType: "application",
-				Details:      map[string]interface{}{"display_name": spec.ApplicationDisplayName},
-				Reversible:   true,
-			}
-			plan.Actions = append(plan.Actions, action)
+			plan.Add("create", "application", map[string]interface{}{"display_name": spec.ApplicationDisplayName})
 		}
 
 		if existing == nil && !opts.DryRun {
@@ -435,8 +309,7 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 				Tags:           []string{cloudAuthAppTag},
 			})
 			if err != nil {
-				return nil, core.ErrPermission("failed to create application").
-					WithCause(err).WithProvider(core.Azure)
+				return nil, permErr("failed to create application", err)
 			}
 			appID = app.AppID
 			appObjectID = app.ID
@@ -454,23 +327,15 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 		if !createdApp {
 			var err error
 			if sp, err = p.graphClient.FindServicePrincipalByAppID(ctx, appID); err != nil {
-				return nil, core.ErrPermission("failed to look up service principal").
-					WithCause(err).WithProvider(core.Azure)
+				return nil, permErr("failed to look up service principal", err)
 			}
 		}
 		if sp == nil {
-			action := core.PlannedAction{
-				Operation:    "create",
-				ResourceType: "service-principal",
-				Details:      map[string]interface{}{"app_id": appID},
-				Reversible:   true,
-			}
-			plan.Actions = append(plan.Actions, action)
+			plan.Add("create", "service-principal", map[string]interface{}{"app_id": appID})
 
 			var err error
 			if sp, err = p.graphClient.CreateServicePrincipal(ctx, appID); err != nil {
-				failure := core.ErrPermission("failed to create service principal").
-					WithCause(err).WithProvider(core.Azure)
+				failure := permErr("failed to create service principal", err)
 				if createdApp {
 					return nil, undo(ctx, failure, "application/"+appObjectID, func(rctx context.Context) error {
 						return p.graphClient.DeleteApplication(rctx, appObjectID)
@@ -483,25 +348,18 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 	}
 
 	// Step 3: Add federated identity credential
-	action := core.PlannedAction{
-		Operation:    "create",
-		ResourceType: "federated-identity-credential",
-		Details: map[string]interface{}{
-			"name":    spec.FederatedCredentialName,
-			"issuer":  spec.Issuer,
-			"subject": spec.Subject,
-		},
-		Reversible: true,
-	}
-	plan.Actions = append(plan.Actions, action)
+	plan.Add("create", "federated-identity-credential", map[string]interface{}{
+		"name":    spec.FederatedCredentialName,
+		"issuer":  spec.Issuer,
+		"subject": spec.Subject,
+	})
 
 	if !opts.DryRun {
 		// Credential names are unique per application and Graph refuses a duplicate, so a re-run must find the one it made last time rather than create.
 		if !createdApp {
 			existing, err := p.graphClient.ListFederatedIdentityCredentials(ctx, appObjectID)
 			if err != nil {
-				return nil, core.ErrPermission("failed to list federated credentials").
-					WithCause(err).WithProvider(core.Azure)
+				return nil, permErr("failed to list federated credentials", err)
 			}
 			for _, c := range existing {
 				if c != nil && c.Name == spec.FederatedCredentialName {
@@ -533,8 +391,7 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 			Description: "Created by cloud-auth",
 		})
 		if err != nil {
-			failure := core.ErrPermission("failed to create federated credential").
-				WithCause(err).WithProvider(core.Azure)
+			failure := permErr("failed to create federated credential", err)
 			if createdApp {
 				return nil, undo(ctx, failure, "application/"+appObjectID, func(rctx context.Context) error {
 					return p.graphClient.DeleteApplication(rctx, appObjectID)
@@ -548,16 +405,10 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 	// Step 4: Create role assignments if specified.
 	var roleAssignmentErrs []error
 	for _, ra := range spec.RoleAssignments {
-		action := core.PlannedAction{
-			Operation:    "create",
-			ResourceType: "role-assignment",
-			Details: map[string]interface{}{
-				"role":  ra.RoleDefinitionID,
-				"scope": ra.Scope,
-			},
-			Reversible: true,
-		}
-		plan.Actions = append(plan.Actions, action)
+		plan.Add("create", "role-assignment", map[string]interface{}{
+			"role":  ra.RoleDefinitionID,
+			"scope": ra.Scope,
+		})
 
 		if !opts.DryRun {
 			spID := resourceIDs["service_principal_id"]
@@ -633,23 +484,15 @@ func (p *Provider) setupManagedIdentityFederated(ctx context.Context, spec *core
 			identityExists = true
 		case isNotFoundError(err):
 		default:
-			return nil, core.ErrPermission("could not determine whether the managed identity exists").
-				WithCause(err).WithProvider(core.Azure).
-				WithResource("managed-identity", spec.ManagedIdentityName)
+			return nil, permErr("could not determine whether the managed identity exists", err).WithResource("managed-identity", spec.ManagedIdentityName)
 		}
 	}
 
 	if !identityExists && spec.CreateManagedIdentity {
-		action := core.PlannedAction{
-			Operation:    "create",
-			ResourceType: "managed-identity",
-			Details: map[string]interface{}{
-				"name":           spec.ManagedIdentityName,
-				"resource_group": spec.ResourceGroup,
-			},
-			Reversible: true,
-		}
-		plan.Actions = append(plan.Actions, action)
+		plan.Add("create", "managed-identity", map[string]interface{}{
+			"name":           spec.ManagedIdentityName,
+			"resource_group": spec.ResourceGroup,
+		})
 
 		if !opts.DryRun {
 			if p.armClient == nil {
@@ -662,8 +505,7 @@ func (p *Provider) setupManagedIdentityFederated(ctx context.Context, spec *core
 			var err error
 			mi, err = p.armClient.CreateManagedIdentity(ctx, spec.SubscriptionID, spec.ResourceGroup, spec.ManagedIdentityName, "eastus")
 			if err != nil {
-				return nil, core.ErrPermission("failed to create managed identity").
-					WithCause(err).WithProvider(core.Azure)
+				return nil, permErr("failed to create managed identity", err)
 			}
 			createdIdentity = true
 		}
@@ -682,17 +524,11 @@ func (p *Provider) setupManagedIdentityFederated(ctx context.Context, spec *core
 	resourceIDs["identity_name"] = spec.ManagedIdentityName
 
 	// Step 2: Add federated credential
-	action := core.PlannedAction{
-		Operation:    "create",
-		ResourceType: "federated-identity-credential",
-		Details: map[string]interface{}{
-			"name":    spec.FederatedCredentialName,
-			"issuer":  spec.Issuer,
-			"subject": spec.Subject,
-		},
-		Reversible: true,
-	}
-	plan.Actions = append(plan.Actions, action)
+	plan.Add("create", "federated-identity-credential", map[string]interface{}{
+		"name":    spec.FederatedCredentialName,
+		"issuer":  spec.Issuer,
+		"subject": spec.Subject,
+	})
 
 	if !opts.DryRun {
 		audiences := spec.Audiences
@@ -709,8 +545,7 @@ func (p *Provider) setupManagedIdentityFederated(ctx context.Context, spec *core
 				Audiences: audiences,
 			})
 		if err != nil {
-			failure := core.ErrPermission("failed to create federated credential").
-				WithCause(err).WithProvider(core.Azure)
+			failure := permErr("failed to create federated credential", err)
 			if createdIdentity {
 				return nil, undo(ctx, failure, "managed-identity/"+spec.ManagedIdentityName, func(rctx context.Context) error {
 					return p.armClient.DeleteManagedIdentity(rctx, spec.SubscriptionID, spec.ResourceGroup, spec.ManagedIdentityName)
@@ -726,16 +561,10 @@ func (p *Provider) setupManagedIdentityFederated(ctx context.Context, spec *core
 	// Step 3: Create role assignments Collected, not printed — see roleAssignmentWarnings.
 	var roleAssignmentErrs []error
 	for _, ra := range spec.RoleAssignments {
-		action := core.PlannedAction{
-			Operation:    "create",
-			ResourceType: "role-assignment",
-			Details: map[string]interface{}{
-				"role":  ra.RoleDefinitionID,
-				"scope": ra.Scope,
-			},
-			Reversible: true,
-		}
-		plan.Actions = append(plan.Actions, action)
+		plan.Add("create", "role-assignment", map[string]interface{}{
+			"role":  ra.RoleDefinitionID,
+			"scope": ra.Scope,
+		})
 
 		if !opts.DryRun && mi != nil {
 			if err := p.grantRole(ctx, ra, mi.PrincipalID, resourceIDs); err != nil {
@@ -863,7 +692,7 @@ func (p *Provider) Delete(ctx context.Context, ref core.MechanismRef, opts core.
 			if credID := ref.ResourceIDs["federated_credential_id"]; credID != "" {
 				if err := p.graphClient.DeleteFederatedIdentityCredential(ctx, appID, credID); err != nil {
 					if !isNotFoundError(err) {
-						return core.ErrPermission("failed to delete federated credential").WithCause(err)
+						return permErr("failed to delete federated credential", err)
 					}
 				}
 			}
@@ -872,7 +701,7 @@ func (p *Provider) Delete(ctx context.Context, ref core.MechanismRef, opts core.
 			if ref.Owned {
 				if err := p.graphClient.DeleteApplication(ctx, appID); err != nil {
 					if !isNotFoundError(err) {
-						return core.ErrPermission("failed to delete application").WithCause(err)
+						return permErr("failed to delete application", err)
 					}
 				}
 			}
@@ -892,7 +721,7 @@ func (p *Provider) Delete(ctx context.Context, ref core.MechanismRef, opts core.
 					ref.ResourceIDs["resource_group"],
 					identityName, credName)
 				if err != nil && !isNotFoundError(err) {
-					return core.ErrPermission("failed to delete federated credential").WithCause(err)
+					return permErr("failed to delete federated credential", err)
 				}
 			}
 
@@ -903,7 +732,7 @@ func (p *Provider) Delete(ctx context.Context, ref core.MechanismRef, opts core.
 					ref.ResourceIDs["resource_group"],
 					identityName)
 				if err != nil && !isNotFoundError(err) {
-					return core.ErrPermission("failed to delete managed identity").WithCause(err)
+					return permErr("failed to delete managed identity", err)
 				}
 			}
 		}
@@ -911,137 +740,6 @@ func (p *Provider) Delete(ctx context.Context, ref core.MechanismRef, opts core.
 
 	return nil
 }
-
-// GenerateAWSRoleAssumptionToken creates an OIDC identity token that can be used to assume an AWS IAM role via AssumeRoleWithWebIdentity.
-func (p *Provider) GenerateAWSRoleAssumptionToken(ctx context.Context, input *AWSRoleAssumptionInput) (*CrossCloudTokenOutput, error) {
-	// Checked before the client, because the field validation below dereferences it: a nil input is a caller bug, but panicking takes the process down instead of returning the error the caller can act on.
-	if input == nil {
-		return nil, core.ErrValidation("input is required").WithProvider(core.Azure)
-	}
-	if p.tokenClient == nil {
-		return nil, core.ErrValidation("Azure token client not configured").
-			WithProvider(core.Azure).
-			WithDetail("hint", "Configure Azure token client using WithTokenClient option")
-	}
-
-	// Validate input
-	if input.TenantID == "" {
-		return nil, core.ErrValidation("TenantID is required").WithProvider(core.Azure)
-	}
-	if input.ClientID == "" {
-		return nil, core.ErrValidation("ClientID is required").WithProvider(core.Azure)
-	}
-	if input.RoleARN == "" {
-		return nil, core.ErrValidation("RoleARN is required").WithProvider(core.Azure)
-	}
-
-	// For AWS, we need to get a token with AWS STS as the audience AWS expects the audience to be "sts.amazonaws.com"
-	audience := "sts.amazonaws.com"
-
-	var token string
-	var expiresAt time.Time
-
-	if input.UseManagedIdentity {
-		// Get token from managed identity
-		miTokenInput := &GetManagedIdentityTokenInput{
-			Resource: audience,
-			ClientID: input.ClientID,
-		}
-
-		miTokenOutput, err := p.tokenClient.GetManagedIdentityToken(ctx, miTokenInput)
-		if err != nil {
-			return nil, core.ErrAuth("failed to get managed identity token for AWS").
-				WithCause(err).
-				WithProvider(core.Azure)
-		}
-
-		token = miTokenOutput.AccessToken
-		expiresAt = miTokenOutput.ExpiresOn
-	} else {
-		// For app registrations, we would need to use a different flow Since we don't have the app secret, we need to be running in a context where we can get an identity token (e.g., Azure Functions, AKS with workload identity)
-		return nil, core.ErrValidation("App registration token generation requires running in an Azure environment with workload identity").
-			WithProvider(core.Azure).
-			WithDetail("hint", "Set UseManagedIdentity=true when running on Azure, or use workload identity federation")
-	}
-
-	return &CrossCloudTokenOutput{
-		Token:     token,
-		TokenType: "urn:ietf:params:oauth:token-type:jwt",
-		Audience:  audience,
-		ExpiresAt: expiresAt,
-		Issuer:    fmt.Sprintf("https://login.microsoftonline.com/%s/v2.0", input.TenantID),
-	}, nil
-}
-
-// GenerateGCPWorkloadIdentityToken creates an OIDC identity token that can be used with GCP Workload Identity Federation.
-func (p *Provider) GenerateGCPWorkloadIdentityToken(ctx context.Context, input *GCPWorkloadIdentityInput) (*CrossCloudTokenOutput, error) {
-	// Checked before the client, because the field validation below dereferences it: a nil input is a caller bug, but panicking takes the process down instead of returning the error the caller can act on.
-	if input == nil {
-		return nil, core.ErrValidation("input is required").WithProvider(core.Azure)
-	}
-	if p.tokenClient == nil {
-		return nil, core.ErrValidation("Azure token client not configured").
-			WithProvider(core.Azure).
-			WithDetail("hint", "Configure Azure token client using WithTokenClient option")
-	}
-
-	// Validate input
-	if input.TenantID == "" {
-		return nil, core.ErrValidation("TenantID is required").WithProvider(core.Azure)
-	}
-	if input.ClientID == "" {
-		return nil, core.ErrValidation("ClientID is required").WithProvider(core.Azure)
-	}
-	if input.ProjectNumber == "" {
-		return nil, core.ErrValidation("ProjectNumber is required").WithProvider(core.Azure)
-	}
-	if input.PoolID == "" {
-		return nil, core.ErrValidation("PoolID is required").WithProvider(core.Azure)
-	}
-	if input.ProviderID == "" {
-		return nil, core.ErrValidation("ProviderID is required").WithProvider(core.Azure)
-	}
-
-	// Build the GCP audience (full resource name of the WIF provider)
-	audience := fmt.Sprintf("//iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s/providers/%s",
-		input.ProjectNumber, input.PoolID, input.ProviderID)
-
-	var token string
-	var expiresAt time.Time
-
-	if input.UseManagedIdentity {
-		// Get token from managed identity
-		miTokenInput := &GetManagedIdentityTokenInput{
-			Resource: audience,
-			ClientID: input.ClientID,
-		}
-
-		miTokenOutput, err := p.tokenClient.GetManagedIdentityToken(ctx, miTokenInput)
-		if err != nil {
-			return nil, core.ErrAuth("failed to get managed identity token for GCP").
-				WithCause(err).
-				WithProvider(core.Azure)
-		}
-
-		token = miTokenOutput.AccessToken
-		expiresAt = miTokenOutput.ExpiresOn
-	} else {
-		// For app registrations, similar limitation as AWS
-		return nil, core.ErrValidation("App registration token generation requires running in an Azure environment with workload identity").
-			WithProvider(core.Azure).
-			WithDetail("hint", "Set UseManagedIdentity=true when running on Azure, or use workload identity federation")
-	}
-
-	return &CrossCloudTokenOutput{
-		Token:     token,
-		TokenType: "urn:ietf:params:oauth:token-type:jwt",
-		Audience:  audience,
-		ExpiresAt: expiresAt,
-		Issuer:    fmt.Sprintf("https://login.microsoftonline.com/%s/v2.0", input.TenantID),
-	}, nil
-}
-
-// Helper functions
 
 // isNotFoundError reports whether err means "the resource is absent", as opposed to "we could not tell" — a distinction Setup's create-or-update decision and the delete path both depend on.
 func isNotFoundError(err error) bool {
@@ -1298,7 +996,7 @@ func (p *Provider) revokeRoles(ctx context.Context, ref core.MechanismRef) error
 			if isNotFoundError(err) {
 				continue
 			}
-			return core.ErrPermission("failed to list role assignments").WithCause(err).WithResource("scope", scope)
+			return permErr("failed to list role assignments", err).WithResource("scope", scope)
 		}
 		for _, a := range live {
 			// Only the assignment made AT this scope: one inherited from above was not created here.
@@ -1307,9 +1005,14 @@ func (p *Provider) revokeRoles(ctx context.Context, ref core.MechanismRef) error
 			}
 			id := a.ID[strings.LastIndex(a.ID, "/")+1:]
 			if err := p.armClient.DeleteRoleAssignment(ctx, scope, id); err != nil && !isNotFoundError(err) {
-				return core.ErrPermission("failed to delete role assignment").WithCause(err).WithResource("role-assignment", a.ID)
+				return permErr("failed to delete role assignment", err).WithResource("role-assignment", a.ID)
 			}
 		}
 	}
 	return nil
+}
+
+// permErr is a permission failure from this provider, wrapping the API error that caused it.
+func permErr(msg string, err error) *core.CloudAuthError {
+	return core.ErrPermission(msg).WithCause(err).WithProvider(core.Azure)
 }

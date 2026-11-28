@@ -27,10 +27,3 @@ func (s *Scrubber) AddCredentials(c *core.Credentials) {
 	s.AddSecret(plain.SessionToken)
 	s.AddSecret(plain.AccessToken)
 }
-
-// AddToken registers a source proof's value, should one ever be handled.
-func (s *Scrubber) AddToken(t *core.SourceToken) {
-	if t != nil {
-		s.AddSecret(t.Reveal())
-	}
-}

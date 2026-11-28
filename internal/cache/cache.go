@@ -58,9 +58,6 @@ func WithJitter(d time.Duration) Option { return func(x *Cache) { x.jitter = d }
 // WithErrorTTL sets how long a fetch failure is remembered before another attempt is made.
 func WithErrorTTL(d time.Duration) Option { return func(x *Cache) { x.errorTTL = d } }
 
-// WithFetchTimeout bounds each background refresh.
-func WithFetchTimeout(d time.Duration) Option { return func(x *Cache) { x.fetchTimeout = d } }
-
 // New builds a Cache around fetch.
 func New(fetch FetchFunc, opts ...Option) *Cache {
 	c := &Cache{

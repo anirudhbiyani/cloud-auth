@@ -122,109 +122,10 @@ Runtime commands (obtain credentials, zero static secrets):
   version     Show version information
   help        Show this help message
 
-Setup Options (File-based):
-  -f, --file <path>       Spec file (YAML or JSON)
-
-Setup Options (Flag-based):
-  --type <type>           Mechanism type (aws-oidc, gcp-wif, azure-federated, k8s-federation);
-                          anthropic_federation is spec-file only (-f)
-  
-  AWS OIDC Role Trust (--type aws-oidc):
-    --role-name <name>      AWS IAM role name to create/update
-    --account-id <id>       AWS account ID (12 digits)
-    --oidc-url <url>        OIDC provider URL (e.g., https://token.actions.githubusercontent.com)
-    --audience <aud>        Expected audience claim (default: sts.amazonaws.com)
-    --subject <sub>         Subject claim pattern (e.g., repo:org/repo:*). REQUIRED:
-                            a trust pinning only the audience is assumable by every
-                            workload the issuer serves
-    --require-idp-authorized-role
-                            Require sts:RoleAuthorizedByIdp: the identity provider must
-                            name this role in its https://aws.amazon.com/roles claim.
-                            STS enforces it BEFORE the trust policy, so enabling it for
-                            an issuer that does not emit the claim locks everyone out.
-    --allow-unscoped-subject      Create the trust with NO subject condition. Every
-                            workload the issuer serves will be able to assume the role
-    --unscoped-justification <s>  Why that is acceptable here (required with the above)
-    --source <provider>     Source identity provider (github, gcp, azure, k8s, okta)
-    --policy-arns <arns>    Comma-separated policy ARNs to attach
-
-  GCP Workload Identity (--type gcp-wif):
-    --project-id <id>       GCP project ID
-    --project-number <num>  GCP project number
-    --pool-id <id>          Workload Identity Pool ID
-    --provider-id <id>      Provider ID within the pool
-    --provider-type <type>  Provider type: oidc (recommended) or aws (legacy SigV4 trust)
-    --aws-account-id <id>   AWS account ID (for aws provider type)
-    --oidc-url <url>        OIDC issuer URL (for oidc provider type)
-    --service-account <sa>  GCP service account email to impersonate
-    --source <provider>     Source identity provider
-    --attribute-condition <cel>  REQUIRED. CEL expression gating which identities the
-                            pool provider accepts. Without it the provider accepts
-                            every identity the issuer will mint a token for
-    --subject-scope <sub>   REQUIRED (or --attribute-scope). Which pool identity may
-                            impersonate the service account. Without it, every identity
-                            that can federate through ANY provider in the pool can
-    --attribute-scope <n/v> Alternative to --subject-scope, as "name/value"
-    --allow-whole-pool-impersonation  Accept both of the above being unset. Needs
-                            --unscoped-justification
-
-  Azure Federated Credential (--type azure-federated):
-    --tenant-id <id>        Azure AD tenant ID
-    --identity-type <type>  Identity type (app, managed-identity)
-    --app-name <name>       Application display name (for app type)
-    --app-id <id>           Existing application ID (for app type)
-    --identity-name <name>  Managed identity name (for managed-identity type)
-    --resource-group <rg>   Resource group (for managed-identity type)
-    --subscription-id <id>  Subscription ID (for managed-identity type)
-    --credential-name <n>   Federated credential name
-    --issuer <url>          OIDC issuer URL
-    --subject <sub>         Subject claim
-    --source <provider>     Source identity provider
-
-  K8s Service Account Federation (--type k8s-federation):
-    --cluster-name <name>   Kubernetes cluster name
-    --k8s-namespace <ns>    Kubernetes namespace (default: default)
-    --k8s-sa-name <name>    Kubernetes ServiceAccount name
-    --create-k8s-sa         Create ServiceAccount if it doesn't exist
-    --oidc-url <url>        Cluster OIDC issuer URL (e.g., EKS OIDC endpoint)
-    --target-cloud <cloud>  Target cloud provider (aws, gcp, azure)
-    
-    For --target-cloud aws:
-      --role-name <name>    AWS IAM role name
-      --account-id <id>     AWS account ID
-      --policy-arns <arns>  Comma-separated policy ARNs
-    
-    For --target-cloud gcp:
-      --project-id <id>       GCP project ID
-      --project-number <num>  GCP project number
-      --service-account <sa>  GCP service account email
-    
-    For --target-cloud azure:
-      --tenant-id <id>        Azure AD tenant ID
-      --subscription-id <id>  Azure subscription ID
-      --identity-type <type>  Identity type (app, managed-identity)
-      --app-id <id>           Application ID (for app type)
-
-Common Options:
-  --dry-run               Show what would be done without making changes
-  --force                 Overwrite existing resources
-  --state <path>          State file path (default: ~/.cloud-auth/state.json)
-  -v, --verbose           Verbose output
-
-Validate Options:
-  --ref <id>              Mechanism reference ID
-  --include-token-test    Also detect this machine's runtime, mint a proof and exchange
-                          it at the target (skipped when run off-workload)
-  --timeout <duration>    Validation timeout (e.g., 30s, 1m)
-
-Delete Options:
-  --ref <id>              Mechanism reference ID
-  --dry-run               Show what would be deleted without making changes
-  --force                 Delete even non-owned resources
-  --yes                   Skip confirmation prompt
+Run 'cloud-auth <command> --help' for that command's flags.
 
 Examples:
-  # Setup AWS role trusting GitHub Actions (flag-based)
+  # AWS role trusting GitHub Actions
   cloud-auth setup --type aws-oidc \
     --role-name github-deploy-role \
     --account-id 123456789012 \
@@ -233,64 +134,12 @@ Examples:
     --subject "repo:myorg/myrepo:*" \
     --source github
 
-  # Setup GCP Workload Identity for AWS (flag-based)
-  cloud-auth setup --type gcp-wif \
-    --project-id my-project \
-    --project-number 123456789012 \
-    --pool-id aws-pool \
-    --provider-id aws-provider \
-    --provider-type aws \
-    --aws-account-id 987654321098 \
-    --service-account my-sa@my-project.iam.gserviceaccount.com \
-    --source aws
+  # The same from a spec file, previewed first
+  cloud-auth setup -f aws-github-oidc.json --dry-run
 
-  # Setup Azure federated credential for Kubernetes (flag-based)
-  cloud-auth setup --type azure-federated \
-    --tenant-id 11111111-1111-1111-1111-111111111111 \
-    --identity-type app \
-    --app-name k8s-workload \
-    --credential-name eks-federation \
-    --issuer https://oidc.eks.us-west-2.amazonaws.com/id/EXAMPLE \
-    --subject "system:serviceaccount:default:my-sa" \
-    --source k8s
-
-  # Setup K8s ServiceAccount to AWS federation (flag-based)
-  cloud-auth setup --type k8s-federation \
-    --cluster-name my-eks-cluster \
-    --k8s-namespace default \
-    --k8s-sa-name my-app-sa \
-    --oidc-url https://oidc.eks.us-west-2.amazonaws.com/id/EXAMPLE \
-    --target-cloud aws \
-    --role-name k8s-workload-role \
-    --account-id 123456789012 \
-    --policy-arns arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess
-
-  # Setup K8s ServiceAccount to GCP federation (flag-based)
-  cloud-auth setup --type k8s-federation \
-    --cluster-name my-gke-cluster \
-    --k8s-namespace default \
-    --k8s-sa-name my-app-sa \
-    --oidc-url https://container.googleapis.com/v1/projects/my-proj/locations/us-central1/clusters/my-cluster \
-    --target-cloud gcp \
-    --project-id my-project \
-    --project-number 123456789012 \
-    --service-account my-sa@my-project.iam.gserviceaccount.com
-
-  # Setup using a spec file
-  cloud-auth setup -f aws-github-oidc.json
-
-  # Dry-run to preview changes
-  cloud-auth setup --type aws-oidc --role-name test --account-id 123456789012 \
-    --oidc-url https://token.actions.githubusercontent.com --source github --dry-run
-
-  # Validate a mechanism
-  cloud-auth validate --ref aws_role_trust_oidc-aws-abc123
-
-  # Delete a mechanism
-  cloud-auth delete --ref aws_role_trust_oidc-aws-abc123 --yes
-
-  # List all mechanisms
-  cloud-auth list
+  # Validate, then delete, a mechanism
+  cloud-auth validate --ref <id>
+  cloud-auth delete --ref <id> --yes
 
 For more information, visit: https://github.com/anirudhbiyani/cloud-auth`)
 }
@@ -402,14 +251,14 @@ func parseSetupOpts(args []string) (*setupOpts, error) {
 	fs.StringVar(&opts.statePath, "state", core.DefaultStateStorePath(), "state store path")
 	fs.BoolVar(&opts.verbose, "v", false, "verbose logging")
 	fs.BoolVar(&opts.verbose, "verbose", false, "verbose logging")
-	fs.BoolVar(&opts.requireIdPAuthorizedRole, "require-idp-authorized-role", false, "add the sts:RoleAuthorizedByIdp condition")
-	fs.StringVar(&opts.mechType, "type", "", "mechanism type")
+	fs.BoolVar(&opts.requireIdPAuthorizedRole, "require-idp-authorized-role", false, "add the sts:RoleAuthorizedByIdp condition. STS enforces it before the trust policy, so an issuer that does not emit the roles claim locks everyone out")
+	fs.StringVar(&opts.mechType, "type", "", "mechanism type: aws-oidc, gcp-wif, azure-federated or k8s-federation (anthropic_federation is spec-file only)")
 	fs.StringVar(&opts.source, "source", "", "source cloud or platform")
 	fs.StringVar(&opts.audience, "audience", "", "token audience")
-	fs.StringVar(&opts.subject, "subject", "", "subject the trust admits")
-	fs.BoolVar(&opts.allowUnscopedSubject, "allow-unscoped-subject", false, "accept an unscoped subject")
-	fs.StringVar(&opts.attributeCondition, "attribute-condition", "", "GCP provider attribute condition")
-	fs.StringVar(&opts.subjectScope, "subject-scope", "", "GCP subject scope")
+	fs.StringVar(&opts.subject, "subject", "", "subject the trust admits, e.g. repo:org/repo:*. Required: a trust pinning only the audience is assumable by every workload the issuer serves")
+	fs.BoolVar(&opts.allowUnscopedSubject, "allow-unscoped-subject", false, "create the trust with no subject condition, so every workload the issuer serves can use it (needs --unscoped-justification)")
+	fs.StringVar(&opts.attributeCondition, "attribute-condition", "", "GCP provider attribute condition (CEL). Required: without it the provider accepts every identity the issuer mints a token for")
+	fs.StringVar(&opts.subjectScope, "subject-scope", "", "which GCP pool identity may impersonate the service account (or use --attribute-scope). Without one, every identity in the pool can")
 	fs.StringVar(&opts.attributeScope, "attribute-scope", "", "GCP attribute scope")
 	fs.BoolVar(&opts.allowWholePoolImpersonation, "allow-whole-pool-impersonation", false, "allow whole-pool impersonation")
 	fs.StringVar(&opts.unscopedJustification, "unscoped-justification", "", "why an unscoped subject is acceptable")
@@ -534,7 +383,6 @@ func buildAWSSpec(opts *setupOpts, source core.Cloud) (*core.AWSRoleTrustOIDCSpe
 		spec.SubjectCondition = "StringEquals"
 	}
 
-	// Parse policy ARNs
 	if opts.policyARNs != "" {
 		spec.PolicyARNs = strings.Split(opts.policyARNs, ",")
 		for i, arn := range spec.PolicyARNs {
@@ -631,7 +479,6 @@ func buildAzureSpec(opts *setupOpts, source core.Cloud) (*core.AzureFederatedCre
 		Source:                  source,
 	}
 
-	// Determine identity type
 	identityType := opts.identityType
 	if identityType == "" {
 		if opts.appName != "" || opts.appID != "" {
@@ -673,7 +520,6 @@ func buildAzureSpec(opts *setupOpts, source core.Cloud) (*core.AzureFederatedCre
 }
 
 func buildK8sSpec(opts *setupOpts) (*core.K8sServiceAccountFederationSpec, error) {
-	// Validate required fields
 	if opts.oidcURL == "" {
 		return nil, fmt.Errorf("--oidc-url is required for k8s-federation")
 	}
@@ -681,7 +527,6 @@ func buildK8sSpec(opts *setupOpts) (*core.K8sServiceAccountFederationSpec, error
 		return nil, fmt.Errorf("--target-cloud is required for k8s-federation (aws, gcp, or azure)")
 	}
 
-	// Set defaults
 	namespace := opts.k8sNamespace
 	if namespace == "" {
 		namespace = "default"
@@ -713,7 +558,6 @@ func buildK8sSpec(opts *setupOpts) (*core.K8sServiceAccountFederationSpec, error
 			RoleName:  opts.roleName,
 			AccountID: opts.accountID,
 		}
-		// Parse policy ARNs
 		if opts.policyARNs != "" {
 			arns := strings.Split(opts.policyARNs, ",")
 			for i, arn := range arns {
@@ -773,7 +617,6 @@ func cmdSetup(ctx context.Context, args []string) error {
 
 	var spec core.MechanismSpec
 
-	// Load spec from file or build from flags
 	if opts.specFile != "" {
 		spec, err = loadSpec(opts.specFile)
 		if err != nil {
@@ -791,18 +634,15 @@ func cmdSetup(ctx context.Context, args []string) error {
 		return err
 	}
 
-	// Validate spec
 	if err := spec.Validate(); err != nil {
 		return fmt.Errorf("invalid spec: %w", err)
 	}
 
-	// Create state store
 	stateStore, err := openStateStore(ctx, opts.statePath)
 	if err != nil {
 		return fmt.Errorf("failed to initialize state store: %w", err)
 	}
 
-	// Create manager
 	manager := core.NewManager(
 		core.WithStateStore(stateStore),
 	)
@@ -828,7 +668,6 @@ func cmdSetup(ctx context.Context, args []string) error {
 		e.DryRun = opts.dryRun
 	})
 
-	// Execute setup
 	outputs, err := manager.Setup(ctx, spec, setupOpts)
 	// Created but not recorded: the outputs are real and still printed, and the command then fails.
 	var saveErr *core.StateSaveError
@@ -841,7 +680,6 @@ func cmdSetup(ctx context.Context, args []string) error {
 	})
 	_ = aud.finish(err)
 
-	// Print results
 	if opts.dryRun {
 		fmt.Println("\n=== Dry-run Results ===")
 		if plan, ok := outputs.Values["plan"]; ok {
@@ -916,24 +754,20 @@ func cmdValidate(ctx context.Context, args []string) error {
 		return err
 	}
 
-	// Create state store
 	stateStore, err := openStateStore(ctx, opts.statePath)
 	if err != nil {
 		return fmt.Errorf("failed to initialize state store: %w", err)
 	}
 
-	// Get mechanism reference from state
 	ref, err := stateStore.Get(ctx, opts.refID)
 	if err != nil {
 		return fmt.Errorf("mechanism not found: %w", err)
 	}
 
-	// Create manager
 	manager := core.NewManager(
 		core.WithStateStore(stateStore),
 	)
 
-	// Validate options
 	validateOpts := core.ValidateOptions{
 		IncludeTokenTest: opts.includeTokenTest,
 		Timeout:          opts.timeout,
@@ -941,13 +775,11 @@ func cmdValidate(ctx context.Context, args []string) error {
 
 	newLogger(opts.verbose).Info("validating mechanism", "id", ref.ID)
 
-	// Execute validation
 	report, err := manager.Validate(ctx, *ref, validateOpts)
 	if err != nil {
 		return fmt.Errorf("validation failed: %w", err)
 	}
 
-	// Print results
 	fmt.Println("\n=== Validation Report ===")
 	fmt.Printf("Mechanism: %s\n", report.Ref.ID)
 	fmt.Printf("Valid: %t\n", report.IsValid())
@@ -1036,19 +868,16 @@ func cmdDelete(ctx context.Context, args []string) error {
 		return err
 	}
 
-	// Create state store
 	stateStore, err := openStateStore(ctx, opts.statePath)
 	if err != nil {
 		return fmt.Errorf("failed to initialize state store: %w", err)
 	}
 
-	// Get mechanism reference from state
 	ref, err := stateStore.Get(ctx, opts.refID)
 	if err != nil {
 		return fmt.Errorf("mechanism not found: %w", err)
 	}
 
-	// Confirmation
 	if !opts.yes && !opts.dryRun {
 		fmt.Fprintf(os.Stderr, "About to delete mechanism: %s\n", ref.ID)
 		fmt.Fprintf(os.Stderr, "Type: %s, Provider: %s\n", ref.Type, ref.Provider)
@@ -1067,12 +896,10 @@ func cmdDelete(ctx context.Context, args []string) error {
 		}
 	}
 
-	// Create manager
 	manager := core.NewManager(
 		core.WithStateStore(stateStore),
 	)
 
-	// Delete options
 	deleteOpts := core.DeleteOptions{
 		DryRun:    opts.dryRun,
 		Force:     opts.force,
@@ -1092,7 +919,6 @@ func cmdDelete(ctx context.Context, args []string) error {
 		e.DryRun = opts.dryRun
 	})
 
-	// Execute deletion
 	if err := manager.Delete(ctx, *ref, deleteOpts); err != nil {
 		return aud.finish(fmt.Errorf("delete failed: %w", err))
 	}
@@ -1135,13 +961,11 @@ func cmdList(ctx context.Context, args []string) error {
 		return err
 	}
 
-	// Create state store
 	stateStore, err := openStateStore(ctx, opts.statePath)
 	if err != nil {
 		return fmt.Errorf("failed to initialize state store: %w", err)
 	}
 
-	// Build filter
 	filter := core.ListFilter{}
 	if opts.mechType != "" {
 		filter.Type = core.MechanismType(opts.mechType)
@@ -1150,7 +974,6 @@ func cmdList(ctx context.Context, args []string) error {
 		filter.Provider = core.Cloud(opts.provider)
 	}
 
-	// List mechanisms
 	refs, err := stateStore.List(ctx, filter)
 	if err != nil {
 		return fmt.Errorf("failed to list mechanisms: %w", err)
@@ -1220,13 +1043,11 @@ func cmdDescribe(ctx context.Context, args []string) error {
 		return fmt.Errorf("mechanism ID required")
 	}
 
-	// Create state store
 	stateStore, err := openStateStore(ctx, statePath)
 	if err != nil {
 		return fmt.Errorf("failed to initialize state store: %w", err)
 	}
 
-	// Get mechanism
 	ref, err := stateStore.Get(ctx, refID)
 	if err != nil {
 		return fmt.Errorf("mechanism not found: %w", err)
@@ -1292,8 +1113,6 @@ func cmdVersion() error {
 	fmt.Println("  Providers: aws, gcp, azure, vault, anthropic")
 	return nil
 }
-
-// Helper functions
 
 // loadSpec reads a mechanism spec from a JSON or YAML file.
 func loadSpec(path string) (core.MechanismSpec, error) {

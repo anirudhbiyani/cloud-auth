@@ -21,8 +21,6 @@ const (
 	CapabilityDryRun Capability = "dry_run"
 	// CapabilityFederationOIDC indicates support for OIDC federation.
 	CapabilityFederationOIDC Capability = "federation_oidc"
-	// CapabilityFederationSAML indicates support for SAML federation.
-	CapabilityFederationSAML Capability = "federation_saml"
 )
 
 // Cloud (aws/gcp/azure/vault/okta/github_oidc/kubernetes) and its constants are defined in federation.go — the single provider enum for the whole module.
@@ -240,6 +238,11 @@ type Plan struct {
 
 	// Summary provides a human-readable summary.
 	Summary string `json:"summary"`
+}
+
+// Add records one planned, reversible operation.
+func (p *Plan) Add(operation, resourceType string, details map[string]interface{}) {
+	p.Actions = append(p.Actions, PlannedAction{Operation: operation, ResourceType: resourceType, Details: details, Reversible: true})
 }
 
 // PlannedAction represents a single action that would be taken.

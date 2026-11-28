@@ -48,14 +48,12 @@ func NewManager(opts ...ManagerOption) *DefaultManager {
 	return m
 }
 
-// Setup implements MechanismManager.
+// Setup validates the spec, runs the provider and records the result.
 func (m *DefaultManager) Setup(ctx context.Context, spec MechanismSpec, opts SetupOptions) (*Outputs, error) {
-	// Validate spec
 	if err := spec.Validate(); err != nil {
 		return nil, ErrValidation(err.Error()).WithOperation("setup")
 	}
 
-	// Get the lifecycle provider for the target cloud
 	targetProvider := spec.TargetProvider()
 	provider, err := m.registry.GetLifecycleProvider(targetProvider)
 	if err != nil {
@@ -93,12 +91,10 @@ func (m *DefaultManager) Setup(ctx context.Context, spec MechanismSpec, opts Set
 	return outputs, nil
 }
 
-// Validate implements MechanismManager.
+// Validate runs the registered and provider checks against a mechanism.
 func (m *DefaultManager) Validate(ctx context.Context, ref MechanismRef, opts ValidateOptions) (*ValidationReport, error) {
-	// Get validators for this mechanism type
 	validators := m.validators.GetForType(ref.Type)
 
-	// Filter by requested check IDs if specified
 	if len(opts.CheckIDs) > 0 {
 		checkSet := make(map[string]bool)
 		for _, id := range opts.CheckIDs {
@@ -114,7 +110,6 @@ func (m *DefaultManager) Validate(ctx context.Context, ref MechanismRef, opts Va
 		validators = filtered
 	}
 
-	// Set timeout context if specified
 	if opts.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
@@ -169,7 +164,7 @@ func summarize(checks []ValidationCheck) ValidationSummary {
 	return s
 }
 
-// Delete implements MechanismManager.
+// Delete removes a mechanism and its state record.
 func (m *DefaultManager) Delete(ctx context.Context, ref MechanismRef, opts DeleteOptions) error {
 	// Check ownership if OwnedOnly is set (default behavior)
 	if opts.OwnedOnly || (!opts.Force && !opts.OwnedOnly) {
@@ -193,7 +188,6 @@ func (m *DefaultManager) Delete(ctx context.Context, ref MechanismRef, opts Dele
 		}
 	}
 
-	// Get lifecycle provider
 	provider, err := m.registry.GetLifecycleProvider(ref.Provider)
 	if err != nil {
 		return err
@@ -201,7 +195,6 @@ func (m *DefaultManager) Delete(ctx context.Context, ref MechanismRef, opts Dele
 
 	// If confirmation callback is set, build plan and ask for confirmation
 	if opts.Confirm != nil && !opts.DryRun {
-		// Build deletion plan
 		plan := Plan{
 			Actions: []PlannedAction{
 				{
@@ -236,49 +229,9 @@ func (m *DefaultManager) Delete(ctx context.Context, ref MechanismRef, opts Dele
 	return nil
 }
 
-// Get implements MechanismManager.
-func (m *DefaultManager) Get(ctx context.Context, ref MechanismRef) (Mechanism, error) {
-	// First check state store
-	storedRef, err := m.stateStore.Get(ctx, ref.ID)
-	if err != nil {
-		return nil, err
-	}
-
-	// Return a mechanism wrapper
-	return &storedMechanism{
-		ref:        *storedRef,
-		manager:    m,
-		validators: m.validators,
-	}, nil
-}
-
-// List implements MechanismManager.
+// List returns the recorded mechanisms.
 func (m *DefaultManager) List(ctx context.Context, filter ListFilter) ([]MechanismRef, error) {
 	return m.stateStore.List(ctx, filter)
-}
-
-// storedMechanism is a Mechanism backed by a stored reference.
-type storedMechanism struct {
-	ref        MechanismRef
-	spec       MechanismSpec // may be nil if spec wasn't stored
-	manager    *DefaultManager
-	validators *ValidatorRegistry
-}
-
-func (m *storedMechanism) Type() MechanismType {
-	return m.ref.Type
-}
-
-func (m *storedMechanism) Spec() MechanismSpec {
-	return m.spec
-}
-
-func (m *storedMechanism) Ref() MechanismRef {
-	return m.ref
-}
-
-func (m *storedMechanism) Validate(ctx context.Context, opts ValidateOptions) (*ValidationReport, error) {
-	return m.manager.Validate(ctx, m.ref, opts)
 }
 
 // generateMechanismID generates a unique ID for a mechanism.

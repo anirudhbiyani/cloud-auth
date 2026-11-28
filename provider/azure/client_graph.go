@@ -83,20 +83,6 @@ func (c *restClient) CreateApplication(ctx context.Context, app *Application) (*
 	return out.toDomain(), nil
 }
 
-// UpdateApplication patches an application.
-func (c *restClient) UpdateApplication(ctx context.Context, id string, app *Application) error {
-	if app == nil {
-		return fmt.Errorf("azure: application is required")
-	}
-	endpoint := fmt.Sprintf("%s/applications/%s", c.graphURL, url.PathEscape(id))
-	body := &wireApplication{
-		DisplayName:    app.DisplayName,
-		IdentifierUris: app.IdentifierUris,
-		SignInAudience: app.SignInAudience,
-	}
-	return c.do(ctx, http.MethodPatch, endpoint, graphScope, body, nil, id)
-}
-
 // DeleteApplication deletes an application by object id.
 func (c *restClient) DeleteApplication(ctx context.Context, id string) error {
 	endpoint := fmt.Sprintf("%s/applications/%s", c.graphURL, url.PathEscape(id))
@@ -129,20 +115,6 @@ func (c *restClient) ListApplications(ctx context.Context) ([]*Application, erro
 	return all, nil
 }
 
-// GetServicePrincipal reads a service principal by object id.
-func (c *restClient) GetServicePrincipal(ctx context.Context, id string) (*ServicePrincipal, error) {
-	var out struct {
-		ID          string `json:"id"`
-		AppID       string `json:"appId"`
-		DisplayName string `json:"displayName"`
-	}
-	endpoint := fmt.Sprintf("%s/servicePrincipals/%s", c.graphURL, url.PathEscape(id))
-	if err := c.do(ctx, http.MethodGet, endpoint, graphScope, nil, &out, id); err != nil {
-		return nil, err
-	}
-	return &ServicePrincipal{ID: out.ID, AppID: out.AppID, DisplayName: out.DisplayName, ObjectID: out.ID}, nil
-}
-
 // CreateServicePrincipal creates a service principal for an application.
 func (c *restClient) CreateServicePrincipal(ctx context.Context, appID string) (*ServicePrincipal, error) {
 	if appID == "" {
@@ -158,12 +130,6 @@ func (c *restClient) CreateServicePrincipal(ctx context.Context, appID string) (
 		return nil, err
 	}
 	return &ServicePrincipal{ID: out.ID, AppID: out.AppID, DisplayName: out.DisplayName, ObjectID: out.ID}, nil
-}
-
-// DeleteServicePrincipal deletes a service principal by object id.
-func (c *restClient) DeleteServicePrincipal(ctx context.Context, id string) error {
-	endpoint := fmt.Sprintf("%s/servicePrincipals/%s", c.graphURL, url.PathEscape(id))
-	return c.do(ctx, http.MethodDelete, endpoint, graphScope, nil, nil, id)
 }
 
 // GetFederatedIdentityCredential reads one credential on an application.
