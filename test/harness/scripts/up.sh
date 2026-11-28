@@ -77,7 +77,7 @@ done
 if [[ -n "${LAMBDA:-}" && " ${ACTIVE[*]} " == *" aws "* ]]; then
   info "building verifier for Lambda (linux/amd64 bootstrap)"
   ( cd "$REPO_ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-      go build -trimpath -ldflags='-s -w' -o "$STATE_DIR/bootstrap" ./test/harness/verifier )
+      go build -C test/harness -trimpath -ldflags='-s -w' -o "$STATE_DIR/bootstrap" ./verifier )
   ( cd "$STATE_DIR" && rm -f verifier-lambda.zip && zip -q -j verifier-lambda.zip bootstrap )
   tofu_apply aws lambda -var "zip_path=$STATE_DIR/verifier-lambda.zip" -var "region=${AWS_REGION:-us-east-1}"
 fi

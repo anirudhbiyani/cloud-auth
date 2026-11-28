@@ -17,7 +17,7 @@ import (
 )
 
 // defaultTargetsPath is where the driver merges the stage-2 outputs.
-const defaultTargetsPath = "../harness/state/targets.json"
+const defaultTargetsPath = "../state/targets.json"
 
 // detectTimeout bounds runtime detection.
 const detectTimeout = 10 * time.Second

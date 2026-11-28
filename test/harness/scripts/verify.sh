@@ -44,7 +44,7 @@ FAILED=0
 
 info "building static verifier (linux/amd64)"
 ( cd "$REPO_ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-    go build -trimpath -ldflags='-s -w' -o "$BIN" ./test/harness/verifier )
+    go build -C test/harness -trimpath -ldflags='-s -w' -o "$BIN" ./verifier )
 ok "$(basename "$BIN") $(wc -c <"$BIN" | tr -d ' ') bytes"
 
 has_cases_for() { # has_cases_for <runtime>

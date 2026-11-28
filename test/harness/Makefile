@@ -53,7 +53,7 @@ check: fmt
 	  done; } || echo "tofu not installed — skipping HCL validate"
 	@echo "==> shellcheck"; command -v shellcheck >/dev/null 2>&1 && shellcheck scripts/*.sh || echo "shellcheck not installed — skipping"
 	@echo "==> go vet (verifier + integration)"
-	cd ../.. && go vet ./test/... && go vet -tags integration ./test/integration/...
+	go vet ./... && go vet -tags integration ./...
 
 fmt:
 	@command -v tofu >/dev/null 2>&1 && tofu fmt -recursive tofu || echo "tofu not installed — skipping fmt"

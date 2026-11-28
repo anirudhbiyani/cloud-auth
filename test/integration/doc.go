@@ -1,2 +1,2 @@
-// Package integration holds the cloud-integration tests for the pair matrix in test/harness/CONTRACT.md.
+// Package integration holds the live control-plane tests: setup, validate and delete against a real cloud API.
 package integration
