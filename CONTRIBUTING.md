@@ -41,7 +41,7 @@ A change is ready when all of those are clean and:
 1. **New or changed logic has a test.** Table-driven, in the package it tests.
 2. **Documentation changes in the same commit as the code.** A README that
    describes behaviour the code does not have is treated here as a build
-   failure, not a docs bug. `readme_matrix_test.go` enforces part of this
+   failure, not a docs bug. `internal/cli/readme_matrix_test.go` enforces part of this
    automatically.
 3. **No new dependency without a one-line justification in the commit message.**
    Prefer the standard library, then something already in `go.mod`. The

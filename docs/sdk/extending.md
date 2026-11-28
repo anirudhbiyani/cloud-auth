@@ -130,7 +130,7 @@ test that pins it:
 | A proof is checked against the target's audience before it is transmitted | `target/te.go` `checkAudienceBinding` |
 | Every `Exchange` mints a fresh proof; the source proof is never cached | `broker/broker.go`, pinned by `TestEveryExchangeMintsAFreshProof` |
 | Azure targets have no default scope | `core/target.go` `AzureTarget.Validate` |
-| Non-federatable runtimes are refused with `ErrNonFederatableSource`, never attempted | `core/federation_interfaces.go`, `source/aws.go`, `source/azure.go` |
+| Non-federatable runtimes are refused with `ErrNonFederatableSource`, never attempted | `core/interfaces.go`, `source/aws.go`, `source/azure.go` |
 | A trust on a shared issuer must scope its subject | `core/specs.go` `validateSubjectScope` |
 
 [Decisions](../design/decisions.md) records the product-level choices (which systems

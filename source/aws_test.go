@@ -10,11 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/credentials"
-
 	"github.com/anirudhbiyani/cloud-auth/core"
 	"github.com/anirudhbiyani/cloud-auth/internal/imds"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 )
 
 func TestAWSDetectEC2ViaIMDS(t *testing.T) {
@@ -154,3 +153,73 @@ func TestAWSMintEC2ProducesSigV4Proof(t *testing.T) {
 }
 
 var _ aws.CredentialsProvider = credentials.NewStaticCredentialsProvider("", "", "")
+
+func TestAWSDetectLambda(t *testing.T) {
+	a := NewAWS(WithAWSEnv(envFunc(map[string]string{
+		"AWS_LAMBDA_FUNCTION_NAME": "my-fn",
+	})))
+	rt, err := a.Detect(context.Background())
+	if err != nil {
+		t.Fatalf("Detect: %v", err)
+	}
+	if rt.SubRuntime != "lambda" {
+		t.Errorf("subruntime = %q, want lambda", rt.SubRuntime)
+	}
+	if !rt.Federatable {
+		t.Error("lambda must be federatable")
+	}
+}
+
+func TestAWSMintLambdaUsesSigV4(t *testing.T) {
+	// Lambda reuses the SigV4 GetCallerIdentity proof path (same as EC2/ECS).
+	a := NewAWS(
+		WithAWSEnv(envFunc(map[string]string{
+			"AWS_LAMBDA_FUNCTION_NAME": "my-fn",
+		})),
+		WithAWSRegion("us-east-1"),
+		WithAWSCredentials(credentials.NewStaticCredentialsProvider("AKIDEXAMPLE", "secret", "session-tok")),
+		// Pin the proof.
+		WithAWSProof(AWSProofSigV4),
+	)
+	tok, err := a.Mint(context.Background(), "//iam.googleapis.com/x")
+	if err != nil {
+		t.Fatalf("Mint: %v", err)
+	}
+	if tok.Kind != core.AWSSigV4 {
+		t.Fatalf("kind = %v, want AWSSigV4", tok.Kind)
+	}
+	if !strings.Contains(tok.Value, "GetCallerIdentity") {
+		t.Errorf("proof missing GetCallerIdentity: %s", tok.Value)
+	}
+}
+
+func TestEC2SubjectIsTheInstanceProfileARN(t *testing.T) {
+	const arn = "arn:aws:iam::123456789012:instance-profile/web"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			_, _ = w.Write([]byte("tok"))
+			return
+		}
+		_, _ = w.Write([]byte(`{"Code":"Success","InstanceProfileArn":"` + arn + `","InstanceProfileId":"AIPA"}`))
+	}))
+	defer srv.Close()
+	a := NewAWS(WithAWSEnv(envFunc(nil)),
+		WithAWSIMDS(imds.New(imds.WithBaseURL(srv.URL), imds.WithHTTPClient(srv.Client()))))
+	rt, err := a.Detect(context.Background())
+	if err != nil || rt.Subject != arn {
+		t.Fatalf("subject = %q, err = %v", rt.Subject, err)
+	}
+}
+
+func TestGitHubResolverReportsARename(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/repositories/1", http.StatusMovedPermanently)
+	}))
+	defer srv.Close()
+	// The default client refuses redirects, as production does.
+	r := NewGitHubNamespaceResolver(WithGitHubAPI(srv.URL))
+	state, detail, err := r.Resolve(context.Background(), "myorg/oldname")
+	if err != nil || state != core.NamespaceUnknown || !strings.Contains(detail, "renamed") {
+		t.Fatalf("state = %q, detail = %q, err = %v", state, detail, err)
+	}
+}

@@ -16,7 +16,6 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
-
 	"github.com/anirudhbiyani/cloud-auth/core"
 )
 
@@ -566,5 +565,18 @@ func TestFindServicePrincipalByAppIDPercentEncodesTheFilter(t *testing.T) {
 	}
 	if strings.Contains(rawQuery, "+") || !strings.Contains(rawQuery, "appId%20eq%20") {
 		t.Errorf("query = %q; the filter must be percent-encoded", rawQuery)
+	}
+}
+
+func TestNextPageStaysOnTheSameHost(t *testing.T) {
+	const cur = "https://graph.microsoft.com/v1.0/applications"
+	if _, err := nextPage(cur, "https://evil.example/v1.0/applications?$skiptoken=x", 1); err == nil {
+		t.Error("a nextLink to another host was accepted")
+	}
+	if next, err := nextPage(cur, cur+"?$skiptoken=x", 1); err != nil || next == "" {
+		t.Errorf("same-host nextLink refused: %v", err)
+	}
+	if _, err := nextPage(cur, cur+"?$skiptoken=x", maxPages); err == nil {
+		t.Error("paging has no cap")
 	}
 }

@@ -9,13 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"golang.org/x/oauth2"
-
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"golang.org/x/oauth2"
 )
 
 // A fake GCP.
@@ -344,5 +344,230 @@ func TestRequireClientsReportsCredentialFailure(t *testing.T) {
 	}
 	if !core.IsCategory(err, core.ErrCategoryValidation) {
 		t.Errorf("category = %v", core.CategoryOf(err))
+	}
+}
+
+func TestServiceAccountAndDeleteEndpoints(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeGCP(t)
+	const sa = "projects/p/serviceAccounts/x@p.iam.gserviceaccount.com"
+	const pool = "projects/1/locations/global/workloadIdentityPools/pool"
+	var deleted []string
+
+	f.handle("/v1/projects/p/serviceAccounts", func(w http.ResponseWriter, r *http.Request) {
+		f.json(w, 200, map[string]any{"name": sa, "email": "x@p.iam.gserviceaccount.com"})
+	})
+	f.handle("/v1/"+sa, func(w http.ResponseWriter, r *http.Request) {
+		f.json(w, 200, map[string]any{"name": sa, "email": "x@p.iam.gserviceaccount.com"})
+	})
+	f.handle("/v1/"+pool, func(w http.ResponseWriter, r *http.Request) {
+		deleted = append(deleted, "pool")
+		f.json(w, 200, map[string]any{"name": pool + "/operations/1", "done": true})
+	})
+	f.handle("/v1/"+pool+"/providers/prov", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deleted = append(deleted, "provider")
+			f.json(w, 200, map[string]any{"name": pool + "/providers/prov/operations/1", "done": true})
+			return
+		}
+		f.json(w, 200, map[string]any{"name": pool + "/providers/prov", "oidc": map[string]any{"issuerUri": "https://issuer"}})
+	})
+	c := f.client(t)
+
+	if got, err := c.CreateServiceAccount(ctx, "p", "x", "X"); err != nil || got.Email == "" {
+		t.Fatalf("CreateServiceAccount = %+v, %v", got, err)
+	}
+	if f.lastReq["accountId"] != "x" {
+		t.Errorf("create body = %v", f.lastReq)
+	}
+	if got, err := c.GetServiceAccount(ctx, sa); err != nil || got.Email == "" {
+		t.Errorf("GetServiceAccount = %+v, %v", got, err)
+	}
+	if got, err := c.GetWorkloadIdentityPoolProvider(ctx, pool+"/providers/prov"); err != nil || got == nil {
+		t.Errorf("GetWorkloadIdentityPoolProvider = %+v, %v", got, err)
+	}
+	for _, del := range []func() error{
+		func() error { return c.DeleteWorkloadIdentityPoolProvider(ctx, pool+"/providers/prov") },
+		func() error { return c.DeleteWorkloadIdentityPool(ctx, pool) },
+	} {
+		if err := del(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(deleted) != 2 {
+		t.Errorf("deleted %v, want provider and pool", deleted)
+	}
+}
+
+func TestListingFollowsPageTokens(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeGCP(t)
+	const parent = "projects/1/locations/global"
+	f.handle("/v1/"+parent+"/workloadIdentityPools", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("pageToken") == "" {
+			f.json(w, 200, map[string]any{"workloadIdentityPools": []map[string]any{{"name": "a"}}, "nextPageToken": "t2"})
+			return
+		}
+		f.json(w, 200, map[string]any{"workloadIdentityPools": []map[string]any{{"name": "b"}}})
+	})
+	f.handle("/v1/"+parent+"/workloadIdentityPools/a/providers", func(w http.ResponseWriter, r *http.Request) {
+		f.json(w, 200, map[string]any{"workloadIdentityPoolProviders": []map[string]any{{"name": "p1"}}})
+	})
+	c := f.client(t)
+
+	pools, err := c.ListWorkloadIdentityPools(ctx, parent)
+	if err != nil || len(pools) != 2 {
+		t.Fatalf("pools = %v, %v; want both pages", pools, err)
+	}
+	provs, err := c.ListWorkloadIdentityPoolProviders(ctx, parent+"/workloadIdentityPools/a")
+	if err != nil || len(provs) != 1 {
+		t.Errorf("providers = %v, %v", provs, err)
+	}
+}
+
+// GCP's rate quotas.
+
+type staticToken struct{}
+
+func (staticToken) Token() (*oauth2.Token, error) {
+	return &oauth2.Token{AccessToken: "t", Expiry: time.Now().Add(time.Hour)}, nil
+}
+
+// GCP answers every exhausted quota with RESOURCE_EXHAUSTED, so the raw error sends an operator to check storage or CPU.
+func TestQuotaErrorsNameTheQuota(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		code    string
+		wantHas string
+	}{
+		{"429 on a workload identity write", http.StatusTooManyRequests, "RESOURCE_EXHAUSTED",
+			"workload identity writes are capped at 60"},
+		{"RESOURCE_EXHAUSTED without a 429", http.StatusForbidden, "RESOURCE_EXHAUSTED",
+			"workload identity writes are capped at 60"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{
+					"code": tc.status, "message": "Quota exceeded.", "status": tc.code,
+				}})
+			}))
+			defer srv.Close()
+
+			clients, err := NewClients(context.Background(),
+				WithTokenSource(staticToken{}),
+				WithEndpoints(srv.URL))
+			if err != nil {
+				t.Fatalf("NewClients: %v", err)
+			}
+			c := clients.Workload.(*restClient)
+			c.sleep = func(context.Context, time.Duration) error { return nil }
+
+			_, err = c.GetWorkloadIdentityPool(context.Background(),
+				"projects/1/locations/global/workloadIdentityPools/p")
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			if !strings.Contains(err.Error(), tc.wantHas) {
+				t.Errorf("error does not name the quota: %v", err)
+			}
+
+			var apiErr *apiError
+			if !errors.As(err, &apiErr) || !apiErr.RateLimited() {
+				t.Errorf("RateLimited() is false for %s", tc.code)
+			}
+		})
+	}
+}
+
+// A non-quota error must not be annotated: telling someone about a rate limit when they have a permissions problem is worse than saying nothing.
+func TestNonQuotaErrorsAreNotAnnotated(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{
+			"code": 403, "message": "Permission denied.", "status": "PERMISSION_DENIED",
+		}})
+	}))
+	defer srv.Close()
+
+	clients, _ := NewClients(context.Background(),
+		WithTokenSource(staticToken{}), WithEndpoints(srv.URL))
+	_, err := clients.Workload.GetWorkloadIdentityPool(context.Background(),
+		"projects/1/locations/global/workloadIdentityPools/p")
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if strings.Contains(err.Error(), "capped at") {
+		t.Errorf("a permissions failure was annotated as a quota problem: %v", err)
+	}
+}
+
+// Writes are serialized and paced.
+func TestWorkloadIdentityWritesArePaced(t *testing.T) {
+	var inFlight, maxInFlight atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "p"})
+			return
+		}
+		n := inFlight.Add(1)
+		for {
+			old := maxInFlight.Load()
+			if n <= old || maxInFlight.CompareAndSwap(old, n) {
+				break
+			}
+		}
+		time.Sleep(3 * time.Millisecond)
+		inFlight.Add(-1)
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"name": "op", "done": true,
+			"response": map[string]any{"name": "projects/1/locations/global/workloadIdentityPools/p"},
+		})
+	}))
+	defer srv.Close()
+
+	clients, _ := NewClients(context.Background(),
+		WithTokenSource(staticToken{}), WithEndpoints(srv.URL))
+	c := clients.Workload.(*restClient)
+
+	var waited []time.Duration
+	var mu sync.Mutex
+	c.sleep = func(_ context.Context, d time.Duration) error {
+		mu.Lock()
+		waited = append(waited, d)
+		mu.Unlock()
+		return nil
+	}
+
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, err := c.CreateWorkloadIdentityPool(context.Background(),
+				"projects/1/locations/global", "pool", &WorkloadIdentityPool{DisplayName: "p"})
+			if err != nil {
+				t.Errorf("CreateWorkloadIdentityPool: %v", err)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	if got := maxInFlight.Load(); got > 1 {
+		t.Errorf("%d writes were in flight at once; they must be serialized against the "+
+			"60-per-minute project quota", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(waited) == 0 {
+		t.Error("no pacing delay was applied between writes")
+	}
+	for _, d := range waited {
+		if d > time.Minute/wifWritesPerMinute {
+			t.Errorf("waited %s, longer than the %s interval", d, time.Minute/wifWritesPerMinute)
+		}
 	}
 }

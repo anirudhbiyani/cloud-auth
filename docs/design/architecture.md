@@ -2,21 +2,18 @@
 
 ```
 cloud-auth/
-├── main.go                    # The cloud-auth command lives at the module root,
-├── controlplane.go            #   so `go install github.com/anirudhbiyani/cloud-auth@latest`
-├── runtime.go                 #   installs a binary named cloud-auth.
-├── diagnose.go                #   main.go: entry point and exit codes
-├── scaffold.go                #   controlplane.go: setup/validate/delete/list + argv dispatch
-├── exec.go                    #   runtime.go: doctor/exchange/exec/config-validate
-├── format.go                  #   diagnose.go: doctor's preflight logic (pure, no I/O)
-│                              #   scaffold.go, exec.go, format.go: init, exec, output shapes
-├── audit.go                   #   audit.go: one record per credential-issuing
-├── logging.go                 #     or trust-changing operation
-│                              #   logging.go: diagnostics to stderr
+├── main.go                    # Entry point only, at the module root so
+│                              #   `go install github.com/anirudhbiyani/cloud-auth@latest` works
+├── internal/cli/              # The cloud-auth command
+│   ├── cli.go                 #   Main, exit codes, diagnostics to stderr
+│   ├── controlplane.go        #   setup/validate/delete/list + argv dispatch
+│   ├── runtime.go             #   doctor/exchange/exec/config-validate
+│   ├── diagnose.go            #   doctor's preflight logic (pure, no I/O)
+│   ├── scaffold.go, exec.go, format.go  # init, exec, output shapes
+│   └── audit.go               #   one record per credential-issuing or trust-changing operation
 ├── core/                      # Core domain package (one shared vocabulary)
 │   ├── federation.go          # Runtime types (Cloud, Target, SourceToken, Credentials)
-│   ├── federation_interfaces.go # SourceProvider, Exchanger, Runtime, sentinel errors
-│   ├── interfaces.go          # Provider and Manager interfaces (control-plane)
+│   ├── interfaces.go          # Provider, LifecycleProvider, SourceProvider, Exchanger, sentinel errors
 │   ├── types.go               # Control-plane types (MechanismRef, Outputs, etc.)
 │   ├── specs.go               # Mechanism specifications
 │   ├── manager.go             # Default manager implementation
@@ -36,7 +33,7 @@ cloud-auth/
 ├── adapters/                  # Runtime: SDK-native credential adapters
 ├── broker/                    # Runtime: detect→mint→exchange orchestrator
 ├── config/                    # Runtime: declarative federation config + JSON Schema
-├── internal/                  # imds, jwt, k8stoken, cache, audit, httpx, redact, statetest, apidoc
+├── internal/                  # cli, imds, jwt, k8stoken, cache, audit, httpx, redact, statetest, apidoc
 ├── test/                      # Cloud integration harness (OpenTofu) + build-tagged tests
 ├── docs/                      # MkDocs site; design/ holds baseline + decisions; internal/ is planning history
 └── examples/                  # Example spec files
