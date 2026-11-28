@@ -209,39 +209,6 @@ func (c *restClient) ListRoleAssignments(ctx context.Context, scope, principalID
 // trimLeadingSlash normalizes an ARM scope so it can be joined to the base URL without producing a double slash, which ARM answers with a confusing 400.
 func trimLeadingSlash(scope string) string { return strings.TrimLeft(scope, "/") }
 
-// ListManagedIdentities enumerates the user-assigned identities in a subscription.
-func (c *restClient) ListManagedIdentities(ctx context.Context, subscriptionID string) ([]*ManagedIdentity, error) {
-	if subscriptionID == "" {
-		return nil, fmt.Errorf("azure: a subscription id is required to list managed identities")
-	}
-
-	endpoint := fmt.Sprintf(
-		"%s/subscriptions/%s/providers/Microsoft.ManagedIdentity/userAssignedIdentities?api-version=%s",
-		c.armURL, url.PathEscape(subscriptionID), armIdentityAPIVersion)
-
-	var out []*ManagedIdentity
-	for n := 1; endpoint != ""; n++ {
-		var page struct {
-			Value []wireIdentity `json:"value"`
-			// ARM pages with nextLink, an absolute URL.
-			NextLink string `json:"nextLink"`
-		}
-		if err := c.do(ctx, http.MethodGet, endpoint, armScope, nil, &page, subscriptionID); err != nil {
-			return nil, err
-		}
-		for i := range page.Value {
-			id := page.Value[i]
-			out = append(out, id.toDomain(resourceGroupFromID(id.ID)))
-		}
-		next, err := nextPage(endpoint, page.NextLink, n)
-		if err != nil {
-			return nil, err
-		}
-		endpoint = next
-	}
-	return out, nil
-}
-
 // ListManagedIdentityFederatedCredentials lists one identity's credentials.
 func (c *restClient) ListManagedIdentityFederatedCredentials(ctx context.Context, subscriptionID, resourceGroup, identityName string) ([]*FederatedIdentityCredential, error) {
 	endpoint := c.identityURL(subscriptionID, resourceGroup, identityName, "/federatedIdentityCredentials")
@@ -258,19 +225,4 @@ func (c *restClient) ListManagedIdentityFederatedCredentials(ctx context.Context
 		out = append(out, page.Value[i].toDomain())
 	}
 	return out, nil
-}
-
-// resourceGroupFromID pulls the resource group out of an ARM resource id.
-func resourceGroupFromID(id string) string {
-	// ARM ids are case-insensitive and the subscription-wide listing returns "/resourcegroups/" in lower case.
-	const marker = "/resourcegroups/"
-	i := strings.Index(strings.ToLower(id), marker)
-	if i < 0 {
-		return ""
-	}
-	rest := id[i+len(marker):]
-	if j := strings.Index(rest, "/"); j >= 0 {
-		return rest[:j]
-	}
-	return rest
 }

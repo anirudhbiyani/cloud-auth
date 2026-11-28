@@ -50,7 +50,7 @@ a single-use token is how `jti_reused` happens.
 Most control-plane errors are `*core.CloudAuthError` carrying a category, a provider,
 the underlying cause, and an operation where the caller set one; `errors.As` gets you
 the structured form and `errors.Is` still works on the wrapped cause. A few paths
-(state-record cleanup after delete, some Vault and Anthropic archive failures) return
+(state-record cleanup after delete, some Anthropic archive failures) return
 plain wrapped errors, so fall back to the message when `errors.As` fails.
 
 ## Redaction

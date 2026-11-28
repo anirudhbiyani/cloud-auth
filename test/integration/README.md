@@ -4,7 +4,7 @@
 credentials — and is driven by the OpenTofu harness in `../harness/`.
 
 `controlplane_test.go` covers the other half: `setup` → `validate` → `delete`
-against a real cloud API. It exists because the GCP, Azure and Vault clients
+against a real cloud API. It exists because the GCP and Azure clients
 otherwise have only fake-server coverage, and **a fake agrees with whatever the
 code believes the protocol is**. That is precisely the class of mistake it
 cannot catch — `client_arm.go` silently not compiling was found by a build

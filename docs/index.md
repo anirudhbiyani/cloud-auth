@@ -1,6 +1,6 @@
 # cloud-auth
 
-**Unified cross-cloud authentication lifecycle management.** A Go library and CLI that sets up, validates, audits, and uses workload identity federation between AWS, GCP, Azure, Kubernetes, GitHub Actions, Anthropic, and OpenAI, with no long-lived credentials anywhere.
+**Unified cross-cloud authentication lifecycle management.** A Go library and CLI that sets up, validates, and uses workload identity federation between AWS, GCP, Azure, Kubernetes, GitHub Actions, Anthropic, and OpenAI, with no long-lived credentials anywhere.
 
 **cloud-auth** is a Go library and CLI tool that simplifies the setup, validation, and lifecycle management of cross-cloud authentication mechanisms. It enables workloads running in one cloud provider (or CI/CD platform) to securely access resources in another cloud without managing long-lived credentials.
 
@@ -42,7 +42,7 @@ Setting up cross-cloud authentication typically requires:
 
 ### 📍 Current status
 
-**All five control-plane providers are wired.** AWS, GCP, Azure, HashiCorp Vault
+**All four control-plane providers are wired.** AWS, GCP, Azure
 and Anthropic each reach their service on a real run. The runtime data plane
 (`doctor`, `exchange`, `exec`) is the more mature half of this project and
 exchanges into AWS, GCP, Azure, Anthropic and OpenAI.
@@ -62,18 +62,16 @@ client (`--dry-run` works, a real run does not) · — not applicable.
 | **AWS** | ✅ | ✅ | ✅ | ✅ | OIDC Trust |
 | **GCP** | ✅ | ✅ | ✅ | ✅ | Workload Identity |
 | **Azure** | ✅ | ✅ | ✅ | ✅ | Federated Credentials |
-| **Vault** | ✅ | ✅ | ✅ | ✅ | JWT Auth |
 | **GitHub OIDC** | — | — | — | — | Token source only |
 | **Kubernetes** | — | — | — | — | Token source only (`--type k8s-federation`; AWS, GCP or Azure target) |
 
 > **How far each ✅ has been verified.** AWS is exercised against live AWS in the
-> integration harness. The GCP, Azure and Vault clients are covered by unit tests
+> integration harness. The GCP and Azure clients are covered by unit tests
 > that speak the documented wire protocols against a fake server — GCP's
 > long-running-operation envelope, error envelope and IAM policy etag; Azure's
-> Graph and ARM envelopes, `@odata.nextLink` paging and the Entra `AADSTS` codes;
-> Vault's `/v1` paths and error envelope.
+> Graph and ARM envelopes, `@odata.nextLink` paging and the Entra `AADSTS` codes.
 >
-> Live `setup` → `validate` → `delete` cases now exist for all three in
+> Live `setup` → `validate` → `delete` cases now exist for AWS, GCP and Azure in
 > [`test/integration`](https://github.com/anirudhbiyani/cloud-auth/blob/main/test/integration/README.md), behind `-tags integration`.
 > They **skip** unless the environment names a real project, so they do not turn
 > a contributor without a GCP account into a wall of red — which also means a
@@ -82,10 +80,7 @@ client (`--dry-run` works, a real run does not) · — not applicable.
 > Credentials: GCP uses Application Default Credentials
 > (`GOOGLE_APPLICATION_CREDENTIALS`, `gcloud auth application-default login`, or
 > the metadata server). Azure uses `DefaultAzureCredential` (`az login`, managed
-> identity, workload identity, or the `AZURE_*` environment variables). Vault
-> uses `VAULT_ADDR` and `VAULT_TOKEN`, plus `VAULT_NAMESPACE` on Enterprise —
-> there is deliberately no discovery chain, because guessing an address would
-> mean sending a token somewhere you did not name.
+> identity, workload identity, or the `AZURE_*` environment variables).
 
 > **Cloudflare was removed.** Cloudflare Access has no workload identity
 > federation — only service tokens and mTLS, which are shared secrets. Shipping

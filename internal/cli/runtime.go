@@ -15,7 +15,6 @@ import (
 	"github.com/anirudhbiyani/cloud-auth/config"
 	"github.com/anirudhbiyani/cloud-auth/core"
 	"github.com/anirudhbiyani/cloud-auth/internal/audit"
-	"github.com/anirudhbiyani/cloud-auth/internal/jwt"
 	"github.com/anirudhbiyani/cloud-auth/source"
 )
 
@@ -123,9 +122,6 @@ func cmdDoctor(ctx context.Context, args []string) error {
 	getTarget := targetFlags(fs)
 	configPath := fs.String("config", "", "config file to resolve a named target (optional)")
 	targetName := fs.String("target", "", "named target from --config to preflight")
-	explain := fs.Bool("explain", false,
-		"read the target's live trust and diff it against the presented assertion "+
-			"(needs target-side read credentials)")
 	format := fs.String("format", "text", "output format: text|json")
 	if err := parseOnly(fs, args); err != nil {
 		return err
@@ -162,7 +158,7 @@ func cmdDoctor(ctx context.Context, args []string) error {
 		// Detection-only.
 		if *format == "json" {
 			return writeDoctorJSON(os.Stdout,
-				preflight{runtime: rt, detectErr: detectErr}, nil, nil, nil, nil)
+				preflight{runtime: rt, detectErr: detectErr}, nil)
 		}
 		return nil
 	}
@@ -184,44 +180,19 @@ func cmdDoctor(ctx context.Context, args []string) error {
 
 	diagnoses := diagnose(p)
 
-	// --explain performs the one piece of I/O diagnose() must never do, and does it HERE so diagnose() stays pure: the trust policy is fetched by the caller and compared as data.
-	var (
-		trust    *core.TrustPolicy
-		findings []core.Finding
-		trustErr error
-	)
-	if *explain {
-		trust, trustErr = trustForTarget(ctx, target)
-		if trustErr == nil {
-			input := core.ExplainInput{
-				Trust: trust, Token: p.token, Target: target,
-				TargetRole: targetRoleARN(target),
-			}
-			// Extracted here rather than in core, which is a leaf package and cannot import internal/jwt to read a token itself.
-			if p.token != nil {
-				input.IdPAuthorizedRoles, _ = jwt.StringOrSliceClaim(
-					p.token.Reveal(), core.IdPAuthorizedRoleClaim)
-			}
-			findings = core.Explain(input)
-		}
-	}
-
 	if *format == "json" {
-		if err := writeDoctorJSON(os.Stdout, p, diagnoses, trust, findings, trustErr); err != nil {
+		if err := writeDoctorJSON(os.Stdout, p, diagnoses); err != nil {
 			return err
 		}
-		return doctorVerdict(diagnoses, findings)
+		return doctorVerdict(diagnoses)
 	}
 
 	writeDiagnoses(os.Stdout, p, diagnoses)
-	if *explain {
-		writeExplanation(os.Stdout, trust, findings, trustErr)
-	}
-	return doctorVerdict(diagnoses, findings)
+	return doctorVerdict(diagnoses)
 }
 
-// doctorVerdict turns the preflight into an exit status: a failed check or a critical finding means the exchange will not work, and `doctor && deploy` must stop here.
-func doctorVerdict(diagnoses []diagnosis, findings []core.Finding) error {
+// doctorVerdict turns the preflight into an exit status: a failed check means the exchange will not work, and `doctor && deploy` must stop here.
+func doctorVerdict(diagnoses []diagnosis) error {
 	failed := 0
 	for _, d := range diagnoses {
 		if !d.OK {
@@ -231,21 +202,7 @@ func doctorVerdict(diagnoses []diagnosis, findings []core.Finding) error {
 	if failed > 0 {
 		return errValidationFailed(fmt.Errorf("%d of %d preflight check(s) failed", failed, len(diagnoses)))
 	}
-	for _, f := range findings {
-		if f.Severity == core.SeverityCritical {
-			return errValidationFailed(fmt.Errorf(
-				"%d trust finding(s), the most severe critical: %s", len(findings), f.Summary))
-		}
-	}
 	return nil
-}
-
-// targetRoleARN returns the role an AWS exchange will assume, or empty.
-func targetRoleARN(target core.Target) string {
-	if t, ok := target.(core.AWSTarget); ok {
-		return t.RoleARN
-	}
-	return ""
 }
 
 // printRuntime writes the detected-runtime summary, degrading gracefully when detection failed (e.g. not running on a real cloud).

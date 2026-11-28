@@ -11,7 +11,7 @@ cloud-auth setup --type aws-oidc \
   --oidc-url <url>             # OIDC provider URL
   --audience <aud>             # Expected audience (default: sts.amazonaws.com)
   --subject <sub>              # Subject claim pattern
-  --source <provider>          # Source: github (github-actions, github_oidc), gcp (google), azure, k8s (kubernetes), okta, vault
+  --source <provider>          # Source: github (github-actions, github_oidc), gcp (google), azure, k8s (kubernetes), okta
   --policy-arns <arns>         # Comma-separated policy ARNs
 ```
 
@@ -31,6 +31,29 @@ Or using a spec file:
   ]
 }
 ```
+
+##### `sts:RoleAuthorizedByIdp`
+
+AWS shipped this in July 2026. An identity provider embeds
+`https://aws.amazon.com/roles` in the OIDC token naming which roles that token
+may assume, and **STS enforces it as an allow-list before the role trust policy
+is evaluated**. That inverts the usual direction: normally only the account
+decides who may assume a role; this lets the issuer constrain it too, so a
+stolen token is useless against roles its issuer never named.
+
+```bash
+cloud-auth setup --type aws-oidc --require-idp-authorized-role   --role-name deploy --account-id 123456789012   --oidc-url https://token.actions.githubusercontent.com   --subject "repo:myorg/myrepo:ref:refs/heads/main" --source github
+```
+
+> **Off by default, and it should stay that way.** Enabling it for an issuer that
+> does not emit the claim locks every workload out of the role, and there is no
+> partial credit: the condition either matches or the exchange is refused before
+> the trust policy is read.
+>
+> **cloud-auth cannot emit the claim**, only require it.
+> `sts:GetWebIdentityToken` takes four inputs — audience, algorithm, duration
+> and tags — and tags become namespaced `request_tags` claims, not this one. So
+> emitting is the identity provider's job.
 
 #### GCP Workload Identity Pool (`gcp-wif`)
 

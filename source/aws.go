@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"sync"
@@ -49,9 +48,6 @@ type AWS struct {
 	stsAPI   webIdentityTokenAPI
 	outbound outboundState
 
-	// log receives the one-time fallback warnings; slog.Default() unless WithAWSLogger replaces it.
-	log *slog.Logger
-
 	// The ambient config is resolved once and reused.
 	cfgMu   sync.Mutex
 	cfgDone bool
@@ -66,9 +62,6 @@ func WithAWSEnv(f func(string) string) AWSOption             { return func(a *AW
 func WithAWSIMDS(c *imds.Client) AWSOption                   { return func(a *AWS) { a.imds = c } }
 func WithAWSRegion(r string) AWSOption                       { return func(a *AWS) { a.region = r } }
 func WithAWSCredentials(p aws.CredentialsProvider) AWSOption { return func(a *AWS) { a.creds = p } }
-
-// WithAWSLogger sends this source's warnings to l instead of the process-wide default logger.
-func WithAWSLogger(l *slog.Logger) AWSOption { return func(a *AWS) { a.log = l } }
 
 // WithAWSK8sTokenClient injects a Kubernetes TokenRequest client used by the EKS-IRSA mint path to dynamically re-mint a projected token for a requested audience.
 func WithAWSK8sTokenClient(c k8sTokenMinter) AWSOption { return func(a *AWS) { a.k8sClient = c } }

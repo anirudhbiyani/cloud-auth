@@ -12,7 +12,6 @@
 | `list` | List all managed mechanisms |
 | `describe` | Show details of a specific mechanism |
 | `providers` | List available providers and their capabilities |
-| `audit` | Inventory every federated trust, scored and liveness-checked |
 | `version` | Show version information |
 
 **Runtime** — obtain short-lived credentials at workload run time, with zero
@@ -21,7 +20,7 @@ exchanges it at the target cloud's STS:
 
 | Command | Description |
 |---------|-------------|
-| `doctor` | Detect the runtime and preflight a target; explains exactly why an exchange would be refused. `--explain` adds a claim-by-claim diff against the target's live trust; `--format json` for CI |
+| `doctor` | Detect the runtime and preflight a target; explains exactly why an exchange would be refused. `--format json` for CI |
 | `exchange` | Obtain short-lived target credentials (`--format env\|json\|credential-process`) |
 | `exec` | Mint + exchange, then run a command with the credentials injected (`... -- <cmd>`) |
 | `init` | Print the target-side trust scaffold (Terraform + CLI). Print-only; never applies changes |
@@ -33,8 +32,7 @@ command's flags, including the safety notes on the ones that widen a trust.
 
 ### Common control-plane options
 
-These apply to `setup`, `validate`, `delete` and `list`. `audit` accepts `--verbose`
-only; the runtime commands (`doctor`, `exchange`, `exec`, `credential-process`) have
+These apply to `setup`, `validate`, `delete` and `list`; the runtime commands (`doctor`, `exchange`, `exec`, `credential-process`) have
 none of them.
 
 | Option | Description |

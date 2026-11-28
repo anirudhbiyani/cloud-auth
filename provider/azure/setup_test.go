@@ -9,6 +9,26 @@ import (
 	"github.com/anirudhbiyani/cloud-auth/core"
 )
 
+// listingGraph is a Graph fake that lists what it was given and has no other behaviour.
+type listingGraph struct {
+	GraphClient
+	apps    []*Application
+	creds   map[string][]*FederatedIdentityCredential
+	appsErr error
+	credErr map[string]error
+}
+
+func (l *listingGraph) ListApplications(context.Context) ([]*Application, error) {
+	return l.apps, l.appsErr
+}
+
+func (l *listingGraph) ListFederatedIdentityCredentials(_ context.Context, appID string) ([]*FederatedIdentityCredential, error) {
+	if err := l.credErr[appID]; err != nil {
+		return nil, err
+	}
+	return l.creds[appID], nil
+}
+
 // The app-registration half of Setup, the counterpart to the managed-identity tests.
 
 type recordingGraph struct {

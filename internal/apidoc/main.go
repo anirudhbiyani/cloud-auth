@@ -31,7 +31,6 @@ var pages = []struct{ dir, title, examples string }{
 	{"provider/aws", "provider/aws", "control-plane.md"},
 	{"provider/gcp", "provider/gcp", "control-plane.md"},
 	{"provider/azure", "provider/azure", "control-plane.md"},
-	{"provider/vault", "provider/vault", "control-plane.md"},
 	{"provider/anthropic", "provider/anthropic", "control-plane.md"},
 }
 

@@ -22,11 +22,10 @@
 
 ---
 
-**cloud-auth** is a Go library and CLI for workload identity federation. It sets up, validates, audits and uses the trust that lets a workload in one place (AWS, GCP, Azure, Kubernetes, GitHub Actions) reach another (AWS, GCP, Azure, Vault, Anthropic, OpenAI) with no long-lived credentials.
+**cloud-auth** is a Go library and CLI for workload identity federation. It sets up, validates and uses the trust that lets a workload in one place (AWS, GCP, Azure, Kubernetes, GitHub Actions) reach another (AWS, GCP, Azure, Anthropic, OpenAI) with no long-lived credentials.
 
 - **Control plane**: `setup`, `validate` and `delete` create and manage the trust, with `--dry-run`, ownership tracking and rollback on failure.
 - **Runtime**: `exchange` and `exec` detect where the workload runs, mint its native proof and swap it for short-lived target credentials. `doctor` explains why an exchange would be refused.
-- **Audit**: `audit` inventories every federated trust in an account and scores how broad each one is.
 
 ## Install
 
@@ -55,7 +54,7 @@ Add `--dry-run` to preview the plan; it needs no cloud credentials. Then, from t
 
 ```bash
 # Check the exchange would work, and see why if not
-cloud-auth doctor --to aws --role arn:aws:iam::123456789012:role/github-deploy-role --explain
+cloud-auth doctor --to aws --role arn:aws:iam::123456789012:role/github-deploy-role
 
 # Run a command with short-lived credentials injected
 cloud-auth exec --to aws --role arn:aws:iam::123456789012:role/github-deploy-role -- aws s3 ls
@@ -69,7 +68,6 @@ More examples (AWS → GCP, Kubernetes → AWS) are in the [quick start](https:/
 |---------|--------------|
 | `setup` / `validate` / `delete` | Create, check and remove a federation mechanism |
 | `list` / `describe` | Show what cloud-auth manages, from local or S3 state |
-| `audit` | Inventory and score every federated trust |
 | `doctor` | Detect the runtime and preflight a target |
 | `exchange` / `exec` | Obtain short-lived credentials, or run a command with them |
 | `credential-process` | Emit AWS `credential_process` JSON for zero-code SDK use |
@@ -92,7 +90,7 @@ creds, runtime, err := broker.New().Exchange(ctx, core.AWSTarget{
 })
 ```
 
-The [SDK guide](https://anirudhbiyani.com/cloud-auth/sdk/) covers the runtime exchange, SDK adapters, the control plane (`core.Manager`), audit, errors and extension points. API reference is on [pkg.go.dev](https://pkg.go.dev/github.com/anirudhbiyani/cloud-auth).
+The [SDK guide](https://anirudhbiyani.com/cloud-auth/sdk/) covers the runtime exchange, SDK adapters, the control plane (`core.Manager`), errors and extension points. API reference is on [pkg.go.dev](https://pkg.go.dev/github.com/anirudhbiyani/cloud-auth).
 
 ## Documentation
 
@@ -101,8 +99,7 @@ The [SDK guide](https://anirudhbiyani.com/cloud-auth/sdk/) covers the runtime ex
 | Which runtimes can reach which targets | [Federation matrix](https://anirudhbiyani.com/cloud-auth/runtime/matrix/) |
 | Anthropic and OpenAI targets | [AI platforms](https://anirudhbiyani.com/cloud-auth/runtime/ai-platforms/) |
 | Mechanism types and their flags | [Mechanisms](https://anirudhbiyani.com/cloud-auth/control-plane/mechanisms/) |
-| Validation checks and drift | [Validation](https://anirudhbiyani.com/cloud-auth/control-plane/validation/) |
-| Auditing trusts and subject breadth | [Audit](https://anirudhbiyani.com/cloud-auth/control-plane/audit/) |
+| Validation checks, drift and subject breadth | [Validation](https://anirudhbiyani.com/cloud-auth/control-plane/validation/) |
 | Local and shared (S3) state | [State](https://anirudhbiyani.com/cloud-auth/control-plane/state/) |
 | Config file and environment variables | [Configuration](https://anirudhbiyani.com/cloud-auth/getting-started/configuration/) |
 | Design and extension points | [Architecture](https://anirudhbiyani.com/cloud-auth/design/architecture/) |

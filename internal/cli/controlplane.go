@@ -30,7 +30,6 @@ import (
 	_ "github.com/anirudhbiyani/cloud-auth/provider/aws"
 	_ "github.com/anirudhbiyani/cloud-auth/provider/azure"
 	_ "github.com/anirudhbiyani/cloud-auth/provider/gcp"
-	"github.com/anirudhbiyani/cloud-auth/provider/vault"
 )
 
 func run(args []string) error {
@@ -64,8 +63,6 @@ func dispatch(ctx context.Context, cmd string, cmdArgs []string) error {
 		return cmdDescribe(ctx, cmdArgs)
 	case "providers":
 		return cmdProviders(ctx, cmdArgs)
-	case "audit":
-		return cmdAudit(ctx, cmdArgs)
 	case "version":
 		return cmdVersion()
 	// Runtime (data-plane) commands — handlers live in runtime.go.
@@ -102,7 +99,6 @@ Control-plane commands (establish trust):
   list        List all managed mechanisms
   describe    Show details of a specific mechanism
   providers   List available providers and their capabilities
-  audit       Inventory every federated trust, scored and liveness-checked
 
 Runtime commands (obtain credentials, zero static secrets):
   doctor              Detect the runtime and preflight a target (--to/--role/... or --config/--target)
@@ -312,8 +308,6 @@ func parseSourceProvider(source string) core.Cloud {
 		return core.Kubernetes
 	case "okta":
 		return core.Okta
-	case "vault":
-		return core.Vault
 	default:
 		return core.Cloud(source)
 	}
@@ -372,7 +366,7 @@ func buildGCPSpec(opts *setupOpts, source core.Cloud) (*core.GCPWorkloadIdentity
 	if opts.providerType == "aws" {
 		fmt.Fprintln(os.Stderr, "note: --provider-type aws creates a legacy SigV4 trust that only AWS workloads without outbound "+
 			"identity federation need. Prefer --provider-type oidc with the account's STS issuer once "+
-			"iam:EnableOutboundWebIdentityFederation is on; `cloud-auth audit` flags SigV4 trusts as legacy.")
+			"iam:EnableOutboundWebIdentityFederation is on.")
 	}
 
 	spec := &core.GCPWorkloadIdentityPoolSpec{
@@ -1002,7 +996,7 @@ func cmdVersion() error {
 	fmt.Printf("  Commit: %s\n", commit)
 	fmt.Printf("  Built:  %s\n", buildDate)
 	fmt.Println("  Core: lifecycle management support")
-	fmt.Println("  Providers: aws, gcp, azure, vault, anthropic")
+	fmt.Println("  Providers: aws, gcp, azure, anthropic")
 	return nil
 }
 
@@ -1043,9 +1037,6 @@ func loadSpec(path string) (core.MechanismSpec, error) {
 		return decodeSpec[core.K8sServiceAccountFederationSpec](data, path)
 	case core.MechanismAnthropicFederation:
 		return decodeSpec[core.AnthropicFederationSpec](data, path)
-	// vault.VaultBrokerSpec has existed all along; loadSpec simply never knew about it, so examples/vault-jwt-auth.json — shipped documentation — could not be loaded by the tool it documents.
-	case vault.MechanismVaultBroker:
-		return decodeSpec[vault.VaultBrokerSpec](data, path)
 	default:
 		return nil, fmt.Errorf("unknown mechanism type: %s", mechType)
 	}

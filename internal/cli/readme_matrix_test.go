@@ -122,7 +122,7 @@ func TestREADMEControlPlaneMatrixDoesNotOverstate(t *testing.T) {
 func TestREADMEControlPlaneMatrixCreditsWiredProviders(t *testing.T) {
 	section := docSection(t, "../../docs/index.md", "### 🌐 Multi-Cloud Support")
 
-	for _, provider := range []string{"AWS", "GCP", "Azure", "Vault"} {
+	for _, provider := range []string{"AWS", "GCP", "Azure"} {
 		t.Run(provider, func(t *testing.T) {
 			for _, line := range strings.Split(section, "\n") {
 				if !strings.HasPrefix(line, "| **"+provider+"**") {

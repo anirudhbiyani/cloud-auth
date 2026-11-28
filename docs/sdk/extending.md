@@ -15,7 +15,7 @@ import (
 	"github.com/anirudhbiyani/cloud-auth/core"
 )
 
-// SPIFFE, Vault identity tokens, a cloud not yet covered: anything that can prove who it is with an audience-pinned JWT.
+// SPIFFE, a cloud not yet covered: anything that can prove who it is with an audience-pinned JWT.
 type spiffeSource struct{}
 
 // Detect must answer from the environment alone, with no credential input, and return core.ErrNotThisRuntime when this is not where we are.
@@ -116,9 +116,6 @@ func init() {
 
 func main() {}
 ```
-
-A provider that can also enumerate its trusts implements `core.InventorySource`
-(`InventoryCloud`, `ListTrustRecords`) and plugs into `core.BuildInventory` unchanged.
 
 ## Where the design constraints are written down
 

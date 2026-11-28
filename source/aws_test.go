@@ -210,16 +210,3 @@ func TestEC2SubjectIsTheInstanceProfileARN(t *testing.T) {
 		t.Fatalf("subject = %q, err = %v", rt.Subject, err)
 	}
 }
-
-func TestGitHubResolverReportsARename(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/repositories/1", http.StatusMovedPermanently)
-	}))
-	defer srv.Close()
-	// The default client refuses redirects, as production does.
-	r := NewGitHubNamespaceResolver(WithGitHubAPI(srv.URL))
-	state, detail, err := r.Resolve(context.Background(), "myorg/oldname")
-	if err != nil || state != core.NamespaceUnknown || !strings.Contains(detail, "renamed") {
-		t.Fatalf("state = %q, detail = %q, err = %v", state, detail, err)
-	}
-}

@@ -109,11 +109,6 @@ type restClient struct {
 // ClientOption configures the REST client.
 type ClientOption func(*restClient)
 
-// WithHTTPClient overrides the HTTP client.
-func WithHTTPClient(c *http.Client) ClientOption {
-	return func(r *restClient) { r.http = c }
-}
-
 // WithTokenSource overrides credential resolution, skipping ADC.
 func WithTokenSource(ts oauth2.TokenSource) ClientOption {
 	return func(r *restClient) { r.tokens = ts }
@@ -456,32 +451,6 @@ func checkAttributeMapping(mapping map[string]string) error {
 			len(subject), maxMappedSubjectBytes)
 	}
 	return nil
-}
-
-// ListWorkloadIdentityPools enumerates the pools under a parent.
-func (c *restClient) ListWorkloadIdentityPools(ctx context.Context, parent string) ([]*WorkloadIdentityPool, error) {
-	var out []*WorkloadIdentityPool
-	pageToken := ""
-
-	for {
-		endpoint := fmt.Sprintf("%s/%s/workloadIdentityPools", c.iamURL, parent)
-		if pageToken != "" {
-			endpoint += "?pageToken=" + url.QueryEscape(pageToken)
-		}
-
-		var page struct {
-			WorkloadIdentityPools []*WorkloadIdentityPool `json:"workloadIdentityPools"`
-			NextPageToken         string                  `json:"nextPageToken"`
-		}
-		if err := c.do(ctx, http.MethodGet, endpoint, nil, &page, parent); err != nil {
-			return nil, err
-		}
-		out = append(out, page.WorkloadIdentityPools...)
-		if page.NextPageToken == "" {
-			return out, nil
-		}
-		pageToken = page.NextPageToken
-	}
 }
 
 // ListWorkloadIdentityPoolProviders enumerates the providers in one pool.

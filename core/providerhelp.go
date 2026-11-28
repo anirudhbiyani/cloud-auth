@@ -25,14 +25,6 @@ func DryRunOutputs(ref MechanismRef, summary string) *Outputs {
 	return &Outputs{Ref: ref, Values: map[string]string{"plan": summary}}
 }
 
-// GapRecord is an inventory row that records missing information rather than trust.
-func GapRecord(cloud Cloud, resource, name, detail string) TrustRecord {
-	return TrustRecord{
-		Cloud: cloud, Resource: resource, Name: name,
-		Liveness: LivenessResult{State: NamespaceUnknown, Detail: detail},
-	}
-}
-
 type checkFunc struct {
 	id, name, desc string
 	sev            Severity

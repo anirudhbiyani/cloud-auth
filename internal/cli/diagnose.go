@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -248,4 +249,62 @@ func writeDiagnoses(w io.Writer, p preflight, ds []diagnosis) {
 		p.runtime != nil && p.runtime.Federatable {
 		fmt.Fprintf(w, "  → %s\n", exchangeAdvisory(p.target))
 	}
+}
+
+// doctorReport is the --format json shape.
+type doctorReport struct {
+	Runtime *runtimeReport `json:"runtime"`
+	Target  *targetReport  `json:"target,omitempty"`
+	Checks  []diagnosis    `json:"checks"`
+	// Findings and Complete are constant: they are kept so the document a script parses did not change shape when the checks that filled them were removed.
+	Findings []struct{} `json:"findings"`
+	Complete bool       `json:"complete"`
+}
+
+type runtimeReport struct {
+	Cloud       string `json:"cloud,omitempty"`
+	SubRuntime  string `json:"sub_runtime,omitempty"`
+	Federatable bool   `json:"federatable"`
+	Subject     string `json:"subject,omitempty"`
+	Issuer      string `json:"issuer,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+type targetReport struct {
+	Cloud    string `json:"cloud"`
+	Audience string `json:"audience,omitempty"`
+}
+
+// writeDoctorJSON renders the report as a single JSON document.
+func writeDoctorJSON(w io.Writer, p preflight, diagnoses []diagnosis) error {
+	report := doctorReport{
+		Checks:   append([]diagnosis{}, diagnoses...), // [] rather than null
+		Findings: []struct{}{},
+		Complete: true,
+	}
+
+	report.Runtime = &runtimeReport{}
+	if p.detectErr != nil {
+		report.Runtime.Error = p.detectErr.Error()
+	}
+	if p.runtime != nil {
+		report.Runtime.Cloud = string(p.runtime.Cloud)
+		report.Runtime.SubRuntime = p.runtime.SubRuntime
+		report.Runtime.Federatable = p.runtime.Federatable
+		report.Runtime.Subject = p.runtime.Subject
+		report.Runtime.Issuer = p.runtime.Issuer
+	}
+	if p.target != nil && p.target.Cloud() != "" {
+		report.Target = &targetReport{
+			Cloud:    string(p.target.Cloud()),
+			Audience: p.target.Audience(),
+		}
+	}
+
+	encoded, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encoding the doctor report: %w", err)
+	}
+	_, err = fmt.Fprintln(w, string(encoded))
+	return err
 }

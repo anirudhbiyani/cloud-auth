@@ -106,11 +106,6 @@ type restClient struct {
 // ClientOption configures the REST client.
 type ClientOption func(*restClient)
 
-// WithHTTPClient overrides the HTTP client.
-func WithHTTPClient(c *http.Client) ClientOption {
-	return func(r *restClient) { r.http = c }
-}
-
 // WithCredential overrides credential resolution, skipping DefaultAzureCredential.
 func WithCredential(cred azcore.TokenCredential) ClientOption {
 	return func(r *restClient) { r.credential = cred }

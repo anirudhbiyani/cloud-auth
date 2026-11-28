@@ -74,8 +74,6 @@ type IAMClient interface {
 type WorkloadIdentityClient interface {
 	// Pool operations
 	GetWorkloadIdentityPool(ctx context.Context, name string) (*WorkloadIdentityPool, error)
-	// ListWorkloadIdentityPools enumerates the pools under a parent ("projects/<id>/locations/global").
-	ListWorkloadIdentityPools(ctx context.Context, parent string) ([]*WorkloadIdentityPool, error)
 	// ListWorkloadIdentityPoolProviders enumerates the providers in one pool.
 	ListWorkloadIdentityPoolProviders(ctx context.Context, parent string) ([]*WorkloadIdentityPoolProvider, error)
 	CreateWorkloadIdentityPool(ctx context.Context, parent, poolID string, pool *WorkloadIdentityPool) (*WorkloadIdentityPool, error)

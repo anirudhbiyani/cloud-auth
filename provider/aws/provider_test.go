@@ -306,7 +306,7 @@ func TestBuildTrustPolicyOmitsTheConditionByDefault(t *testing.T) {
 	}
 }
 
-// The generated policy, read back, must reach the detector — a generator and a parser that disagree produce a policy nothing can explain.
+// The generated policy, read back, must still carry the condition — a generator and a parser that disagree produce a policy nothing can check.
 func TestIdPAuthorizedRoleRoundTrip(t *testing.T) {
 	doc, err := buildTrustPolicy(
 		"arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com",
@@ -333,39 +333,6 @@ func TestIdPAuthorizedRoleRoundTrip(t *testing.T) {
 	if !found {
 		t.Fatalf("the parser dropped the condition it just generated: %+v", tp.Conditions)
 	}
-
-	const role = "arn:aws:iam::123456789012:role/deploy"
-	const subject = "repo:myorg/myrepo:ref:refs/heads/main"
-	tok := &core.SourceToken{
-		Kind: core.OIDC, Issuer: "https://token.actions.githubusercontent.com",
-		Subject: subject, Audience: "sts.amazonaws.com",
-	}
-
-	t.Run("a token carrying the role validates", func(t *testing.T) {
-		for _, f := range core.Explain(core.ExplainInput{
-			Trust: tp, Token: tok, TargetRole: role,
-			IdPAuthorizedRoles: []string{role},
-		}) {
-			if strings.HasPrefix(f.Detector, "idp-authorized-role") {
-				t.Errorf("unexpected finding: %s — %s", f.Detector, f.Summary)
-			}
-		}
-	})
-
-	t.Run("a token missing the claim is diagnosed", func(t *testing.T) {
-		var found bool
-		for _, f := range core.Explain(core.ExplainInput{
-			Trust: tp, Token: tok, TargetRole: role,
-		}) {
-			if f.Detector == "idp-authorized-role-missing" {
-				found = true
-			}
-		}
-		if !found {
-			t.Error("a policy requiring the condition and a token without the claim produced " +
-				"no named diagnosis")
-		}
-	})
 }
 
 // The claim is a string OR an array of role ARNs, and both shapes must read.

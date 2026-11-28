@@ -641,7 +641,7 @@ func TestListTableSaysSoWhenEmpty(t *testing.T) {
 }
 
 func TestHelpIsNotAFailure(t *testing.T) {
-	for _, cmd := range []string{"setup", "doctor", "audit", "exchange"} {
+	for _, cmd := range []string{"setup", "doctor", "exchange"} {
 		if _, err := captureStdout(t, func() error { return run([]string{cmd, "--help"}) }); err != nil {
 			t.Errorf("%s --help = %v, want nil", cmd, err)
 		}
@@ -650,8 +650,8 @@ func TestHelpIsNotAFailure(t *testing.T) {
 	if err := run([]string{"doctor", "--bogus"}); err == nil {
 		t.Error("doctor --bogus succeeded")
 	}
-	if err := run([]string{"audit", "--format", "xml"}); err == nil || !strings.Contains(err.Error(), "--format") {
-		t.Errorf("audit --format xml = %v", err)
+	if err := run([]string{"doctor", "--format", "xml"}); err == nil || !strings.Contains(err.Error(), "--format") {
+		t.Errorf("doctor --format xml = %v", err)
 	}
 }
 

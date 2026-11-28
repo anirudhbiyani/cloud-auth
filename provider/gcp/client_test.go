@@ -403,25 +403,18 @@ func TestListingFollowsPageTokens(t *testing.T) {
 	ctx := context.Background()
 	f := newFakeGCP(t)
 	const parent = "projects/1/locations/global"
-	f.handle("/v1/"+parent+"/workloadIdentityPools", func(w http.ResponseWriter, r *http.Request) {
+	f.handle("/v1/"+parent+"/workloadIdentityPools/a/providers", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("pageToken") == "" {
-			f.json(w, 200, map[string]any{"workloadIdentityPools": []map[string]any{{"name": "a"}}, "nextPageToken": "t2"})
+			f.json(w, 200, map[string]any{"workloadIdentityPoolProviders": []map[string]any{{"name": "p1"}}, "nextPageToken": "t2"})
 			return
 		}
-		f.json(w, 200, map[string]any{"workloadIdentityPools": []map[string]any{{"name": "b"}}})
-	})
-	f.handle("/v1/"+parent+"/workloadIdentityPools/a/providers", func(w http.ResponseWriter, r *http.Request) {
-		f.json(w, 200, map[string]any{"workloadIdentityPoolProviders": []map[string]any{{"name": "p1"}}})
+		f.json(w, 200, map[string]any{"workloadIdentityPoolProviders": []map[string]any{{"name": "p2"}}})
 	})
 	c := f.client(t)
 
-	pools, err := c.ListWorkloadIdentityPools(ctx, parent)
-	if err != nil || len(pools) != 2 {
-		t.Fatalf("pools = %v, %v; want both pages", pools, err)
-	}
 	provs, err := c.ListWorkloadIdentityPoolProviders(ctx, parent+"/workloadIdentityPools/a")
-	if err != nil || len(provs) != 1 {
-		t.Errorf("providers = %v, %v", provs, err)
+	if err != nil || len(provs) != 2 {
+		t.Fatalf("providers = %v, %v; want both pages", provs, err)
 	}
 }
 

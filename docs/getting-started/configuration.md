@@ -75,13 +75,6 @@ AZURE_CLIENT_SECRET        # Client secret
 AZURE_SUBSCRIPTION_ID      # Subscription ID
 ```
 
-#### Vault
-```bash
-VAULT_ADDR                 # Vault server address
-VAULT_TOKEN                # Vault token
-VAULT_NAMESPACE            # Vault Enterprise namespace (optional)
-```
-
 #### cloud-auth runtime
 
 ```bash

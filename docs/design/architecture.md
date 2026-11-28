@@ -24,8 +24,7 @@ cloud-auth/
 ├── provider/                  # Control-plane provider implementations
 │   ├── aws/                   # AWS IAM, STS, OIDC
 │   ├── gcp/                   # GCP Workload Identity
-│   ├── azure/                 # Azure AD Federated Credentials
-│   └── vault/                 # HashiCorp Vault
+│   └── azure/                 # Azure AD Federated Credentials
 ├── state/                     # S3 state store (conditional writes) + object-store abstraction
 ├── source/                    # Runtime: source-identity detection + minting
 │   └── aws_outbound.go        #   sts:GetWebIdentityToken OIDC proof (AWS → Azure)

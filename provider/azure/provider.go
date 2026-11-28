@@ -85,8 +85,6 @@ type ARMClient interface {
 	DeleteRoleAssignment(ctx context.Context, scope, roleAssignmentID string) error
 	ListRoleAssignments(ctx context.Context, scope, principalID string) ([]*RoleAssignment, error)
 
-	// Enumeration, for `cloud-auth audit`.
-	ListManagedIdentities(ctx context.Context, subscriptionID string) ([]*ManagedIdentity, error)
 	// ListManagedIdentityFederatedCredentials lists one identity's credentials.
 	ListManagedIdentityFederatedCredentials(ctx context.Context, subscriptionID, resourceGroup, identityName string) ([]*FederatedIdentityCredential, error)
 

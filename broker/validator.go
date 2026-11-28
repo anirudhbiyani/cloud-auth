@@ -63,7 +63,7 @@ func (v *TokenTestValidator) Validate(ctx context.Context, _ core.MechanismRef) 
 	default:
 		check.Status = core.CheckStatusFailed
 		check.Message = fmt.Sprintf("the target refused this runtime's identity: %v", err)
-		check.Remediation = "If this runtime is the one the trust should admit, compare its issuer, subject and audience against the trust (`cloud-auth doctor --explain`). If it is not, this failure is the trust working as intended."
+		check.Remediation = "If this runtime is the one the trust should admit, compare its issuer, subject and audience against the trust (`cloud-auth doctor` prints what this runtime presents). If it is not, this failure is the trust working as intended."
 	}
 	return check
 }

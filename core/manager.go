@@ -151,25 +151,6 @@ func (m *DefaultManager) Delete(ctx context.Context, ref MechanismRef, opts Dele
 		return err
 	}
 
-	if opts.Confirm != nil && !opts.DryRun {
-		plan := Plan{
-			Actions: []PlannedAction{
-				{
-					Operation:    "delete",
-					ResourceType: string(ref.Type),
-					ResourceID:   ref.ID,
-					Details:      map[string]interface{}{"resource_ids": ref.ResourceIDs},
-					Reversible:   false,
-				},
-			},
-			Summary: fmt.Sprintf("Delete mechanism %s and %d associated resources", ref.ID, len(ref.ResourceIDs)),
-		}
-
-		if !opts.Confirm(plan) {
-			return ErrValidation("deletion cancelled by user")
-		}
-	}
-
 	if err := provider.Delete(ctx, ref, opts); err != nil {
 		return err
 	}

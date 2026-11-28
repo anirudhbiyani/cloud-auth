@@ -14,6 +14,6 @@ The command or code, the spec or config file (redact account IDs and secrets), a
 **Environment**
 - `cloud-auth version` output:
 - Source runtime (GitHub Actions, EKS, GKE, EC2, …):
-- Target (aws, gcp, azure, vault, anthropic, openai):
+- Target (aws, gcp, azure, anthropic, openai):
 
 Security issues do not belong here: see SECURITY.md.

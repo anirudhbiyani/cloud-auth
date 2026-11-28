@@ -22,7 +22,7 @@ const (
 	CapabilityFederationOIDC Capability = "federation_oidc"
 )
 
-// Cloud (aws/gcp/azure/vault/okta/github_oidc/kubernetes) and its constants are defined in federation.go — the single provider enum for the whole module.
+// Cloud (aws/gcp/azure/okta/github_oidc/kubernetes) and its constants are defined in federation.go — the single provider enum for the whole module.
 
 // MechanismType identifies the type of cross-cloud auth mechanism.
 type MechanismType string
@@ -213,33 +213,6 @@ func (r *ValidationReport) FailedChecks() []ValidationCheck {
 	return failed
 }
 
-// Plan represents a set of planned actions for dry-run mode.
-type Plan struct {
-	// Actions lists the planned operations.
-	Actions []PlannedAction `json:"actions"`
-
-	// Summary provides a human-readable summary.
-	Summary string `json:"summary"`
-}
-
-// PlannedAction represents a single action that would be taken.
-type PlannedAction struct {
-	// Operation is the type of operation (create, update, delete).
-	Operation string `json:"operation"`
-
-	// ResourceType is the type of resource affected.
-	ResourceType string `json:"resource_type"`
-
-	// ResourceID is the ID of the resource (if known).
-	ResourceID string `json:"resource_id,omitempty"`
-
-	// Details contains operation-specific details.
-	Details map[string]interface{} `json:"details,omitempty"`
-
-	// Reversible indicates whether this action can be rolled back.
-	Reversible bool `json:"reversible"`
-}
-
 func (r MechanismRef) String() string {
 	data, _ := json.Marshal(r)
 	return string(data)
@@ -276,7 +249,4 @@ type DeleteOptions struct {
 
 	// OwnedOnly if true (default), only delete resources created by cloud-auth.
 	OwnedOnly bool
-
-	// Confirm is a callback that must return true to proceed.
-	Confirm func(Plan) bool
 }

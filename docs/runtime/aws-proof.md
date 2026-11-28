@@ -15,8 +15,7 @@ to verify it. SigV4 is the compatibility path for accounts that have not enabled
 outbound identity federation and for existing GCP pools built on an `aws`-type
 provider. The tool keeps it, but makes it visible: `auto` logs a warning the
 first time it falls back, `doctor` names the legacy path even when GCP accepts
-it, `setup --provider-type aws` prints a note, and `cloud-auth audit` counts
-SigV4 trusts as legacy.
+it, and `setup --provider-type aws` prints a note.
 
 Outbound identity federation is **opt-in per AWS account**
 (`iam:EnableOutboundWebIdentityFederation`), and the calling principal needs

@@ -88,7 +88,6 @@ credential, `ANTHROPIC_AUTH_TOKEN`). A dry run needs none of them.
 | Entra federated identity credential | `core.AzureFederatedCredentialSpec` | `provider/azure` | Azure |
 | Kubernetes SA to a cloud identity | `core.K8sServiceAccountFederationSpec` | the target cloud's provider | AWS, GCP, or Azure |
 | Claude Platform federation rule | `core.AnthropicFederationSpec` | `provider/anthropic` | Anthropic |
-| Vault JWT auth broker | `vault.VaultBrokerSpec` | `provider/vault` | Vault |
 
 Each spec has `Validate()`, called for you by `Setup`, and the manager routes it to the
 provider named by its `TargetProvider()`. Blank-import every provider package your

@@ -63,7 +63,7 @@ jobs:
         run: |
           ./cloud-auth doctor \
             --to aws --role "${{ steps.role.outputs.arn }}" \
-            --audience sts.amazonaws.com --explain
+            --audience sts.amazonaws.com
 
           ./cloud-auth exec \
             --to aws --role "${{ steps.role.outputs.arn }}" \

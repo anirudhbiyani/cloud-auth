@@ -492,38 +492,27 @@ func TestOppositePoliciesAreDistinguishable(t *testing.T) {
 	wideOpen := readPolicy(t, policy("StringLike"))
 	silentlyDead := readPolicy(t, policy("StringEquals"))
 
-	token := &core.SourceToken{
-		Kind: core.OIDC, Issuer: "https://token.actions.githubusercontent.com",
-		Subject: "repo:myorg/myrepo:ref:refs/heads/main", Audience: "sts.amazonaws.com",
-	}
-
-	openFindings := core.Explain(core.ExplainInput{Trust: wideOpen, Token: token})
-	deadFindings := core.Explain(core.ExplainInput{Trust: silentlyDead, Token: token})
-
-	has := func(findings []core.Finding, detector string) bool {
-		for _, f := range findings {
-			if f.Detector == detector {
-				return true
-			}
+	subject := func(tp *core.TrustPolicy) core.TrustCondition {
+		t.Helper()
+		subs := tp.SubjectConditions()
+		if len(subs) != 1 {
+			t.Fatalf("got %d subject conditions, want 1: %+v", len(subs), subs)
 		}
-		return false
+		return subs[0]
 	}
+	open, dead := subject(wideOpen), subject(silentlyDead)
 
-	// StringLike + trailing wildcard: too wide, and reachable by a fork's PR.
-	if !has(openFindings, "github-fork-pull-request") {
-		t.Error("StringLike with a trailing wildcard should be flagged as fork-reachable")
+	// Both carry the same pattern; only the operator says whether it is expanded.
+	if !open.IsPattern() || !dead.IsPattern() {
+		t.Errorf("both conditions hold a wildcard: StringLike %+v, StringEquals %+v", open, dead)
 	}
-	if has(openFindings, "wildcard-under-exact-operator") {
-		t.Error("StringLike honours wildcards; it must not be flagged as matching nothing")
+	// StringLike + trailing wildcard: too wide.
+	if !open.HonoursWildcards() {
+		t.Error("StringLike honours wildcards; it must not read as matching nothing")
 	}
-
 	// StringEquals + the same value: matches nothing at all.
-	if !has(deadFindings, "wildcard-under-exact-operator") {
-		t.Error("StringEquals with a wildcard should be flagged as matching nothing")
-	}
-	if has(deadFindings, "github-fork-pull-request") {
-		t.Error("a policy that matches nothing cannot be fork-reachable; " +
-			"one policy must not produce two contradictory findings")
+	if dead.HonoursWildcards() {
+		t.Error("StringEquals compares literally; a wildcard under it must not read as a pattern that matches")
 	}
 }
 
