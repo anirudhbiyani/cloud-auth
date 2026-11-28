@@ -7,7 +7,10 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
+
+	sdk "github.com/anthropics/anthropic-sdk-go"
 
 	"github.com/anirudhbiyani/cloud-auth/broker"
 	"github.com/anirudhbiyani/cloud-auth/core"
@@ -116,22 +119,25 @@ func (p *Provider) Setup(ctx context.Context, in core.MechanismSpec, opts core.S
 	if err != nil {
 		return nil, rollback(err)
 	}
-	var rule *Rule
+	var rule *sdk.FederationRule
 	for i := range rules {
-		if rules[i].Name == spec.RuleName && rules[i].ArchivedAt == nil {
+		if rules[i].Name == spec.RuleName && rules[i].ArchivedAt.IsZero() {
 			rule = &rules[i]
 		}
 	}
 	createdRule := false
 	switch {
 	case rule == nil:
-		created, err := p.client.CreateRule(ctx, Rule{
-			Name:        spec.RuleName,
-			IssuerID:    issuer.ID,
-			Match:       RuleMatch{SubjectPrefix: spec.SubjectPrefix, Audience: spec.Audience, Claims: spec.Claims, Condition: spec.Condition},
-			Target:      RuleTarget{Type: "service_account", ServiceAccountID: sa.ID},
-			WorkspaceID: spec.WorkspaceID, AppliesToAllWorkspaces: spec.AppliesToAllWorkspaces,
-			OAuthScope: scopeOf(spec), TokenLifetimeSeconds: spec.TokenLifetimeSeconds,
+		created, err := p.client.CreateRule(ctx, sdk.OrganizationFederationRuleNewParams{
+			Name:     spec.RuleName,
+			IssuerID: issuer.ID,
+			Match: sdk.FederationRuleMatchParam{
+				SubjectPrefix: optional(spec.SubjectPrefix), Audience: optional(spec.Audience),
+				Claims: spec.Claims, Condition: optional(spec.Condition),
+			},
+			Target:      sdk.ServiceAccountTargetParam{ServiceAccountID: sa.ID},
+			WorkspaceID: optional(spec.WorkspaceID), AppliesToAllWorkspaces: optional(spec.AppliesToAllWorkspaces),
+			OAuthScope: scopeOf(spec), TokenLifetimeSeconds: optional(int64(spec.TokenLifetimeSeconds)),
 		})
 		if err != nil {
 			return nil, rollback(err)
@@ -171,13 +177,13 @@ func (p *Provider) Setup(ctx context.Context, in core.MechanismSpec, opts core.S
 	}, nil
 }
 
-func (p *Provider) ensureServiceAccount(ctx context.Context, spec *core.AnthropicFederationSpec) (*ServiceAccount, bool, error) {
+func (p *Provider) ensureServiceAccount(ctx context.Context, spec *core.AnthropicFederationSpec) (*sdk.ServiceAccount, bool, error) {
 	if spec.ServiceAccountID != "" {
 		sa, err := p.client.GetServiceAccount(ctx, spec.ServiceAccountID)
 		if err != nil {
 			return nil, false, err
 		}
-		if sa.ArchivedAt != nil {
+		if !sa.ArchivedAt.IsZero() {
 			return nil, false, core.ErrValidation(fmt.Sprintf("service account %s is archived", sa.ID))
 		}
 		return sa, false, nil
@@ -187,7 +193,7 @@ func (p *Provider) ensureServiceAccount(ctx context.Context, spec *core.Anthropi
 		return nil, false, err
 	}
 	for i := range existing {
-		if existing[i].Name == spec.ServiceAccountName && existing[i].ArchivedAt == nil {
+		if existing[i].Name == spec.ServiceAccountName && existing[i].ArchivedAt.IsZero() {
 			return &existing[i], false, nil
 		}
 	}
@@ -195,25 +201,21 @@ func (p *Provider) ensureServiceAccount(ctx context.Context, spec *core.Anthropi
 	return sa, err == nil, err
 }
 
-func (p *Provider) ensureIssuer(ctx context.Context, spec *core.AnthropicFederationSpec) (*Issuer, bool, error) {
+func (p *Provider) ensureIssuer(ctx context.Context, spec *core.AnthropicFederationSpec) (*sdk.FederationIssuer, bool, error) {
 	existing, err := p.client.ListIssuers(ctx)
 	if err != nil {
 		return nil, false, err
 	}
 	for i := range existing {
-		if existing[i].IssuerURL == spec.IssuerURL && existing[i].ArchivedAt == nil {
+		if existing[i].IssuerURL == spec.IssuerURL && existing[i].ArchivedAt.IsZero() {
 			return &existing[i], false, nil
 		}
-	}
-	jwks := map[string]any{"type": "discovery"}
-	if spec.JWKSURL != "" {
-		jwks = map[string]any{"type": "explicit_url", "url": spec.JWKSURL}
 	}
 	name := spec.IssuerName
 	if name == "" {
 		name = issuerSlug(spec.IssuerURL)
 	}
-	issuer, err := p.client.CreateIssuer(ctx, name, spec.IssuerURL, jwks)
+	issuer, err := p.client.CreateIssuer(ctx, name, spec.IssuerURL, spec.JWKSURL)
 	return issuer, err == nil, err
 }
 
@@ -257,7 +259,7 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 				if err != nil {
 					return "", err
 				}
-				if r.ArchivedAt != nil {
+				if !r.ArchivedAt.IsZero() {
 					return "", fmt.Errorf("rule %s is archived", r.ID)
 				}
 				if r.IssuerID != ids[keyIssuer] || r.Target.ServiceAccountID != ids[keySA] {
@@ -277,7 +279,7 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 				if err != nil {
 					return "", err
 				}
-				if is.ArchivedAt != nil {
+				if !is.ArchivedAt.IsZero() {
 					return "", fmt.Errorf("issuer %s is archived", is.ID)
 				}
 				if is.IssuerURL != ids[keyIssuerURL] {
@@ -291,10 +293,10 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 				if err != nil {
 					return "", err
 				}
-				if sa.ArchivedAt != nil {
+				if !sa.ArchivedAt.IsZero() {
 					return "", fmt.Errorf("service account %s is archived", sa.ID)
 				}
-				return sa.Name + " (" + sa.OrganizationRole + ")", nil
+				return sa.Name + " (" + string(sa.OrganizationRole) + ")", nil
 			}),
 	}
 	// Anthropic verifies iss byte-for-byte, requires kid, and allows only 30 seconds of skew.
@@ -360,7 +362,7 @@ func stillReferenced(err error) bool {
 func init() { core.MustRegister(New()) }
 
 // ruleMismatch describes how a live rule differs from what the spec would create, or returns "" when reusing it is safe.
-func ruleMismatch(live *Rule, spec *core.AnthropicFederationSpec) string {
+func ruleMismatch(live *sdk.FederationRule, spec *core.AnthropicFederationSpec) string {
 	switch {
 	case live.Match.SubjectPrefix != spec.SubjectPrefix:
 		return fmt.Sprintf("subject_prefix is %q, spec has %q", live.Match.SubjectPrefix, spec.SubjectPrefix)
@@ -372,7 +374,9 @@ func ruleMismatch(live *Rule, spec *core.AnthropicFederationSpec) string {
 		return fmt.Sprintf("claims are %v, spec has %v", live.Match.Claims, spec.Claims)
 	case live.OAuthScope != scopeOf(spec):
 		return fmt.Sprintf("oauth_scope is %q, spec has %q", live.OAuthScope, scopeOf(spec))
-	case live.WorkspaceID != spec.WorkspaceID || live.AppliesToAllWorkspaces != spec.AppliesToAllWorkspaces:
+	// The API reports the workspaces a rule is enabled in as a list; the spec names one, or all.
+	case live.AppliesToAllWorkspaces != spec.AppliesToAllWorkspaces,
+		!spec.AppliesToAllWorkspaces && !slices.Equal(live.WorkspaceIDs, []string{spec.WorkspaceID}):
 		return "it applies to a different workspace"
 	}
 	return ""

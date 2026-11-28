@@ -51,6 +51,8 @@ func TestAWSExchangeSuccess(t *testing.T) {
 		if r.FormValue("WebIdentityToken") != "eyJ.payload.sig" {
 			t.Errorf("token not forwarded: %q", r.FormValue("WebIdentityToken"))
 		}
+		// The SDK reads the request id from the header STS sends, not from the body.
+		w.Header().Set("x-amzn-RequestId", "req-abc-123")
 		w.Write([]byte(successXML))
 	}))
 	defer srv.Close()

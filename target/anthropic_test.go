@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
 )
 
 // The Claude Platform's WIF exchanges an OIDC proof for a short-lived sk-ant-oat01-...
@@ -83,8 +84,8 @@ func TestAnthropicExchange(t *testing.T) {
 		t.Errorf("Content-Type = %q, want application/json — this endpoint does NOT take a form",
 			gotContentType)
 	}
-	if gotBody["grant_type"] != jwtBearerGrant {
-		t.Errorf("grant_type = %v, want %q", gotBody["grant_type"], jwtBearerGrant)
+	if want := "urn:ietf:params:oauth:grant-type:jwt-bearer"; gotBody["grant_type"] != want {
+		t.Errorf("grant_type = %v, want %q", gotBody["grant_type"], want)
 	}
 	// The rule and the identity are named in the REQUEST, because Anthropic holds the match conditions on the rule rather than on the resource.
 	for field, want := range map[string]string{
@@ -281,14 +282,55 @@ func TestAnthropicNeverResendsTheAssertion(t *testing.T) {
 	}
 }
 
-// Retry-After is a hint, honoured only up to maxBackoff.
-func TestRetryAfterIsCapped(t *testing.T) {
-	he := &httpError{status: http.StatusTooManyRequests, header: http.Header{"Retry-After": {"3600"}}}
-	if d := backoffFor(time.Millisecond, 1, he); d > maxBackoff {
-		t.Errorf("backoff = %v, want at most %v", d, maxBackoff)
+// The SDK accepts a token response with no expires_in; a token of unknown lifetime must still not be cached. It follows no redirect, and it marks the request as a federation exchange.
+func TestAnthropicRejectsNoLifetimeRefusesRedirectsAndSendsTheBetaHeader(t *testing.T) {
+	var beta, path string
+	answer := `{"access_token":"sk-ant-oat01-example","token_type":"Bearer"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		beta, path = r.Header.Get("anthropic-beta"), r.URL.Path
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer srv.Close()
+	exchange := func(endpoint string) (*core.Credentials, error) {
+		return NewAnthropicExchanger(WithAnthropicEndpoint(endpoint)).Exchange(context.Background(),
+			oidcProof("https://api.anthropic.com"), anthropicTarget())
 	}
-	he.header.Set("Retry-After", "1")
-	if d := backoffFor(time.Millisecond, 1, he); d != time.Second {
-		t.Errorf("backoff = %v, want the server's 1s honoured", d)
+
+	for _, answer = range []string{
+		`{"access_token":"sk-ant-oat01-example","token_type":"Bearer"}`,
+		`{"access_token":"sk-ant-oat01-example","expires_in":0}`,
+	} {
+		creds, err := exchange(srv.URL)
+		if err == nil || !strings.Contains(err.Error(), "unknown lifetime") {
+			t.Errorf("%s: creds = %v, err = %v; want a refusal", answer, creds, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "sk-ant-oat01-example") {
+			t.Errorf("the refusal repeats the token: %v", err)
+		}
+	}
+	if !strings.Contains(beta, "oidc-federation") || path != "/v1/oauth/token" {
+		t.Errorf("anthropic-beta = %q, path = %q", beta, path)
+	}
+	// The endpoint may be given as the token URL or as the API base; both reach the same path.
+	answer = `{"access_token":"t","expires_in":600}`
+	if _, err := exchange(srv.URL + "/v1/oauth/token"); err != nil || path != "/v1/oauth/token" {
+		t.Errorf("full token URL: err = %v, path = %q", err, path)
+	}
+
+	var reached bool
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	defer elsewhere.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+	if _, err := exchange(redirector.URL); !errors.Is(err, httpx.ErrRedirect) || reached {
+		t.Errorf("err = %v, redirect target reached = %v; want the redirect refused", err, reached)
+	}
+
+	// Plain http is for loopback only: the SDK will not send the assertion in the clear.
+	_, err := exchange("http://token.example.test")
+	if got := core.CategoryOf(err); err == nil || got != core.ErrCategoryValidation {
+		t.Errorf("err = %v (category %q), want a validation refusal", err, got)
 	}
 }

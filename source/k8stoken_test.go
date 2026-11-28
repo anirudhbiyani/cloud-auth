@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
@@ -24,7 +25,7 @@ func decodeJSON(r *http.Request, v any) error {
 // fakeTokenRequestServer returns an httptest server that mints a JWT (via gcpJWT) whose aud is the requested audience.
 func fakeTokenRequestServer(t *testing.T, wantPath string) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if wantPath != "" && r.URL.Path != wantPath {
 			t.Errorf("path = %q, want %q", r.URL.Path, wantPath)
 		}
@@ -40,7 +41,8 @@ func fakeTokenRequestServer(t *testing.T, wantPath string) *httptest.Server {
 		if len(body.Spec.Audiences) > 0 {
 			aud = body.Spec.Audiences[0]
 		}
-		w.Write([]byte(`{"status":{"token":"` + gcpJWT(aud) + `","expirationTimestamp":"2026-07-05T00:00:00Z"}}`))
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(tokenRequestJSON(gcpJWT(aud))))
 	}))
 	t.Cleanup(srv.Close)
 	return srv
@@ -53,7 +55,7 @@ func TestAWSMintIRSAFallsBackToTokenRequest(t *testing.T) {
 	os.WriteFile(tokFile, []byte(gcpJWT("sts.amazonaws.com")), 0600)
 
 	srv := fakeTokenRequestServer(t, "/api/v1/namespaces/ns/serviceaccounts/sa/token")
-	client := &tokenRequestClient{baseURL: srv.URL, httpClient: srv.Client(), bearerToken: "pod-token", namespace: "ns", serviceAcct: "sa"}
+	client := testTokenRequestClient(t, srv, "pod-token", "ns", "sa", certPEM(srv.Certificate()))
 
 	want := "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/aws"
 	a := NewAWS(
@@ -81,12 +83,11 @@ func TestAWSMintIRSAPrefersFileTokenWhenAudienceMatches(t *testing.T) {
 	tokFile := filepath.Join(dir, "token")
 	os.WriteFile(tokFile, []byte(gcpJWT("sts.amazonaws.com")), 0600)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := fakeAPIServer(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Error("TokenRequest should not be called when file token audience matches")
 		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer srv.Close()
-	client := &tokenRequestClient{baseURL: srv.URL, httpClient: srv.Client(), bearerToken: "t", namespace: "ns", serviceAcct: "sa"}
+	})
+	client := testTokenRequestClient(t, srv, "t", "ns", "sa", certPEM(srv.Certificate()))
 
 	a := NewAWS(
 		WithAWSEnv(envFunc(map[string]string{
@@ -110,7 +111,7 @@ func TestAzureMintAKSFallsBackToTokenRequest(t *testing.T) {
 	os.WriteFile(tokFile, []byte(azureJWT("api://AzureADTokenExchange")), 0600)
 
 	srv := fakeTokenRequestServer(t, "/api/v1/namespaces/ns/serviceaccounts/sa/token")
-	client := &tokenRequestClient{baseURL: srv.URL, httpClient: srv.Client(), bearerToken: "pod-token", namespace: "ns", serviceAcct: "sa"}
+	client := testTokenRequestClient(t, srv, "pod-token", "ns", "sa", certPEM(srv.Certificate()))
 
 	a := NewAzure(
 		WithAzureEnv(envFunc(map[string]string{
@@ -141,5 +142,33 @@ func TestAWSMintIRSAStillFailsClosedWithoutTokenRequest(t *testing.T) {
 	_, err := a.Mint(context.Background(), "some-other-audience")
 	if err == nil {
 		t.Fatal("expected fail-closed error when TokenRequest is unavailable")
+	}
+}
+
+// With no client injected, the namespace and service account come from the projected token's sub and the API server from the pod's environment and volume.
+func TestMintProjectedDerivesTheInClusterClient(t *testing.T) {
+	srv := fakeTokenRequestServer(t, "/api/v1/namespaces/ns/serviceaccounts/sa/token")
+	getenv, volume := inClusterFakes(t, srv, "pod-token", certPEM(srv.Certificate()))
+	readFile := func(path string) ([]byte, error) {
+		if path == "/projected/token" {
+			return []byte(azureJWT("api://AzureADTokenExchange")), nil
+		}
+		return volume(path)
+	}
+
+	tok, err := mintProjected(context.Background(), "azure", "token", "/projected/token", nil, getenv, readFile,
+		"sts.amazonaws.com", "token audience %v is not %q")
+	if err != nil {
+		t.Fatalf("mintProjected: %v", err)
+	}
+	if tok.Audience != "sts.amazonaws.com" || tok.Value != gcpJWT("sts.amazonaws.com") {
+		t.Errorf("got audience %q, want the token minted for sts.amazonaws.com", tok.Audience)
+	}
+
+	// Outside a cluster the same call fails closed with the caller's message.
+	_, err = mintProjected(context.Background(), "azure", "token", "/projected/token", nil, envFunc(nil), readFile,
+		"sts.amazonaws.com", "token audience %v is not %q")
+	if err == nil || !strings.Contains(err.Error(), `is not "sts.amazonaws.com"`) {
+		t.Errorf("err = %v, want the fail-closed audience error", err)
 	}
 }

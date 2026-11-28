@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gofrs/flock"
 )
 
 // StateStore provides persistent storage for mechanism references and ownership tracking.
@@ -211,6 +213,11 @@ func (s *FileStateStore) save() error {
 	return nil
 }
 
+// newStateLock is the cross-process lock on the state file's lock sibling, created 0600 on first use.
+func newStateLock(statePath string) *flock.Flock {
+	return flock.New(statePath+".lock", flock.SetFlag(os.O_CREATE|os.O_RDWR), flock.SetPermissions(0600))
+}
+
 // update runs fn on a fresh copy of the state and saves it if fn reports a change, holding an exclusive advisory lock on the state file's lock sibling throughout, so two cloud-auth processes cannot interleave a read-modify-write and lose each other's ownership records.
 func (s *FileStateStore) update(ctx context.Context, op string, fn func() bool) error {
 	s.mu.Lock()
@@ -220,18 +227,15 @@ func (s *FileStateStore) update(ctx context.Context, op string, fn func() bool) 
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("failed to create state directory: %w", err)
 	}
-	lockPath := s.filePath + ".lock"
-
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600) // #nosec G304 -- derived from the configured state path
-	if err != nil {
-		return fmt.Errorf("failed to open state lock: %w", err)
+	// flock has no implementation off unix and windows; there the store serializes within this process only.
+	if lockingIsReal {
+		lock := newStateLock(s.filePath)
+		// Polled, not blocking, so ctx can interrupt the wait for another process. 50ms is invisible next to a cloud API call.
+		if _, err := lock.TryLockContext(ctx, 50*time.Millisecond); err != nil {
+			return fmt.Errorf("failed to lock state file: %w", err)
+		}
+		defer func() { _ = lock.Unlock() }()
 	}
-	defer func() { _ = f.Close() }()
-
-	if err := lockFile(ctx, f); err != nil {
-		return fmt.Errorf("failed to lock state file: %w", err)
-	}
-	defer func() { _ = unlockFile(f) }()
 
 	// Re-read inside the lock: our in-memory copy may predate another process's writes, and saving over them would lose its records — which makes the resources they describe undeletable.
 	if err := s.load(); err != nil && !os.IsNotExist(err) {

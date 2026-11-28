@@ -71,6 +71,56 @@ func TestOIDCDiscoveryValidator(t *testing.T) {
 			t.Fatalf("check = %+v", check)
 		}
 	})
+	t.Run("a mismatch records what the document claims", func(t *testing.T) {
+		srv := issuerServer(t, "https://someone-else.example", good)
+		check := NewOIDCDiscoveryValidator(srv.URL, srv.Client()).Validate(context.Background(), MechanismRef{})
+		if check.Status != CheckStatusFailed || check.Evidence["issuer_field"] != "https://someone-else.example" {
+			t.Fatalf("check = %+v", check)
+		}
+	})
+	t.Run("an error status is named, its body is not quoted", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "<html>"+strings.Repeat("an error page ", 1000)+"</html>", http.StatusNotFound)
+		}))
+		defer srv.Close()
+		check := NewOIDCDiscoveryValidator(srv.URL, srv.Client()).Validate(context.Background(), MechanismRef{})
+		want := "discovery document unreachable: HTTP 404 from " + srv.URL + "/.well-known/openid-configuration"
+		if check.Status != CheckStatusFailed || check.Message != want {
+			t.Fatalf("check = %s %q, want failed %q", check.Status, check.Message, want)
+		}
+	})
+	t.Run("a document that is not JSON", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte("<html>welcome</html>"))
+		}))
+		defer srv.Close()
+		check := NewOIDCDiscoveryValidator(srv.URL, srv.Client()).Validate(context.Background(), MechanismRef{})
+		if check.Status != CheckStatusFailed || !strings.Contains(check.Message, "discovery document unreachable") {
+			t.Fatalf("check = %+v", check)
+		}
+	})
+	t.Run("an oversized document is not read to its end", func(t *testing.T) {
+		var srv *httptest.Server
+		srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]string{"padding": strings.Repeat("a", 2*probeResponseLimit), "issuer": srv.URL, "jwks_uri": srv.URL + "/keys"})
+		}))
+		defer srv.Close()
+		check := NewOIDCDiscoveryValidator(srv.URL, srv.Client()).Validate(context.Background(), MechanismRef{})
+		if check.Status != CheckStatusFailed || !strings.Contains(check.Message, "discovery document unreachable") {
+			t.Fatalf("check = %s %.200q", check.Status, check.Message)
+		}
+	})
+	t.Run("jwks_uri over plain http", func(t *testing.T) {
+		var srv *httptest.Server
+		srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]string{"issuer": srv.URL, "jwks_uri": "http://keys.example/jwks"})
+		}))
+		defer srv.Close()
+		check := NewOIDCDiscoveryValidator(srv.URL, srv.Client()).Validate(context.Background(), MechanismRef{})
+		if check.Status != CheckStatusFailed || !strings.Contains(check.Message, "missing or not https") {
+			t.Fatalf("check = %+v", check)
+		}
+	})
 	t.Run("no issuer recorded is skipped", func(t *testing.T) {
 		check := NewOIDCDiscoveryValidator("", nil).Validate(context.Background(), MechanismRef{})
 		if check.Status != CheckStatusSkipped {

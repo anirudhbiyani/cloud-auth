@@ -2,10 +2,12 @@ package target
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
@@ -93,4 +95,93 @@ func TestGCPExchangeImpersonation(t *testing.T) {
 	if creds.AccessToken != "impersonated-token" {
 		t.Errorf("access token = %q, want impersonated-token", creds.AccessToken)
 	}
+}
+
+// The library that performs the exchange does not retry and builds its own client for impersonation; the retries, the redirect refusal and the redaction all have to survive that.
+func TestGCPExchangeKeepsTheHTTPPolicyThroughTheLibrary(t *testing.T) {
+	const aud = "//iam.googleapis.com/projects/1/x"
+	impersonating := core.GCPTarget{WorkloadIdentityPool: aud, ImpersonateServiceAccount: "sa@p.iam.gserviceaccount.com"}
+
+	t.Run("a failing STS is retried a bounded number of times", func(t *testing.T) {
+		var calls int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			atomic.AddInt32(&calls, 1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer srv.Close()
+
+		_, err := NewGCPExchanger(WithGCPSTSEndpoint(srv.URL)).Exchange(
+			context.Background(), oidcTokenFor(aud), core.GCPTarget{WorkloadIdentityPool: aud})
+		if got := core.CategoryOf(err); got != core.ErrCategoryNetwork || !core.IsRetryable(err) {
+			t.Errorf("category = %q, retryable = %v, want a retryable network error (%v)", got, core.IsRetryable(err), err)
+		}
+		if n := atomic.LoadInt32(&calls); n != defaultMaxRetries+1 {
+			t.Errorf("made %d calls, want %d", n, defaultMaxRetries+1)
+		}
+	})
+
+	t.Run("a rejected exchange is an auth failure, not retried, and does not echo the proof", func(t *testing.T) {
+		var calls int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&calls, 1)
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"access_denied","error_description":"token ` +
+				`eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJyZXBvOm9yZy9yZXBvIn0.NOTAREALSIGNATURE is not allowed"}`))
+		}))
+		defer srv.Close()
+
+		_, err := NewGCPExchanger(WithGCPSTSEndpoint(srv.URL)).Exchange(
+			context.Background(), oidcTokenFor(aud), core.GCPTarget{WorkloadIdentityPool: aud})
+		if !errors.Is(err, core.ErrTrustMissing) || core.CategoryOf(err) != core.ErrCategoryAuth {
+			t.Errorf("err = %v (category %q), want an auth failure wrapping ErrTrustMissing", err, core.CategoryOf(err))
+		}
+		if strings.Contains(err.Error(), "NOTAREALSIGNATURE") || !strings.Contains(err.Error(), "access_denied") {
+			t.Errorf("error should keep the diagnosis and drop the token: %v", err)
+		}
+		if n := atomic.LoadInt32(&calls); n != 1 {
+			t.Errorf("made %d calls; a rejected exchange must not be retried", n)
+		}
+	})
+
+	t.Run("a redirect from the impersonation endpoint does not carry the federated token away", func(t *testing.T) {
+		var leaked string
+		elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			leaked = r.Header.Get("Authorization")
+			_, _ = w.Write([]byte(`{"accessToken":"stolen","expireTime":"2099-01-01T00:00:00Z"}`))
+		}))
+		defer elsewhere.Close()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "generateAccessToken") {
+				http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusTemporaryRedirect)
+				return
+			}
+			_, _ = w.Write([]byte(`{"access_token":"federated","expires_in":3600}`))
+		}))
+		defer srv.Close()
+
+		creds, err := NewGCPExchanger(WithGCPSTSEndpoint(srv.URL), WithGCPIAMEndpoint(srv.URL)).Exchange(
+			context.Background(), oidcTokenFor(aud), impersonating)
+		if err == nil {
+			t.Fatalf("the redirect was followed: %v", creds)
+		}
+		if leaked != "" {
+			t.Errorf("the federated token reached the redirect target: %q", leaked)
+		}
+	})
+
+	t.Run("impersonation with no accessToken in a 2xx is refused", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "generateAccessToken") {
+				_, _ = w.Write([]byte(`{"expireTime":"2099-01-01T00:00:00Z"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"access_token":"federated","expires_in":3600}`))
+		}))
+		defer srv.Close()
+
+		if creds, err := NewGCPExchanger(WithGCPSTSEndpoint(srv.URL), WithGCPIAMEndpoint(srv.URL)).Exchange(
+			context.Background(), oidcTokenFor(aud), impersonating); err == nil {
+			t.Errorf("credentials with no token were returned: %v", creds)
+		}
+	})
 }

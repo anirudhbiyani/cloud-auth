@@ -32,7 +32,7 @@ cloud-auth/
 ├── adapters/                  # Runtime: SDK-native credential adapters
 ├── broker/                    # Runtime: detect→mint→exchange orchestrator
 ├── config/                    # Runtime: declarative federation config + JSON Schema
-├── internal/                  # cli, imds, jwt, audit, httpx, redact, apidoc
+├── internal/                  # cli, jwt, audit, httpx, redact, apidoc
 ├── test/                      # Architecture + live control-plane tests; test/harness is its own Go module (OpenTofu harness, verifier)
 ├── docs/                      # MkDocs site; design/ holds baseline + decisions; internal/ is planning history
 └── examples/                  # Example spec files

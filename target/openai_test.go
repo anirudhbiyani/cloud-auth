@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -115,5 +116,47 @@ func TestOpenAIIsDispatched(t *testing.T) {
 	}
 	if _, ok := ex.(*OpenAIExchanger); !ok {
 		t.Errorf("got %T, want *OpenAIExchanger", ex)
+	}
+}
+
+// The SDK performs one request per exchange and assumes an hour when the response names no lifetime; the retries and the refusal of an undated token are this package's, applied around it.
+func TestOpenAIRetriesWithTheWholeBodyAndRejectsAnUndatedToken(t *testing.T) {
+	var bodies []string
+	answer := `{"access_token":"eyJ.example","expires_in":3600}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(sent))
+		if len(bodies) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer srv.Close()
+	e := NewOpenAIExchanger(WithOpenAIEndpoint(srv.URL), WithOpenAIHTTPClient(srv.Client()))
+
+	creds, err := e.Exchange(context.Background(), oidcProof(core.DefaultOpenAIAudience), openaiTarget())
+	if err != nil || creds.AccessToken != "eyJ.example" {
+		t.Fatalf("creds = %v, err = %v; want the 503 retried", creds, err)
+	}
+	if len(bodies) != 2 || bodies[0] != bodies[1] || !strings.Contains(bodies[1], `"subject_token":"eyJ`) {
+		t.Errorf("request bodies = %q, want the same exchange request twice", bodies)
+	}
+
+	answer = `{"access_token":"eyJ.example"}`
+	if creds, err := e.Exchange(context.Background(), oidcProof(core.DefaultOpenAIAudience), openaiTarget()); err == nil || !strings.Contains(err.Error(), "unknown lifetime") {
+		t.Errorf("creds = %v, err = %v; want a refusal of a token with no expiry", creds, err)
+	}
+
+	// A persistent failure is tried defaultMaxRetries+1 times and reports the last status.
+	bodies = nil
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		bodies = append(bodies, "")
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer failing.Close()
+	_, err = NewOpenAIExchanger(WithOpenAIEndpoint(failing.URL)).Exchange(context.Background(), oidcProof(core.DefaultOpenAIAudience), openaiTarget())
+	if err == nil || len(bodies) != defaultMaxRetries+1 || !strings.Contains(err.Error(), "502") || core.CategoryOf(err) != core.ErrCategoryNetwork {
+		t.Errorf("calls = %d, err = %v; want %d calls and the 502", len(bodies), err, defaultMaxRetries+1)
 	}
 }

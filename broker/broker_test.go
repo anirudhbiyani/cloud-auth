@@ -197,7 +197,7 @@ func googleIDToken(t *testing.T, audience, saUniqueID string) string {
 		"sub": saUniqueID,
 		"exp": 9999999999,
 	}
-	return enc(header) + "." + enc(payload) + ".signature"
+	return enc(header) + "." + enc(payload) + ".c2lnbmF0dXJl" // base64url, as a real signature is: the JWT library decodes it
 }
 
 func TestGCPToAWSEndToEnd(t *testing.T) {
@@ -235,6 +235,8 @@ func TestGCPToAWSEndToEnd(t *testing.T) {
 		gotRole = r.FormValue("RoleArn")
 		gotToken = r.FormValue("WebIdentityToken")
 		w.Header().Set("Content-Type", "application/xml")
+		// The SDK reads the request id from the header STS sends, not from the body.
+		w.Header().Set("x-amzn-RequestId", "req-demo-1")
 		_, _ = w.Write([]byte(`<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
   <AssumeRoleWithWebIdentityResult>
     <Credentials>

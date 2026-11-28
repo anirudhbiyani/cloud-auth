@@ -3,17 +3,20 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/coreos/go-oidc/v3/oidc"
 )
 
 // Two checks that need nothing but the issuer URL: is the OIDC provider the trust names actually serving keys, and does this machine's clock agree with the internet.
 
-// DefaultValidationHTTPClient is used by the discovery and clock-skew validators when no client is given. Tests point it at a fake or an offline transport. Plain stdlib so core stays a leaf package.
+// DefaultValidationHTTPClient is used by the discovery and clock-skew validators when no client is given. Tests point it at a fake or an offline transport. A plain *http.Client, so core imports nothing else from this module and stays a leaf package.
 var DefaultValidationHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
 // DiscoveryURL is the OIDC discovery document for an issuer.
@@ -54,22 +57,33 @@ func (v *OIDCDiscoveryValidator) Validate(ctx context.Context, _ MechanismRef) V
 			"Re-create the trust with the provider's https issuer URL.")
 	}
 
+	// go-oidc fetches the document and compares its issuer with the trust's byte for byte, as the targets do; a trailing slash is the classic mismatch, so it is called out rather than tolerated.
+	client, probe := v.probeClient()
+	provider, err := oidc.NewProvider(oidc.ClientContext(ctx, client), v.issuer)
 	var disc struct {
 		Issuer  string `json:"issuer"`
 		JWKSURI string `json:"jwks_uri"`
 	}
-	if err := v.getJSON(ctx, url, &disc); err != nil {
+	if err == nil {
+		err = provider.Claims(&disc)
+	}
+	var mismatch *oidc.IssuerMismatchError
+	if errors.As(err, &mismatch) {
+		check.Evidence["issuer_field"] = mismatch.Discovered
+		return check.outcome(CheckStatusFailed, fmt.Sprintf("discovery document says issuer %q but the trust names %q", mismatch.Discovered, v.issuer),
+			"Re-create the trust with the issuer exactly as the discovery document states it; tokens carry that value in `iss`, and the target compares it character for character.")
+	}
+	if err != nil {
+		// A redirect is reported, not followed, and go-oidc's error for any non-200 answer quotes the whole body: name the status instead.
+		if probe.status != 0 && probe.status != http.StatusOK {
+			err = fmt.Errorf("HTTP %d from %s", probe.status, url)
+		}
 		return check.outcome(CheckStatusFailed, fmt.Sprintf("discovery document unreachable: %v", err),
 			"Every target cloud fetches this URL to verify tokens. Confirm the issuer URL in the trust is exactly what the provider publishes (scheme, host, path, trailing slash) and that it is publicly reachable on port 443.")
 	}
 	check.Evidence["issuer_field"] = disc.Issuer
 	check.Evidence["jwks_uri"] = disc.JWKSURI
 
-	// Targets compare iss byte-for-byte; a trailing slash is the classic mismatch, so it is called out rather than tolerated.
-	if disc.Issuer != v.issuer {
-		return check.outcome(CheckStatusFailed, fmt.Sprintf("discovery document says issuer %q but the trust names %q", disc.Issuer, v.issuer),
-			"Re-create the trust with the issuer exactly as the discovery document states it; tokens carry that value in `iss`, and the target compares it character for character.")
-	}
 	if !strings.HasPrefix(disc.JWKSURI, "https://") {
 		return check.outcome(CheckStatusFailed, fmt.Sprintf("jwks_uri %q is missing or not https", disc.JWKSURI),
 			"The identity provider must publish its signing keys over HTTPS; this is a provider-side problem.")
@@ -104,6 +118,42 @@ func (v *OIDCDiscoveryValidator) Validate(ctx context.Context, _ MechanismRef) V
 	return check
 }
 
+// probeResponseLimit caps what is read of a discovery document or a JWKS.
+const probeResponseLimit = 1 << 20
+
+// probeClient is the validator's client for go-oidc, which follows redirects and reads a body to its end unless the client it is handed does otherwise: a redirect is returned as the answer, the body is capped, and the transport records the status so a refusal can be named.
+func (v *OIDCDiscoveryValidator) probeClient() (*http.Client, *probeTransport) {
+	client := *v.client
+	probe := &probeTransport{next: client.Transport}
+	if probe.next == nil {
+		probe.next = http.DefaultTransport
+	}
+	client.Transport = probe
+	// The targets fetch exactly this URL, and "it works via another host" is not the same answer.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &client, probe
+}
+
+// probeTransport serves one Validate call, so status needs no lock.
+type probeTransport struct {
+	next   http.RoundTripper
+	status int
+}
+
+func (p *probeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := p.next.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	p.status = resp.StatusCode
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(resp.Body, probeResponseLimit), resp.Body}
+	return resp, nil
+}
+
+// getJSON fetches the JWKS: go-oidc keeps the key set it fetches to itself, and the check reports how many keys there are and which lack a kid.
 func (v *OIDCDiscoveryValidator) getJSON(ctx context.Context, url string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -121,7 +171,7 @@ func (v *OIDCDiscoveryValidator) getJSON(ctx context.Context, url string, out an
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d from %s", resp.StatusCode, url)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, probeResponseLimit))
 	if err != nil {
 		return err
 	}

@@ -2,17 +2,23 @@ package target
 
 import (
 	"context"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
+
 	"github.com/anirudhbiyani/cloud-auth/core"
 	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
+	"github.com/anirudhbiyani/cloud-auth/internal/redact"
 )
 
 // DefaultAWSSTSEndpoint is the global AWS STS endpoint.
@@ -45,18 +51,27 @@ func NewAWSExchanger(opts ...AWSExchangerOption) *AWSExchanger {
 	return e
 }
 
-type stsCredsXML struct {
-	AccessKeyID     string `xml:"AssumeRoleWithWebIdentityResult>Credentials>AccessKeyId"`
-	SecretAccessKey string `xml:"AssumeRoleWithWebIdentityResult>Credentials>SecretAccessKey"`
-	SessionToken    string `xml:"AssumeRoleWithWebIdentityResult>Credentials>SessionToken"`
-	Expiration      string `xml:"AssumeRoleWithWebIdentityResult>Credentials>Expiration"`
-	RequestID       string `xml:"ResponseMetadata>RequestId"`
-}
-
-type stsErrorXML struct {
-	Code      string `xml:"Error>Code"`
-	Message   string `xml:"Error>Message"`
-	RequestID string `xml:"RequestId"`
+// client builds the SDK client. AssumeRoleWithWebIdentity is unsigned, so the credentials are anonymous and the region only satisfies endpoint resolution: the endpoint is always e.endpoint.
+func (e *AWSExchanger) client() *sts.Client {
+	return sts.New(sts.Options{
+		Region:       "us-east-1",
+		BaseEndpoint: aws.String(e.endpoint),
+		Credentials:  aws.AnonymousCredentials{},
+		HTTPClient:   httpx.LimitResponses(e.httpClient, maxResponseBody),
+		Retryer: retry.NewStandard(func(o *retry.StandardOptions) {
+			o.MaxAttempts = max(e.maxRetries, 0) + 1
+			o.MaxBackoff = maxBackoff
+			// The SDK decides what is retried; the wait is the schedule every exchanger shares, which honours Retry-After.
+			o.Backoff = retry.BackoffDelayerFunc(func(attempt int, err error) (time.Duration, error) {
+				var resp *http.Response
+				var re *smithyhttp.ResponseError
+				if errors.As(err, &re) && re.Response != nil {
+					resp = re.Response.Response
+				}
+				return retryWait(0, defaultBackoff, attempt-1, resp), nil
+			})
+		}),
+	})
 }
 
 // Exchange performs sts:AssumeRoleWithWebIdentity.
@@ -82,44 +97,37 @@ func (e *AWSExchanger) Exchange(ctx context.Context, tok *core.SourceToken, targ
 		return nil, fmt.Errorf("aws: %w", err)
 	}
 
-	form := url.Values{
-		"Action":           {"AssumeRoleWithWebIdentity"},
-		"Version":          {"2011-06-15"},
-		"RoleArn":          {t.RoleARN},
-		"RoleSessionName":  {sessionName(t, tok)},
-		"WebIdentityToken": {tok.Reveal()},
+	in := &sts.AssumeRoleWithWebIdentityInput{
+		RoleArn:          aws.String(t.RoleARN),
+		RoleSessionName:  aws.String(sessionName(t, tok)),
+		WebIdentityToken: aws.String(tok.Reveal()),
 	}
 	if t.DurationSeconds != 0 {
-		form.Set("DurationSeconds", strconv.Itoa(int(t.DurationSeconds)))
+		in.DurationSeconds = aws.Int32(t.DurationSeconds)
 	}
-
-	body, status, err := postWithRetry(ctx, e.httpClient, e.maxRetries, e.endpoint,
-		"application/x-www-form-urlencoded", form.Encode(), "Accept", "application/xml")
+	out, err := e.client().AssumeRoleWithWebIdentity(ctx, in)
 	if err != nil {
-		return nil, categorize(err, e.classify(status, err))
+		return nil, e.classify(err)
 	}
 
-	var out stsCredsXML
-	if err := xml.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("aws: parsing STS response: %w", err)
-	}
+	requestID, _ := awsmiddleware.GetRequestIDMetadata(out.ResultMetadata)
+	c := out.Credentials
 	// A 2xx is not proof of credentials.
-	if out.AccessKeyID == "" || out.SecretAccessKey == "" || out.SessionToken == "" {
-		return nil, fmt.Errorf("aws: STS returned %d with no credentials in the body "+
-			"(request-id %q)", status, out.RequestID)
+	if c == nil || aws.ToString(c.AccessKeyId) == "" || aws.ToString(c.SecretAccessKey) == "" || aws.ToString(c.SessionToken) == "" {
+		return nil, fmt.Errorf("aws: STS returned success with no credentials in the body "+
+			"(request-id %q)", requestID)
 	}
-	exp, err := time.Parse(time.RFC3339, out.Expiration)
-	if err != nil {
-		return nil, fmt.Errorf("aws: STS returned an unparseable Expiration %q (request-id %q): %w",
-			out.Expiration, out.RequestID, err)
+	if c.Expiration == nil || c.Expiration.IsZero() {
+		return nil, fmt.Errorf("aws: STS returned credentials with no Expiration (request-id %q); "+
+			"refusing to cache credentials of unknown lifetime", requestID)
 	}
 	return &core.Credentials{
 		Cloud:           core.AWS,
-		AccessKeyID:     out.AccessKeyID,
-		SecretAccessKey: out.SecretAccessKey,
-		SessionToken:    out.SessionToken,
-		Expiry:          exp,
-		STSRequestID:    out.RequestID,
+		AccessKeyID:     *c.AccessKeyId,
+		SecretAccessKey: *c.SecretAccessKey,
+		SessionToken:    *c.SessionToken,
+		Expiry:          *c.Expiration,
+		STSRequestID:    requestID,
 	}, nil
 }
 
@@ -159,18 +167,31 @@ func sanitizeSessionName(name string) string {
 	return out
 }
 
-// classify maps STS error responses to the shared error taxonomy.
-func (e *AWSExchanger) classify(status int, err error) error {
-	var he *httpError
-	if !errors.As(err, &he) {
-		return fmt.Errorf("aws: exchange failed: %w", err)
+// classify maps an SDK error to the shared error taxonomy. The SDK's text is redacted and capped: an API error message is whatever the endpoint chose to send.
+func (e *AWSExchanger) classify(err error) error {
+	var re *awshttp.ResponseError
+	if !errors.As(err, &re) || re.HTTPStatusCode() == 0 {
+		// No HTTP response at all.
+		return categorize(err, fmt.Errorf("aws: exchange failed: %w", err))
 	}
-	var se stsErrorXML
-	_ = xml.Unmarshal(he.body, &se)
-	switch se.Code {
+	status := re.HTTPStatusCode()
+	if status >= 200 && status < 300 {
+		// The SDK refuses a 2xx whose body is not a complete AssumeRoleWithWebIdentity result.
+		return fmt.Errorf("aws: STS returned %d but no credentials could be parsed from the body "+
+			"(request-id %q): %s", status, re.ServiceRequestID(), redact.Body(re.Err.Error(), maxErrorBody))
+	}
+	code, message := "", redact.Body(re.Err.Error(), maxErrorBody)
+	var ae smithy.APIError
+	if errors.As(err, &ae) {
+		code, message = ae.ErrorCode(), redact.Body(ae.ErrorMessage(), maxErrorBody)
+	}
+	var classified error
+	switch code {
 	case "AccessDenied", "InvalidIdentityToken", "IDPRejectedClaim", "ExpiredTokenException":
-		return fmt.Errorf("aws: %s: %s (request-id %s): %w", se.Code, se.Message, se.RequestID, core.ErrTrustMissing)
+		classified = fmt.Errorf("aws: %s: %s (request-id %s): %w", code, message, re.ServiceRequestID(), core.ErrTrustMissing)
 	default:
-		return fmt.Errorf("aws: STS error %s: %s (status %d)", se.Code, se.Message, status)
+		classified = fmt.Errorf("aws: STS error %s: %s (status %d)", code, message, status)
 	}
+	// categorize reads a status and a throttle code; the SDK error carries both.
+	return categorize(&httpError{status: status, body: []byte(code)}, classified)
 }

@@ -1,9 +1,13 @@
 package azure
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -12,14 +16,17 @@ import (
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
+	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/authorization/armauthorization/v2"
+	msgraphsdk "github.com/microsoftgraph/msgraph-sdk-go"
 
 	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
 	"github.com/anirudhbiyani/cloud-auth/internal/redact"
 )
 
-// This file is the concrete client behind provider/azure's interfaces.
+// This file is the concrete client behind provider/azure's interfaces: construction, the transport every SDK request passes through, pacing, and the package's error type.
 
 const (
 	// graphEndpoint is the Microsoft Graph v1.0 base.
@@ -29,17 +36,20 @@ const (
 
 	// graphScope and armScope are the token audiences for each surface.
 	graphScope = "https://graph.microsoft.com/.default"
-	armScope   = "https://management.azure.com/.default"
+	armScope   = armAudience + "/.default"
+	// armAudience is what the ARM SDK appends "/.default" to.
+	armAudience = "https://management.azure.com"
 
-	// armAPIVersion for user-assigned managed identities and their federated identity credentials.
-	armIdentityAPIVersion = "2023-01-31"
-	// armRoleAPIVersion for role assignments.
-	armRoleAPIVersion = "2022-04-01"
-
-	// requestTimeout bounds a single API call.
+	// requestTimeout bounds a single HTTP attempt.
 	requestTimeout = 30 * time.Second
 	// errorBodyLimit caps a retained upstream error body.
 	errorBodyLimit = 512
+	// responseBodyLimit caps how much of any response body the SDKs read.
+	responseBodyLimit = 1 << 20
+
+	// sdkMaxRetries bounds the SDKs' own retries of throttled and transiently failing requests; armMaxRetryDelay caps one ARM backoff.
+	sdkMaxRetries    = 3
+	armMaxRetryDelay = 30 * time.Second
 )
 
 // Azure's documented limits on federated identity credentials.
@@ -85,13 +95,24 @@ type Clients struct {
 	ARM   ARMClient
 }
 
-// restClient implements the Graph and ARM interfaces.
+// restClient implements the Graph and ARM interfaces over Microsoft's SDKs.
 type restClient struct {
 	http       *http.Client
 	credential azcore.TokenCredential
 
 	graphURL string
 	armURL   string
+
+	// The ARM SDK clients. The identity clients are bound to a subscription, so they are built per subscription on first use.
+	armMu      sync.Mutex
+	armOptions *arm.ClientOptions
+	armMSI     map[string]*msiClients
+	armRoles   *armauthorization.RoleAssignmentsClient
+
+	// The Graph SDK client, built on first use.
+	graphOnce sync.Once
+	graph     *msgraphsdk.GraphServiceClient
+	graphErr  error
 
 	// ficPace serializes federated-credential creation.
 	ficMu       sync.Mutex
@@ -139,6 +160,126 @@ func NewClients(_ context.Context, opts ...ClientOption) (*Clients, error) {
 	return &Clients{Graph: c, ARM: c}, nil
 }
 
+// lazyCredential hands the SDKs whatever credential the client holds when a token is needed, and names the scope when acquiring one fails.
+type lazyCredential struct{ c *restClient }
+
+func (l lazyCredential) GetToken(ctx context.Context, opts policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	tok, err := l.c.credential.GetToken(ctx, opts)
+	if err != nil {
+		return tok, fmt.Errorf("azure: obtaining an access token for %s: %w", strings.Join(opts.Scopes, " "), err)
+	}
+	return tok, nil
+}
+
+// pinnedTransport is the transport under both SDKs. It sends through the client's own HTTP client, which refuses redirects, and it refuses any request that is not for the configured endpoint.
+type pinnedTransport struct {
+	c *restClient
+	// host is the endpoint's host with its port, hostname without.
+	scheme, host, hostname string
+}
+
+func newPinnedTransport(c *restClient, base string) (*pinnedTransport, error) {
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return nil, fmt.Errorf("azure: endpoint %q is not an absolute URL", httpx.RedactedPath(base))
+	}
+	return &pinnedTransport{c: c, scheme: u.Scheme, host: u.Host, hostname: u.Hostname()}, nil
+}
+
+// responseNote is what the transport saw of a failed call's last response: the Graph SDK reports an error body it cannot parse as OData without the status, and isNotFoundError needs the status.
+type responseNote struct {
+	status int
+	body   []byte
+}
+
+type responseNoteKey struct{}
+
+// withResponseNote returns a context under which pinnedTransport records an error response.
+func withResponseNote(ctx context.Context) (context.Context, *responseNote) {
+	note := &responseNote{}
+	return context.WithValue(ctx, responseNoteKey{}, note), note
+}
+
+// foreignHostError is the refusal to send an SDK-built request anywhere but the configured endpoint.
+type foreignHostError struct{ host string }
+
+func (e *foreignHostError) Error() string {
+	return fmt.Sprintf("azure: refusing a nextLink that leaves %s", e.host)
+}
+
+// NonRetriable stops the ARM SDK's retry policy from re-sending a refused request.
+func (*foreignHostError) NonRetriable() {}
+
+// Do implements the ARM SDK's transport interface.
+func (t *pinnedTransport) Do(req *http.Request) (*http.Response, error) {
+	// The ARM pager requests a server-supplied nextLink verbatim with the bearer token attached, so the check nextPage makes for Graph has to hold here, below anything either SDK does.
+	if req.URL.Scheme != t.scheme || req.URL.Host != t.host {
+		return nil, &foreignHostError{host: t.host}
+	}
+
+	resp, err := t.c.http.Do(req)
+	if err != nil {
+		// net/http reports the full URL; the query carries operator-supplied resource ids.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return nil, fmt.Errorf("azure: %s %s: %w", req.Method, httpx.RedactedPath(req.URL.String()), err)
+	}
+	// Cap the read: a misdirected endpoint should not be able to stream into memory.
+	resp.Body = &cappedBody{Reader: io.LimitReader(resp.Body, responseBodyLimit), Closer: resp.Body}
+
+	if note, ok := req.Context().Value(responseNoteKey{}).(*responseNote); ok && resp.StatusCode >= http.StatusBadRequest {
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		note.status, note.body = resp.StatusCode, raw
+		resp.Body = io.NopCloser(bytes.NewReader(raw))
+	}
+	return resp, nil
+}
+
+// RoundTrip implements http.RoundTripper, which is what the Graph SDK's middleware chain ends in.
+func (t *pinnedTransport) RoundTrip(req *http.Request) (*http.Response, error) { return t.Do(req) }
+
+// cappedBody is a response body that ends at responseBodyLimit.
+type cappedBody struct {
+	io.Reader
+	io.Closer
+}
+
+// isLoopbackHTTP reports whether base is a plain-HTTP endpoint on this machine, the one case in which the SDKs are allowed to send a bearer token without TLS.
+func isLoopbackHTTP(base string) bool {
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "http" {
+		return false
+	}
+	if strings.EqualFold(u.Hostname(), "localhost") {
+		return true
+	}
+	ip := net.ParseIP(u.Hostname())
+	return ip != nil && ip.IsLoopback()
+}
+
+// deref reads an optional SDK field.
+func deref[T any](p *T) T {
+	if p == nil {
+		var zero T
+		return zero
+	}
+	return *p
+}
+
+// redactBody prepares upstream text for an error message: secrets scrubbed, length capped.
+func redactBody(s string) string { return redact.Body(s, errorBodyLimit) }
+
+// withPrefix marks an error that is not an API response — a refused argument, a cancelled context — as this package's.
+func withPrefix(err error) error {
+	if err == nil || strings.HasPrefix(err.Error(), "azure: ") {
+		return err
+	}
+	return fmt.Errorf("azure: %w", err)
+}
+
 // maxPages bounds every paged listing.
 const maxPages = 1000
 
@@ -158,21 +299,8 @@ func nextPage(current, next string, page int) (string, error) {
 	return next, nil
 }
 
-// do performs one authenticated JSON call against Graph or ARM. A transport error names scheme, host and path only: the query carries operator-supplied resource ids.
-func (c *restClient) do(ctx context.Context, method, endpoint, scope string, body, out any, resource string) error {
-	return httpx.DoJSON(ctx, c.http, "azure", method, endpoint, httpx.RedactedPath(endpoint), func(req *http.Request) error {
-		tok, err := c.credential.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{scope}})
-		if err != nil {
-			return fmt.Errorf("azure: obtaining an access token for %s: %w", scope, err)
-		}
-		req.Header.Set("Authorization", "Bearer "+tok.Token)
-		req.Header.Set("Accept", "application/json")
-		return nil
-	}, body, out, func(status int, raw []byte) error { return parseAPIError(status, raw, resource) })
-}
-
-// doPaced is do for a federated-credential create, serialized and paced: Azure rejects creations on one identity that arrive too close together.
-func (c *restClient) doPaced(ctx context.Context, method, endpoint, scope string, body, out any, name string) error {
+// paced runs one federated-credential create, serialized and paced: Azure rejects creations on one identity that arrive too close together.
+func (c *restClient) paced(ctx context.Context, create func() error) error {
 	c.ficMu.Lock()
 	defer c.ficMu.Unlock()
 
@@ -183,13 +311,18 @@ func (c *restClient) doPaced(ctx context.Context, method, endpoint, scope string
 			}
 		}
 	}
-	err := c.do(ctx, method, endpoint, scope, body, out, name)
+	err := create()
 	c.lastFIC = c.now()
 	return err
 }
 
 // parseAPIError decodes the two error envelopes Azure uses.
 func parseAPIError(status int, raw []byte, resource string) error {
+	return newAPIError(status, raw, resource)
+}
+
+// newAPIError is parseAPIError with the concrete type, for a caller that fills in what the body left out.
+func newAPIError(status int, raw []byte, resource string) *apiError {
 	e := &apiError{StatusCode: status, Resource: resource}
 
 	var nested struct {

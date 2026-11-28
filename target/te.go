@@ -2,25 +2,29 @@
 package target
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math/rand"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
+	retryablehttp "github.com/hashicorp/go-retryablehttp"
+
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
 	"github.com/anirudhbiyani/cloud-auth/internal/redact"
 )
 
 // maxErrorBody caps how much of an upstream response an error carries.
 const maxErrorBody = 512
 
-// maxBackoff caps a single wait, so an upstream asking for patience cannot stall a caller indefinitely through the exponential schedule.
+// maxResponseBody caps how much of an upstream response is read at all.
+const maxResponseBody = 1 << 20
+
+// maxBackoff caps a single wait, so an upstream asking for patience cannot stall a caller indefinitely.
 const maxBackoff = 5 * time.Second
 
 // Defaults every exchanger starts from.
@@ -30,11 +34,10 @@ const (
 	defaultBackoff         = 100 * time.Millisecond
 )
 
-// httpError carries the status, body and headers of a non-2xx STS response.
+// httpError carries the status and body of a non-2xx STS response.
 type httpError struct {
 	status int
 	body   []byte
-	header http.Header
 }
 
 // Error redacts before formatting.
@@ -49,29 +52,19 @@ var throttleCodes = []string{"Throttling", "ThrottlingException", "SlowDown",
 // propagationCodes are 4xx answers meaning "the trust is right, it is not replicated yet" — as opposed to "the trust is wrong", which is what every other 4xx here means.
 var propagationCodes = []string{"AADSTS70021"}
 
-func retryable(err error) bool {
-	var he *httpError
-	if errors.As(err, &he) {
-		if he.status >= 500 || he.status == http.StatusTooManyRequests {
+// transientCode reports whether the body of a 4xx names a throttle or a propagation delay.
+func transientCode(body string) bool {
+	for _, code := range throttleCodes {
+		if strings.Contains(body, code) {
 			return true
 		}
-		if he.status >= 400 && he.status < 500 {
-			body := string(he.body)
-			for _, code := range throttleCodes {
-				if strings.Contains(body, code) {
-					return true
-				}
-			}
-			for _, code := range propagationCodes {
-				if containsErrorCode(body, code) {
-					return true
-				}
-			}
-		}
-		return false
 	}
-	// Nil means success; any non-httpError (transport/timeout) is retryable.
-	return err != nil
+	for _, code := range propagationCodes {
+		if containsErrorCode(body, code) {
+			return true
+		}
+	}
+	return false
 }
 
 // containsErrorCode reports whether body carries code as a whole identifier.
@@ -89,122 +82,82 @@ func containsErrorCode(body, code string) bool {
 	}
 }
 
-// retryAfter returns the delay an upstream asked for, if any.
-func retryAfter(he *httpError) (time.Duration, bool) {
-	if he == nil || he.header == nil {
-		return 0, false
+// shouldRetry is go-retryablehttp's default policy (a transport error other than a certificate, scheme, header or redirect-count failure; a 429; any 5xx but 501; never once the context is done) plus the 4xx answers whose body carries a throttle or propagation code, which no status rule can see.
+func shouldRetry(ctx context.Context, resp *http.Response, err error) (bool, error) {
+	retry, checkErr := retryablehttp.DefaultRetryPolicy(ctx, resp, err)
+	if retry || checkErr != nil || err != nil || resp == nil {
+		return retry, checkErr
 	}
-	raw := he.header.Get("Retry-After")
-	if raw == "" {
-		return 0, false
+	if resp.StatusCode < 400 || resp.StatusCode >= 500 {
+		return false, nil
 	}
-	// Either delay-seconds or an HTTP date.
-	if secs, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && secs >= 0 {
-		return time.Duration(secs) * time.Second, true
-	}
-	if when, err := http.ParseTime(raw); err == nil {
-		if d := time.Until(when); d > 0 {
-			return d, true
-		}
-		return 0, true
-	}
-	return 0, false
+	// The body is read to find the code and put back for whoever reads the response next.
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
+	_ = resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	return transientCode(string(body)), nil
 }
 
-// backoffFor returns how long to wait before attempt n (1-based).
-func backoffFor(base time.Duration, attempt int, he *httpError) time.Duration {
-	if d, ok := retryAfter(he); ok {
-		// The server's hint is honoured up to the cap, never beyond: "Retry-After: 3600" must not park a caller that has no deadline of its own.
-		return min(d, maxBackoff)
-	}
-	if base <= 0 {
-		return 0
-	}
-	// Cap the exponent so a large maxRetries cannot produce an absurd delay.
-	window := min(base<<min(attempt-1, 6), maxBackoff)
-	// Full jitter: uniform in [0, window).
-	return time.Duration(rand.Int63n(int64(window) + 1)) // #nosec G404 -- load spreading, not a secret
+// retryWait is the wait before retry n (0-based): go-retryablehttp's jittered linear schedule, a random delay in [lo, hi) times n+1, or the Retry-After of a 429 or 503. Either is capped at maxBackoff: "Retry-After: 3600" must not park a caller that has no deadline of its own.
+func retryWait(lo, hi time.Duration, n int, resp *http.Response) time.Duration {
+	return min(retryablehttp.RateLimitLinearJitterBackoff(lo, hi, n, resp), maxBackoff)
 }
 
-// doWithRetry issues req-producing calls with bounded exponential-ish backoff.
-func doWithRetry(ctx context.Context, client *http.Client, maxRetries int, backoff time.Duration, newReq func() (*http.Request, error)) ([]byte, int, error) {
-	var lastErr error
-	for attempt := 0; attempt <= maxRetries; attempt++ {
-		if attempt > 0 {
-			var last *httpError
-			errors.As(lastErr, &last)
-			select {
-			case <-ctx.Done():
-				return nil, 0, ctx.Err()
-			case <-time.After(backoffFor(backoff, attempt, last)):
-			}
-		}
-		req, err := newReq()
-		if err != nil {
-			return nil, 0, err
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			lastErr = err
-			continue // transport error: retryable
-		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+// retryTransport lends this package's HTTP policy to a library that takes only an http.Client: every request goes through go-retryablehttp on the exchanger's own client, so it keeps the bounded retries, the response cap, the per-attempt timeout and the redirect refusal. The libraries flatten failures into text, so the last one is kept here for categorization. One per exchange; not for concurrent use.
+type retryTransport struct {
+	retrying retryablehttp.RoundTripper
+	// wanted is the policy's last verdict: true after the final attempt means the retries ran out.
+	wanted bool
+
+	status int
+	err    error
+}
+
+func newRetryTransport(client *http.Client, maxRetries int) *retryTransport {
+	t := &retryTransport{}
+	t.retrying.Client = &retryablehttp.Client{
+		HTTPClient:   httpx.LimitResponses(client, maxResponseBody),
+		Logger:       nil, // the library logs every request to stderr unless told not to
+		RetryMax:     max(maxRetries, 0),
+		RetryWaitMin: 0,
+		RetryWaitMax: defaultBackoff,
+		Backoff:      retryWait,
+		CheckRetry: func(ctx context.Context, resp *http.Response, err error) (bool, error) {
+			retry, checkErr := shouldRetry(ctx, resp, err)
+			t.wanted = retry
+			return retry, checkErr
+		},
+		// The last response is wanted as it is, not replaced by "giving up after N attempts".
+		ErrorHandler: retryablehttp.PassthroughErrorHandler,
+	}
+	return t
+}
+
+// RoundTrip returns a 2xx response, or an error: an *httpError for any other status, the transport's own otherwise.
+func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.retrying.RoundTrip(req)
+	t.status, t.err = 0, nil
+	if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return resp, nil
+	}
+	if resp != nil {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
 		_ = resp.Body.Close()
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			return body, resp.StatusCode, nil
+		if err == nil {
+			t.status = resp.StatusCode
+			err = &httpError{status: resp.StatusCode, body: body}
 		}
-		he := &httpError{status: resp.StatusCode, body: body, header: resp.Header.Clone()}
-		if !retryable(he) {
-			return nil, resp.StatusCode, he // 4xx: fail fast
-		}
-		lastErr = he
 	}
-	status := 0
-	var he *httpError
-	if errors.As(lastErr, &he) {
-		status = he.status
+	// A wait the caller's context cut short is the caller's cancellation, not an exhausted budget.
+	if t.wanted && req.Context().Err() == nil {
+		err = fmt.Errorf("exhausted retries: %w", err)
 	}
-	return nil, status, fmt.Errorf("exhausted retries: %w", lastErr)
+	t.err = err
+	return nil, err
 }
 
-// postWithRetry POSTs body through doWithRetry; headers are extra name/value pairs.
-func postWithRetry(ctx context.Context, client *http.Client, maxRetries int, url, contentType, body string, headers ...string) ([]byte, int, error) {
-	return doWithRetry(ctx, client, maxRetries, defaultBackoff, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", contentType)
-		for i := 0; i+1 < len(headers); i += 2 {
-			req.Header.Set(headers[i], headers[i+1])
-		}
-		return req, nil
-	})
-}
-
-// bearerCredentials decodes an RFC 6749 token response, refusing one with no token or no lifetime. who names the endpoint in errors ("gcp: STS"); parsing is the verb phrase of the decode error.
-func bearerCredentials(cloud core.Cloud, who, parsing string, status int, body []byte) (*core.Credentials, error) {
-	var out struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int    `json:"expires_in"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("%s: %s: %w", cloud, parsing, err)
-	}
-	if out.AccessToken == "" {
-		return nil, fmt.Errorf("%s returned %d with no access_token in the body", who, status)
-	}
-	// expires_in is required for a token we are about to cache.
-	if out.ExpiresIn <= 0 {
-		return nil, fmt.Errorf("%s returned no usable expires_in (%d); refusing to cache "+
-			"a token of unknown lifetime", who, out.ExpiresIn)
-	}
-	return &core.Credentials{
-		Cloud:       cloud,
-		AccessToken: out.AccessToken,
-		Expiry:      time.Now().Add(time.Duration(out.ExpiresIn) * time.Second),
-	}, nil
-}
+// Do makes retryTransport the transport of an azcore pipeline, and the HTTP client of the OpenAI SDK.
+func (t *retryTransport) Do(req *http.Request) (*http.Response, error) { return t.RoundTrip(req) }
 
 // bindTarget asserts the target's concrete type (named by want in the error), validates it, and checks the proof was minted for its audience.
 func bindTarget[T core.Target](want string, tok *core.SourceToken, target core.Target) (T, error) {
@@ -247,7 +200,7 @@ func categorize(raw error, classified error) error {
 	}
 
 	switch {
-	case he.status == http.StatusTooManyRequests, retryable(he) && he.status < 500:
+	case he.status == http.StatusTooManyRequests, he.status >= 400 && he.status < 500 && transientCode(string(he.body)):
 		return core.Categorize(err, core.ErrCategoryRateLimit, true)
 	case he.status >= 500:
 		return core.Categorize(err, core.ErrCategoryNetwork, true)

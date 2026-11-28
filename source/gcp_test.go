@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
 )
@@ -204,5 +206,52 @@ func TestGCPRefusesAServerThatDoesNotEchoMetadataFlavor(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "Metadata-Flavor") {
 		t.Errorf("error should name the failed check, got %v", err)
+	}
+}
+
+// The metadata library retries a failing server by itself; the read must still end within the budget rather than run the library's full schedule.
+func TestGCPMetadataRetriesAreBounded(t *testing.T) {
+	var calls int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt64(&calls, 1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	g := NewGCP(WithGCPMetadataURL(srv.URL), WithGCPHTTPClient(srv.Client()), WithGCPEnv(envFunc(nil)))
+	start := time.Now()
+	_, err := g.Mint(context.Background(), "sts.amazonaws.com")
+	if err == nil {
+		t.Fatal("want an error from a server that only answers 503")
+	}
+	if elapsed := time.Since(start); elapsed > gcpMetadataTimeout+time.Second {
+		t.Errorf("the read took %v; the budget is %v", elapsed, gcpMetadataTimeout)
+	}
+	if n := atomic.LoadInt64(&calls); n < 2 || n > 6 {
+		t.Errorf("made %d requests, want a retried but bounded read (2 to 6)", n)
+	}
+}
+
+// A redirect from the metadata address would carry the request, and the answer's trust, to another host.
+func TestGCPMetadataRefusesRedirects(t *testing.T) {
+	var reached bool
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached = true
+		w.Header().Set("Metadata-Flavor", "Google")
+		_, _ = w.Write([]byte(gcpJWT("sts.amazonaws.com")))
+	}))
+	defer elsewhere.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	// The default client, not the test server's: the refusal is the default client's property.
+	g := NewGCP(WithGCPMetadataURL(redirector.URL), WithGCPEnv(envFunc(nil)))
+	if _, err := g.Mint(context.Background(), "sts.amazonaws.com"); err == nil {
+		t.Fatal("Mint followed a redirect")
+	}
+	if reached {
+		t.Error("the redirect target was contacted")
 	}
 }

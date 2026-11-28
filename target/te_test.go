@@ -2,10 +2,13 @@ package target
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -82,62 +85,66 @@ func TestExchangeDoesNotRetryRealClientErrors(t *testing.T) {
 	}
 }
 
-// Retry-After is honoured: guessing is both less polite and less effective.
-func TestRetryAfterIsHonoured(t *testing.T) {
+// answer is a response as the retry policy and the backoff see one.
+func answer(status int, body string, header ...string) *http.Response {
+	h := http.Header{}
+	for i := 0; i+1 < len(header); i += 2 {
+		h.Set(header[i], header[i+1])
+	}
+	return &http.Response{StatusCode: status, Header: h, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+// Retry-After is honoured on the two statuses that define it, up to maxBackoff: guessing is both less polite and less effective, and "Retry-After: 3600" must not park a caller.
+func TestRetryAfterIsHonouredAndCapped(t *testing.T) {
+	const scheduled = -1 // not honoured: the wait comes from the jittered schedule instead
 	cases := map[string]struct {
+		status int
 		header string
 		want   time.Duration
-		ok     bool
 	}{
-		"delay seconds":   {"2", 2 * time.Second, true},
-		"zero seconds":    {"0", 0, true},
-		"padded":          {"  3 ", 3 * time.Second, true},
-		"absent":          {"", 0, false},
-		"nonsense":        {"soon", 0, false},
-		"negative":        {"-5", 0, false},
-		"http date, past": {time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat), 0, true},
+		"delay seconds":          {429, "2", 2 * time.Second},
+		"zero seconds":           {429, "0", 0},
+		"on a 503":               {503, "1", time.Second},
+		"over the cap":           {429, "3600", maxBackoff},
+		"http date, past":        {429, time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat), 0},
+		"http date, far future":  {503, time.Now().Add(time.Hour).UTC().Format(http.TimeFormat), maxBackoff},
+		"absent":                 {429, "", scheduled},
+		"nonsense":               {429, "soon", scheduled},
+		"negative":               {429, "-5", scheduled},
+		"on a status without it": {500, "4", scheduled},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			h := http.Header{}
-			if tc.header != "" {
-				h.Set("Retry-After", tc.header)
-			}
-			got, ok := retryAfter(&httpError{status: 429, header: h})
-			if ok != tc.ok {
-				t.Fatalf("ok = %v, want %v", ok, tc.ok)
-			}
-			if ok && got != tc.want {
+			got := retryWait(0, defaultBackoff, 0, answer(tc.status, "", "Retry-After", tc.header))
+			if tc.want == scheduled {
+				if got < 0 || got > defaultBackoff {
+					t.Errorf("delay = %v, want the schedule's [0, %v]", got, defaultBackoff)
+				}
+			} else if got != tc.want {
 				t.Errorf("delay = %v, want %v", got, tc.want)
 			}
 		})
 	}
 }
 
-// Full jitter: the wait must vary, and stay inside the window.
+// The wait must vary, stay inside its window, and never pass the cap.
 func TestBackoffIsJitteredAndCapped(t *testing.T) {
-	const base = 100 * time.Millisecond
 	seen := map[time.Duration]bool{}
 	for i := 0; i < 200; i++ {
-		d := backoffFor(base, 3, nil)
-		if d < 0 || d > base<<2 {
-			t.Fatalf("backoff %v outside [0, %v]", d, base<<2)
+		d := retryWait(0, defaultBackoff, 2, nil)
+		if d < 0 || d > 3*defaultBackoff {
+			t.Fatalf("backoff %v outside [0, %v]", d, 3*defaultBackoff)
 		}
 		seen[d] = true
+		time.Sleep(time.Microsecond) // the library seeds its jitter from the clock
 	}
 	if len(seen) < 10 {
 		t.Errorf("only %d distinct delays in 200 draws; jitter is not spreading load", len(seen))
 	}
-
-	if d := backoffFor(base, 30, nil); d > maxBackoff {
-		t.Errorf("backoff %v exceeds the %v cap at a high attempt count", d, maxBackoff)
-	}
-
-	// An explicit Retry-After wins over the computed schedule.
-	h := http.Header{}
-	h.Set("Retry-After", "1")
-	if d := backoffFor(base, 1, &httpError{status: 429, header: h}); d != time.Second {
-		t.Errorf("Retry-After should win, got %v", d)
+	for i := 0; i < 50; i++ {
+		if d := retryWait(0, defaultBackoff, 5000, nil); d > maxBackoff {
+			t.Fatalf("backoff %v exceeds the %v cap at a high attempt count", d, maxBackoff)
+		}
 	}
 }
 
@@ -147,8 +154,10 @@ func TestRetryableClassification(t *testing.T) {
 		body   string
 		want   bool
 	}{
+		{200, "", false},
 		{500, "", true},
 		{503, "", true},
+		{501, "", false},
 		{429, "", true},
 		{400, "<Code>Throttling</Code>", true},
 		{400, "<Code>SlowDown</Code>", true},
@@ -159,17 +168,24 @@ func TestRetryableClassification(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(fmt.Sprintf("%d/%s", tc.status, tc.body), func(t *testing.T) {
-			he := &httpError{status: tc.status, body: []byte(tc.body)}
-			if got := retryable(he); got != tc.want {
-				t.Errorf("retryable(%d %q) = %v, want %v", tc.status, tc.body, got, tc.want)
+			resp := answer(tc.status, tc.body)
+			got, err := shouldRetry(context.Background(), resp, nil)
+			if got != tc.want || err != nil {
+				t.Errorf("shouldRetry(%d %q) = %v, %v; want %v", tc.status, tc.body, got, err, tc.want)
+			}
+			// Whoever reads the response next must still find the body.
+			if left, _ := io.ReadAll(resp.Body); string(left) != tc.body {
+				t.Errorf("the body was consumed by the policy: %q", left)
 			}
 		})
 	}
-	if !retryable(context.DeadlineExceeded) {
+	if retry, _ := shouldRetry(context.Background(), nil, io.ErrUnexpectedEOF); !retry {
 		t.Error("a transport error should be retryable")
 	}
-	if retryable(nil) {
-		t.Error("nil means success and must not be retryable")
+	done, cancel := context.WithCancel(context.Background())
+	cancel()
+	if retry, err := shouldRetry(done, answer(503, ""), nil); retry || !errors.Is(err, context.Canceled) {
+		t.Errorf("a cancelled caller must not be retried: retry = %v, err = %v", retry, err)
 	}
 }
 
@@ -195,41 +211,38 @@ func TestRetryRespectsContextCancellation(t *testing.T) {
 
 // A newly created federated identity credential legitimately fails for a few minutes while Entra replicates it.
 func TestRetryablePropagationVersusWrongSubject(t *testing.T) {
-	entra := func(description string) error {
-		return &httpError{
-			status: http.StatusUnauthorized,
-			body:   []byte(`{"error":"invalid_client","error_description":"` + description + `"}`),
-		}
+	entra := func(description string) *http.Response {
+		return answer(http.StatusUnauthorized, `{"error":"invalid_client","error_description":"`+description+`"}`)
 	}
 
 	for _, tc := range []struct {
 		name string
-		err  error
+		resp *http.Response
 		want bool
 	}{
 		{
 			name: "AADSTS70021: the credential has not propagated",
-			err:  entra("AADSTS70021: No matching federated identity record found for presented assertion."),
+			resp: entra("AADSTS70021: No matching federated identity record found for presented assertion."),
 			want: true,
 		},
 		{
 			name: "AADSTS700213: the subject is wrong",
-			err:  entra("AADSTS700213: No matching federated identity record found for presented assertion subject."),
+			resp: entra("AADSTS700213: No matching federated identity record found for presented assertion subject."),
 			want: false,
 		},
 		{
 			name: "AADSTS700016: no such application",
-			err:  entra("AADSTS700016: Application with identifier was not found in the directory."),
+			resp: entra("AADSTS700016: Application with identifier was not found in the directory."),
 			want: false,
 		},
 		{
 			name: "AADSTS700027: the assertion failed signature validation",
-			err:  entra("AADSTS700027: Client assertion failed signature validation."),
+			resp: entra("AADSTS700027: Client assertion failed signature validation."),
 			want: false,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := retryable(tc.err); got != tc.want {
+			if got, _ := shouldRetry(context.Background(), tc.resp, nil); got != tc.want {
 				t.Errorf("retryable = %v, want %v — retrying a wrong subject turns a clear "+
 					"misconfiguration into a slow one, and not retrying propagation blames the operator "+
 					"for Entra's replication delay", got, tc.want)
@@ -400,7 +413,8 @@ func TestAllExchangersRejectAnEmptyBody(t *testing.T) {
 			return err
 		},
 		"azure": func() error {
-			_, err := NewAzureExchanger(WithAzureEndpoint(srv.URL)).Exchange(
+			// azidentity needs a TLS authority that serves the tenant's OpenID configuration; the token endpoint is the empty 200.
+			_, err := fakeEntra(t, func(http.ResponseWriter, *http.Request) {}).Exchange(
 				context.Background(), oidcTokenFor(core.DefaultAzureAudience),
 				core.AzureTarget{
 					Tenant:   "11111111-1111-1111-1111-111111111111",
@@ -441,15 +455,67 @@ func TestOpenAIRejectsATokenWithNoLifetimeAndCategorizesErrors(t *testing.T) {
 	}
 }
 
-func TestExhaustedRetriesReportTheLastStatus(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+// Out of retries, the failure reported is the last one; every attempt carried the whole request body; and the retry library, which logs each request unless told not to, wrote nothing.
+func TestExhaustedRetriesReportTheLastStatusResendTheBodyAndLogNothing(t *testing.T) {
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(sent))
+		if len(bodies) == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("still down"))
 	}))
 	defer srv.Close()
-	_, status, err := doWithRetry(context.Background(), srv.Client(), 1, 0, func() (*http.Request, error) {
-		return http.NewRequest(http.MethodGet, srv.URL, nil)
-	})
-	if err == nil || status != http.StatusServiceUnavailable {
-		t.Errorf("status = %d, err = %v", status, err)
+
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = write, write
+	transport := newRetryTransport(srv.Client(), 1)
+	// An io.Reader that is not a known rewindable type, as a library may hand over.
+	req, _ := http.NewRequest(http.MethodPost, srv.URL, io.MultiReader(strings.NewReader("grant=x&assertion=y")))
+	resp, doErr := transport.RoundTrip(req)
+	os.Stdout, os.Stderr = stdout, stderr
+	_ = write.Close()
+	logged, _ := io.ReadAll(read)
+
+	var he *httpError
+	if resp != nil || !errors.As(doErr, &he) || he.status != http.StatusServiceUnavailable || string(he.body) != "still down" {
+		t.Errorf("resp = %v, err = %v; want the last 503 and its body", resp, doErr)
+	}
+	if transport.status != http.StatusServiceUnavailable || !strings.Contains(doErr.Error(), "exhausted retries") {
+		t.Errorf("status = %d, err = %v", transport.status, doErr)
+	}
+	if len(bodies) != 2 || bodies[0] != "grant=x&assertion=y" || bodies[1] != bodies[0] {
+		t.Errorf("request bodies = %q, want the same body on both attempts", bodies)
+	}
+	if len(logged) != 0 {
+		t.Errorf("the retry library wrote to the process output: %q", logged)
+	}
+}
+
+// A long Retry-After is waited out only as long as the caller is willing to wait.
+func TestRetryWaitEndsWithTheCallersContext(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "4")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	const aud = "//iam.googleapis.com/projects/1/x"
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := NewGCPExchanger(WithGCPSTSEndpoint(srv.URL)).Exchange(ctx, oidcTokenFor(aud), core.GCPTarget{WorkloadIdentityPool: aud})
+	if waited := time.Since(start); waited > 2*time.Second {
+		t.Errorf("waited %v after the context ended", waited)
+	}
+	if got := core.CategoryOf(err); got != core.ErrCategoryTimeout || core.IsRetryable(err) {
+		t.Errorf("category = %q, retryable = %v, want a timeout that is not retried (%v)", got, core.IsRetryable(err), err)
 	}
 }

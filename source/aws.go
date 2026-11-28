@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"sync"
@@ -13,10 +14,41 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
-	"github.com/anirudhbiyani/cloud-auth/internal/imds"
+	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
 )
+
+// defaultIMDSEndpoint is the link-local EC2 instance metadata endpoint.
+const defaultIMDSEndpoint = "http://169.254.169.254"
+
+// imdsTimeout bounds one metadata request: off EC2 nothing answers at the link-local address.
+const imdsTimeout = 2 * time.Second
+
+// newIMDSClient builds the SDK's instance-metadata client the way this source uses it: IMDSv2 only (a failed session-token request is an error, never a token-less IMDSv1 read), one attempt, the endpoint given rather than one from the environment, and responses capped at 1 MiB. A nil hc is a client with no proxy that refuses redirects.
+func newIMDSClient(endpoint string, hc *http.Client) *imds.Client {
+	if hc == nil {
+		hc = httpx.NewMetadataClient(imdsTimeout)
+	}
+	return imds.New(imds.Options{
+		Endpoint:          endpoint,
+		HTTPClient:        httpx.LimitResponses(hc, 1<<20),
+		EnableFallback:    aws.FalseTernary,
+		ClientEnableState: imds.ClientEnabled,
+		Retryer:           aws.NopRetryer{},
+	})
+}
+
+// imdsGet reads one path under /latest/meta-data.
+func (a *AWS) imdsGet(ctx context.Context, path string) ([]byte, error) {
+	out, err := a.imds.GetMetadata(ctx, &imds.GetMetadataInput{Path: path})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = out.Content.Close() }()
+	return io.ReadAll(out.Content)
+}
 
 // DefaultSTSEndpoint is the global AWS STS endpoint used to build the GetCallerIdentity proof.
 const DefaultSTSEndpoint = "https://sts.amazonaws.com"
@@ -57,7 +89,9 @@ type AWS struct {
 
 type AWSOption func(*AWS)
 
-func WithAWSEnv(f func(string) string) AWSOption             { return func(a *AWS) { a.getenv = f } }
+func WithAWSEnv(f func(string) string) AWSOption { return func(a *AWS) { a.getenv = f } }
+
+// WithAWSIMDS replaces the instance-metadata client. The default is IMDSv2 only; a replacement keeps that only if it sets EnableFallback to aws.FalseTernary.
 func WithAWSIMDS(c *imds.Client) AWSOption                   { return func(a *AWS) { a.imds = c } }
 func WithAWSRegion(r string) AWSOption                       { return func(a *AWS) { a.region = r } }
 func WithAWSCredentials(p aws.CredentialsProvider) AWSOption { return func(a *AWS) { a.creds = p } }
@@ -69,7 +103,7 @@ func NewAWS(opts ...AWSOption) *AWS {
 	a := &AWS{
 		getenv:      os.Getenv,
 		readFile:    os.ReadFile,
-		imds:        imds.New(),
+		imds:        newIMDSClient(defaultIMDSEndpoint, nil),
 		stsEndpoint: DefaultSTSEndpoint,
 	}
 	for _, o := range opts {
@@ -109,10 +143,10 @@ func (a *AWS) Detect(ctx context.Context) (*core.Runtime, error) {
 	case "eks-pod-identity":
 		rt.Federatable = false // deliberately not externally federatable
 	case "ec2":
-		arn, err := a.imds.Get(ctx, "/latest/meta-data/iam/info")
+		arn, err := a.imdsGet(ctx, "iam/info")
 		if err != nil {
 			// Try a lighter probe; if IMDS is unreachable, we're not on EC2.
-			if _, err2 := a.imds.Get(ctx, "/latest/meta-data/instance-id"); err2 != nil {
+			if _, err2 := a.imdsGet(ctx, "instance-id"); err2 != nil {
 				return nil, fmt.Errorf("%w: %v", core.ErrNotThisRuntime, err2)
 			}
 		} else {

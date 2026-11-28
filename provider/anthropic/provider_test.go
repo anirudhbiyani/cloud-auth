@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,49 @@ import (
 
 	"github.com/anirudhbiyani/cloud-auth/core"
 )
+
+// The Admin API's wire shapes, as the fake serves them. The client decodes them into the SDK's types.
+type ServiceAccount struct {
+	ID               string  `json:"id"`
+	Name             string  `json:"name"`
+	OrganizationRole string  `json:"organization_role"`
+	ArchivedAt       *string `json:"archived_at"`
+}
+
+type Issuer struct {
+	ID         string         `json:"id"`
+	Name       string         `json:"name"`
+	IssuerURL  string         `json:"issuer_url"`
+	JWKS       map[string]any `json:"jwks,omitempty"`
+	ArchivedAt *string        `json:"archived_at"`
+}
+
+type RuleMatch struct {
+	SubjectPrefix string            `json:"subject_prefix,omitempty"`
+	Audience      string            `json:"audience,omitempty"`
+	Claims        map[string]string `json:"claims,omitempty"`
+	Condition     string            `json:"condition,omitempty"`
+}
+
+type RuleTarget struct {
+	Type             string `json:"type"`
+	ServiceAccountID string `json:"service_account_id"`
+}
+
+// Rule is both the create request, which names one workspace_id, and the response, which lists workspace_ids.
+type Rule struct {
+	ID                     string     `json:"id,omitempty"`
+	Name                   string     `json:"name"`
+	IssuerID               string     `json:"issuer_id"`
+	Match                  RuleMatch  `json:"match"`
+	Target                 RuleTarget `json:"target"`
+	WorkspaceID            string     `json:"workspace_id,omitempty"`
+	WorkspaceIDs           []string   `json:"workspace_ids"`
+	AppliesToAllWorkspaces bool       `json:"applies_to_all_workspaces"`
+	OAuthScope             string     `json:"oauth_scope"`
+	TokenLifetimeSeconds   int        `json:"token_lifetime_seconds,omitempty"`
+	ArchivedAt             *string    `json:"archived_at"`
+}
 
 // fakeAdmin is the Admin API's federation surface: three collections, create/list/get/archive, 400 on archiving a referenced parent.
 type fakeAdmin struct {
@@ -41,7 +85,11 @@ func (f *fakeAdmin) handler(t *testing.T) http.Handler {
 		}
 		p := strings.TrimPrefix(r.URL.Path, "/v1/organizations/")
 		parts := strings.Split(p, "/")
-		write := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+		// The SDK decodes a response only when it is declared as JSON, as the API's are.
+		write := func(v any) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(v)
+		}
 		page := func(items any) { write(map[string]any{"data": items, "next_page": ""}) }
 		switch {
 		case parts[0] == "service_accounts" && len(parts) == 1 && r.Method == http.MethodGet:
@@ -138,6 +186,9 @@ func (f *fakeAdmin) handler(t *testing.T) http.Handler {
 				return
 			}
 			in.ID = f.id("fdrl")
+			if in.WorkspaceID != "" {
+				in.WorkspaceIDs, in.WorkspaceID = []string{in.WorkspaceID}, ""
+			}
 			f.rules = append(f.rules, in)
 			write(in)
 		case parts[0] == "federation_rules" && len(parts) == 2:
@@ -372,6 +423,75 @@ func TestAPIErrorBodyIsRedactedAndCapped(t *testing.T) {
 	}
 	if msg := err.Error(); len(msg) > 2048 || strings.Contains(msg, strings.Repeat("A", 60)) {
 		t.Errorf("error is %d bytes and/or carries the echoed token: %.200s", len(msg), msg)
+	}
+}
+
+// The SDK reads ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL when a whole client is built from the environment; the federation endpoints take only the OAuth token, at the host this client was given.
+func TestClientIgnoresTheSDKEnvironment(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-api03-from-the-environment")
+	t.Setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
+	var apiKey, auth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		apiKey, auth = r.Header.Get("x-api-key"), r.Header.Get("authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[],"next_page":null}`))
+	}))
+	defer srv.Close()
+	if _, err := NewClient(WithBaseURL(srv.URL), WithToken("tok")).ListRules(context.Background()); err != nil {
+		t.Fatalf("ListRules: %v", err)
+	}
+	if apiKey != "" || auth != "Bearer tok" {
+		t.Errorf("x-api-key = %q, authorization = %q; want only the bearer token", apiKey, auth)
+	}
+}
+
+// A listing follows next_page to the end, gives up on a server that never ends it, and a failing call is made once: the SDK's own retries are off.
+func TestListingPagesAreFollowedAndBoundedAndNothingIsRetried(t *testing.T) {
+	var calls int
+	mode := "two pages"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("limit") != "100" {
+			t.Errorf("limit = %q, want 100", r.URL.Query().Get("limit"))
+		}
+		switch {
+		case mode == "failing":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case mode == "endless":
+			_, _ = w.Write([]byte(`{"data":[{"id":"svac_n","name":"n"}],"next_page":"again"}`))
+		case r.URL.Query().Get("page") == "":
+			_, _ = w.Write([]byte(`{"data":[{"id":"svac_1","name":"one"}],"next_page":"p2"}`))
+		case r.URL.Query().Get("page") == "p2":
+			_, _ = w.Write([]byte(`{"data":[{"id":"svac_2","name":"two"}],"next_page":null}`))
+		default:
+			t.Errorf("unexpected page %q", r.URL.Query().Get("page"))
+		}
+	}))
+	defer srv.Close()
+	c := NewClient(WithBaseURL(srv.URL), WithToken("tok"))
+
+	got, err := c.ListServiceAccounts(context.Background())
+	if err != nil || len(got) != 2 || got[0].ID != "svac_1" || got[1].Name != "two" {
+		t.Fatalf("two pages: %+v, %v", got, err)
+	}
+
+	mode, calls = "endless", 0
+	if _, err := c.ListServiceAccounts(context.Background()); err == nil || !strings.Contains(err.Error(), "did not end") {
+		t.Errorf("endless listing: err = %v, want the page cap", err)
+	}
+	if calls != maxPages {
+		t.Errorf("endless listing made %d calls, want %d", calls, maxPages)
+	}
+
+	mode, calls = "failing", 0
+	_, err = c.ListServiceAccounts(context.Background())
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Status != http.StatusServiceUnavailable {
+		t.Errorf("failing listing: err = %v, want an APIError carrying the 503", err)
+	}
+	if calls != 1 {
+		t.Errorf("a failing call was made %d times, want 1", calls)
 	}
 }
 

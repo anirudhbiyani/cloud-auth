@@ -249,19 +249,56 @@ func TestSetIAMPolicySendsTheEtagBack(t *testing.T) {
 func TestGetIAMPolicyRequestsVersion3(t *testing.T) {
 	f := newFakeGCP(t)
 	const resource = "projects/p/serviceAccounts/sa@p.iam.gserviceaccount.com"
-	f.handle("/v1/"+resource+":getIamPolicy", func(w http.ResponseWriter, _ *http.Request) {
+	// The generated client sends the option as the query parameter the API documents, not in the body.
+	var asked string
+	f.handle("/v1/"+resource+":getIamPolicy", func(w http.ResponseWriter, r *http.Request) {
+		asked = r.URL.Query().Get("options.requestedPolicyVersion")
 		f.json(w, http.StatusOK, map[string]any{"etag": "x"})
 	})
 
 	if _, err := f.client(t).GetIAMPolicy(context.Background(), resource); err != nil {
 		t.Fatalf("GetIAMPolicy: %v", err)
 	}
-	opts, ok := f.lastReq["options"].(map[string]any)
-	if !ok {
-		t.Fatalf("no options in request: %+v", f.lastReq)
+	if asked != fmt.Sprint(policyVersion) {
+		t.Errorf("options.requestedPolicyVersion = %q, want %d", asked, policyVersion)
 	}
-	if v, _ := opts["requestedPolicyVersion"].(float64); int(v) != policyVersion {
-		t.Errorf("requestedPolicyVersion = %v, want %d", opts["requestedPolicyVersion"], policyVersion)
+}
+
+// A transport failure must name where the call went without the query, which carries operator-supplied ids, and without the bearer token.
+func TestTransportErrorNamesHostAndPathOnly(t *testing.T) {
+	f := newFakeGCP(t)
+	c := f.client(t)
+	f.server.Close()
+
+	_, err := c.CreateWorkloadIdentityPool(context.Background(), "projects/123/locations/global", "secret-pool-id", nil)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	msg := err.Error()
+	if !strings.HasPrefix(msg, "gcp: ") || !strings.Contains(msg, "/v1/projects/123/locations/global/workloadIdentityPools") {
+		t.Errorf("error does not name the call: %v", err)
+	}
+	for _, leak := range []string{"secret-pool-id", "?", "test-token"} {
+		if strings.Contains(msg, leak) {
+			t.Errorf("error carries %q: %v", leak, err)
+		}
+	}
+}
+
+// An error body is diagnostics: a misdirected endpoint must not be able to stream without bound into memory or into the message.
+func TestErrorBodyIsBounded(t *testing.T) {
+	f := newFakeGCP(t)
+	f.handle("/v1/projects/p/serviceAccounts/x", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(strings.Repeat("x", 3*maxResponseBytes)))
+	})
+
+	_, err := f.client(t).GetServiceAccount(context.Background(), "projects/p/serviceAccounts/x")
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if got := len(err.Error()); got > maxResponseBytes+1024 {
+		t.Errorf("error is %d bytes; the body was not capped at %d", got, maxResponseBytes)
 	}
 }
 

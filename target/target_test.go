@@ -135,9 +135,14 @@ func serve(t *testing.T, status int, body string) *httptest.Server {
 
 // A 2xx whose body does not carry credentials is a failure, not a success with empty fields.
 func TestAWSExchangeRejectsSuccessWithoutCredentials(t *testing.T) {
-	srv := serve(t, 200, `<AssumeRoleWithWebIdentityResponse>
+	// The SDK reads the request id from the header STS sends, not from the body.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("x-amzn-RequestId", "req-empty")
+		_, _ = w.Write([]byte(`<AssumeRoleWithWebIdentityResponse>
 	  <ResponseMetadata><RequestId>req-empty</RequestId></ResponseMetadata>
-	</AssumeRoleWithWebIdentityResponse>`)
+	</AssumeRoleWithWebIdentityResponse>`))
+	}))
+	defer srv.Close()
 
 	_, err := NewAWSExchanger(WithAWSEndpoint(srv.URL)).
 		Exchange(context.Background(), oidcToken(), awsTarget())
@@ -217,9 +222,9 @@ func TestGCPImpersonationRejectsUnparseableExpireTime(t *testing.T) {
 }
 
 func TestAzureExchangeRejectsMissingExpiresIn(t *testing.T) {
-	srv := serve(t, 200, `{"access_token":"entra-token"}`)
-
-	_, err := NewAzureExchanger(WithAzureEndpoint(srv.URL)).Exchange(
+	_, err := fakeEntra(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"access_token":"entra-token"}`))
+	}).Exchange(
 		context.Background(), oidcTokenFor("api://AzureADTokenExchange"),
 		core.AzureTarget{
 			Tenant:   "11111111-1111-1111-1111-111111111111",
@@ -341,13 +346,10 @@ const echoingErrorBody = `{"error":"invalid_client","error_description":"AADSTS7
 	`failed signature validation."}`
 
 func TestExchangeErrorsDoNotEchoTheAssertion(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	_, err := fakeEntra(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte(echoingErrorBody))
-	}))
-	defer srv.Close()
-
-	_, err := NewAzureExchanger(WithAzureEndpoint(srv.URL)).Exchange(
+	}).Exchange(
 		context.Background(),
 		&core.SourceToken{Kind: core.OIDC, Value: "eyJ.assertion.sig", Audience: "api://AzureADTokenExchange"},
 		core.AzureTarget{

@@ -338,12 +338,10 @@ func TestFileStateStoreLockHonoursContext(t *testing.T) {
 		t.Skip("no cross-process lock on this platform")
 	}
 	path := filepath.Join(t.TempDir(), "state.json")
-	holder, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// A second handle on the lock sibling: what another cloud-auth process holds.
+	holder := newStateLock(path)
 	defer holder.Close()
-	if err := lockFile(context.Background(), holder); err != nil {
+	if err := holder.Lock(); err != nil {
 		t.Fatal(err)
 	}
 	s, _ := NewFileStateStore(path)
@@ -351,6 +349,19 @@ func TestFileStateStoreLockHonoursContext(t *testing.T) {
 	defer cancel()
 	if err := s.Save(ctx, MechanismRef{ID: "m"}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Save under a held lock = %v, want the context's deadline", err)
+	}
+	if got, _ := s.List(context.Background(), ListFilter{}); len(got) != 0 {
+		t.Errorf("Save wrote %d record(s) without the lock", len(got))
+	}
+
+	// Once the other holder lets go, the same store proceeds and releases the lock after itself.
+	if err := holder.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"m", "n"} {
+		if err := s.Save(context.Background(), MechanismRef{ID: id}); err != nil {
+			t.Errorf("Save(%s) after the lock was released: %v", id, err)
+		}
 	}
 }
 

@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -90,5 +91,35 @@ func TestSTSClientHonoursProxyEnvironment(t *testing.T) {
 	}
 	if transport.Proxy == nil {
 		t.Error("sts transport has no Proxy func; an egress-proxied environment could not reach STS")
+	}
+}
+
+// A library that reads a whole body must not be made to buffer without bound, and the wrapper must keep the client's redirect refusal.
+func TestLimitResponsesCapsTheBodyAndKeepsRedirectRefusal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "/elsewhere", http.StatusFound)
+			return
+		}
+		_, _ = w.Write(make([]byte, 4096))
+	}))
+	defer srv.Close()
+
+	client := LimitResponses(NewSTSClient(2*time.Second), 100)
+	resp, err := client.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if len(body) != 100 {
+		t.Errorf("read %d bytes, want the 100-byte cap", len(body))
+	}
+
+	if resp, err := client.Get(srv.URL + "/redirect"); err == nil {
+		_ = resp.Body.Close()
+		t.Error("the redirect was followed")
+	} else if !errors.Is(err, ErrRedirect) {
+		t.Errorf("want ErrRedirect, got %v", err)
 	}
 }

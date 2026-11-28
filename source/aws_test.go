@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
-	"github.com/anirudhbiyani/cloud-auth/internal/imds"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 )
@@ -19,6 +18,8 @@ import (
 func TestAWSDetectEC2ViaIMDS(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut {
+			// IMDS echoes the granted TTL; the SDK dates the session token by it.
+			w.Header().Set("X-Aws-Ec2-Metadata-Token-Ttl-Seconds", "300")
 			w.Write([]byte("tok"))
 			return
 		}
@@ -32,7 +33,7 @@ func TestAWSDetectEC2ViaIMDS(t *testing.T) {
 
 	a := NewAWS(
 		WithAWSEnv(envFunc(nil)),
-		WithAWSIMDS(imds.New(imds.WithBaseURL(srv.URL), imds.WithHTTPClient(srv.Client()))),
+		WithAWSIMDS(newIMDSClient(srv.URL, srv.Client())),
 	)
 	rt, err := a.Detect(context.Background())
 	if err != nil {
@@ -197,6 +198,7 @@ func TestEC2SubjectIsTheInstanceProfileARN(t *testing.T) {
 	const arn = "arn:aws:iam::123456789012:instance-profile/web"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut {
+			w.Header().Set("X-Aws-Ec2-Metadata-Token-Ttl-Seconds", "300")
 			_, _ = w.Write([]byte("tok"))
 			return
 		}
@@ -204,7 +206,7 @@ func TestEC2SubjectIsTheInstanceProfileARN(t *testing.T) {
 	}))
 	defer srv.Close()
 	a := NewAWS(WithAWSEnv(envFunc(nil)),
-		WithAWSIMDS(imds.New(imds.WithBaseURL(srv.URL), imds.WithHTTPClient(srv.Client()))))
+		WithAWSIMDS(newIMDSClient(srv.URL, srv.Client())))
 	rt, err := a.Detect(context.Background())
 	if err != nil || rt.Subject != arn {
 		t.Fatalf("subject = %q, err = %v", rt.Subject, err)
