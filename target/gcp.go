@@ -3,10 +3,10 @@ package target
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
@@ -73,16 +73,9 @@ func subjectTokenType(k core.Kind) string {
 
 // Exchange performs the RFC 8693 token exchange, then optional impersonation.
 func (e *GCPExchanger) Exchange(ctx context.Context, tok *core.SourceToken, target core.Target) (*core.Credentials, error) {
-	t, ok := target.(core.GCPTarget)
-	if !ok {
-		return nil, fmt.Errorf("gcp: expected a GCPTarget, got %T", target)
-	}
-	if err := t.Validate(); err != nil {
+	t, err := bindTarget[core.GCPTarget]("a GCPTarget", tok, target)
+	if err != nil {
 		return nil, err
-	}
-	audience := t.Audience()
-	if err := checkAudienceBinding(tok, audience); err != nil {
-		return nil, fmt.Errorf("gcp: %w", err)
 	}
 	subject := tok.Reveal()
 	if tok.Kind == core.AWSSigV4 {
@@ -91,48 +84,22 @@ func (e *GCPExchanger) Exchange(ctx context.Context, tok *core.SourceToken, targ
 	}
 	form := url.Values{
 		"grant_type":           {grantTypeTokenExch},
-		"audience":             {audience},
+		"audience":             {t.Audience()},
 		"scope":                {gcpScope},
 		"requested_token_type": {requestedTokenAccess},
 		"subject_token":        {subject},
 		"subject_token_type":   {subjectTokenType(tok.Kind)},
 	}
-	body, status, err := doWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.stsEndpoint, strings.NewReader(form.Encode()))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		return req, nil
-	})
+	body, status, err := postWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff, e.stsEndpoint,
+		"application/x-www-form-urlencoded", form.Encode())
 	if err != nil {
 		return nil, categorize(err, e.classify(status, err))
 	}
-
-	var sts struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int    `json:"expires_in"`
+	federated, err := bearerCredentials(core.GCP, "gcp: STS", "parsing STS response", status, body)
+	if err != nil || t.ImpersonateServiceAccount == "" {
+		return federated, err // no impersonation: direct resource access (recommended default)
 	}
-	if err := json.Unmarshal(body, &sts); err != nil {
-		return nil, fmt.Errorf("gcp: parsing STS response: %w", err)
-	}
-	if sts.AccessToken == "" {
-		return nil, fmt.Errorf("gcp: STS returned %d with no access_token in the body", status)
-	}
-	// expires_in is required for a token we are about to cache.
-	if sts.ExpiresIn <= 0 {
-		return nil, fmt.Errorf("gcp: STS returned no usable expires_in (%d); refusing to cache "+
-			"a token of unknown lifetime", sts.ExpiresIn)
-	}
-	federated := &core.Credentials{
-		Cloud:       core.GCP,
-		AccessToken: sts.AccessToken,
-		Expiry:      time.Now().Add(time.Duration(sts.ExpiresIn) * time.Second),
-	}
-	if t.ImpersonateServiceAccount == "" {
-		return federated, nil // direct resource access (recommended default)
-	}
-	return e.impersonate(ctx, sts.AccessToken, t.ImpersonateServiceAccount)
+	return e.impersonate(ctx, federated.AccessToken, t.ImpersonateServiceAccount)
 }
 
 // impersonate exchanges the federated token for a service-account access token.
@@ -141,15 +108,8 @@ func (e *GCPExchanger) impersonate(ctx context.Context, federatedToken, sa strin
 	endpoint := fmt.Sprintf("%s/v1/projects/-/serviceAccounts/%s:generateAccessToken",
 		e.iamEndpoint, url.PathEscape(sa))
 	reqBody := fmt.Sprintf(`{"scope":[%q]}`, gcpScope)
-	body, status, err := doWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(reqBody))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+federatedToken)
-		return req, nil
-	})
+	body, status, err := postWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff, endpoint,
+		"application/json", reqBody, "Authorization", "Bearer "+federatedToken)
 	if err != nil {
 		return nil, categorize(err, e.classify(status, err))
 	}
@@ -174,7 +134,7 @@ func (e *GCPExchanger) impersonate(ctx context.Context, federatedToken, sa strin
 
 func (e *GCPExchanger) classify(status int, err error) error {
 	var he *httpError
-	if !asHTTPError(err, &he) {
+	if !errors.As(err, &he) {
 		return fmt.Errorf("gcp: exchange failed: %w", err)
 	}
 	if status == http.StatusBadRequest || status == http.StatusUnauthorized || status == http.StatusForbidden {

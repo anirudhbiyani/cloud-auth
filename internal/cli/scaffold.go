@@ -1,10 +1,11 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
-	"os"
+	"strings"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
 	"github.com/anirudhbiyani/cloud-auth/source"
@@ -27,10 +28,7 @@ func scaffoldTrust(in scaffoldInput) (string, error) {
 	if issuer == "" {
 		issuer = issuerPlaceholder(in.sourceCloud)
 	}
-	subject := in.subject
-	if subject == "" {
-		subject = "<SOURCE_SUBJECT>"
-	}
+	subject := cmp.Or(in.subject, "<SOURCE_SUBJECT>")
 	switch t := in.target.(type) {
 	case core.AWSTarget:
 		return scaffoldAWS(t, issuer, subject), nil
@@ -52,10 +50,7 @@ func issuerPlaceholder(source core.Cloud) string {
 }
 
 func scaffoldAWS(t core.AWSTarget, issuer, subject string) string {
-	aud := t.Audience()
-	if aud == "" {
-		aud = "sts.amazonaws.com"
-	}
+	aud := cmp.Or(t.Audience(), "sts.amazonaws.com")
 	return fmt.Sprintf(`# AWS target trust — IAM OIDC provider + role trust policy (print-only)
 #
 # Terraform:
@@ -97,14 +92,8 @@ aws iam create-open-id-connect-provider \
 }
 
 func scaffoldGCP(t core.GCPTarget, issuer, subject string) string {
-	pool := t.WorkloadIdentityPool
-	if pool == "" {
-		pool = "<WORKLOAD_IDENTITY_POOL>"
-	}
-	impersonate := t.ImpersonateServiceAccount
-	if impersonate == "" {
-		impersonate = "<SERVICE_ACCOUNT_EMAIL>"
-	}
+	pool := cmp.Or(t.WorkloadIdentityPool, "<WORKLOAD_IDENTITY_POOL>")
+	impersonate := cmp.Or(t.ImpersonateServiceAccount, "<SERVICE_ACCOUNT_EMAIL>")
 	return fmt.Sprintf(`# GCP target trust — Workload Identity pool/provider + principal binding (print-only)
 #
 # Terraform:
@@ -141,10 +130,7 @@ gcloud iam service-accounts add-iam-policy-binding "%[4]s" \
 }
 
 func scaffoldAzure(t core.AzureTarget, issuer, subject string) string {
-	aud := t.Audience()
-	if aud == "" {
-		aud = "api://AzureADTokenExchange"
-	}
+	aud := cmp.Or(t.Audience(), "api://AzureADTokenExchange")
 	return fmt.Sprintf(`# Azure target trust — federated identity credential (print-only)
 # NOTE: Azure matches issuer/subject/audience EXACTLY (case-sensitive).
 #
@@ -173,13 +159,10 @@ az ad app federated-credential create \
 
 // oidcHost strips the scheme from an issuer URL for use in IAM condition keys (AWS condition variables are keyed on the host without scheme).
 func oidcHost(issuer string) string {
-	s := issuer
-	for _, prefix := range []string{"https://", "http://"} {
-		if len(s) >= len(prefix) && s[:len(prefix)] == prefix {
-			return s[len(prefix):]
-		}
+	if s, ok := strings.CutPrefix(issuer, "https://"); ok {
+		return s
 	}
-	return s
+	return strings.TrimPrefix(issuer, "http://")
 }
 
 func cmdInit(ctx context.Context, args []string, w io.Writer) error {
@@ -212,9 +195,4 @@ func cmdInit(ctx context.Context, args []string, w io.Writer) error {
 	fmt.Fprintln(w, "# cloud-auth init — print-only trust scaffold. Review and apply manually.")
 	fmt.Fprint(w, out)
 	return nil
-}
-
-// cmdInitStdout is the run()-facing wrapper writing to stdout.
-func cmdInitStdout(ctx context.Context, args []string) error {
-	return cmdInit(ctx, args, os.Stdout)
 }

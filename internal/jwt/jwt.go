@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -20,14 +21,7 @@ type Claims struct {
 }
 
 // HasAudience reports whether aud is one of the token's audiences.
-func (c Claims) HasAudience(aud string) bool {
-	for _, a := range c.Audiences {
-		if a == aud {
-			return true
-		}
-	}
-	return false
-}
+func (c Claims) HasAudience(aud string) bool { return slices.Contains(c.Audiences, aud) }
 
 // rawClaims mirrors the JSON payload; aud may be a string or []string.
 type rawClaims struct {
@@ -37,83 +31,65 @@ type rawClaims struct {
 	Exp float64         `json:"exp"` // NumericDate: RFC 7519 allows a fraction
 }
 
-// ParseUnverified decodes the payload segment of a compact JWT.
-func ParseUnverified(token string) (Claims, error) {
+// payload decodes the payload segment of a compact JWT into v.
+func payload(token string, v any) error {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return Claims{}, fmt.Errorf("jwt: expected 3 segments, got %d", len(parts))
+		return fmt.Errorf("jwt: expected 3 segments, got %d", len(parts))
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return Claims{}, fmt.Errorf("jwt: decoding payload: %w", err)
+		return fmt.Errorf("jwt: decoding payload: %w", err)
 	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		return fmt.Errorf("jwt: unmarshaling claims: %w", err)
+	}
+	return nil
+}
+
+// ParseUnverified decodes the payload segment of a compact JWT.
+func ParseUnverified(token string) (Claims, error) {
 	var rc rawClaims
-	if err := json.Unmarshal(payload, &rc); err != nil {
-		return Claims{}, fmt.Errorf("jwt: unmarshaling claims: %w", err)
+	if err := payload(token, &rc); err != nil {
+		return Claims{}, err
 	}
 	c := Claims{Issuer: rc.Iss, Subject: rc.Sub}
 	if rc.Exp > 0 {
 		c.Expiry = time.Unix(int64(rc.Exp), 0)
 	}
-	c.Audiences = audiences(rc.Aud)
+	c.Audiences, _ = stringOrSlice(rc.Aud)
 	if len(c.Audiences) > 0 {
 		c.Audience = c.Audiences[0]
 	}
 	return c, nil
 }
 
-// audiences normalizes the aud claim (a JSON string or array of strings) into a slice.
-func audiences(raw json.RawMessage) []string {
-	if len(raw) == 0 {
-		return nil
+// stringOrSlice normalizes a claim encoded as a JSON string or an array of strings; ok is false for any other shape.
+func stringOrSlice(raw json.RawMessage) (values []string, ok bool) {
+	// null is absence, and it has to be handled BEFORE the string attempt: encoding/json treats null as a no-op and returns no error, so a null claim would silently become []string{""} — one value, the empty string, rather than none.
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, true
 	}
-	// null is absence, checked before the string attempt for the same reason StringOrSliceClaim does: encoding/json treats null as a no-op and returns no error, so a null aud would silently become []string{""} — a token carrying one audience, the empty string, rather than none.
-	if string(raw) == "null" {
-		return nil
+	var single string
+	if json.Unmarshal(raw, &single) == nil {
+		return []string{single}, true
 	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		return []string{s}
+	var many []string
+	if json.Unmarshal(raw, &many) != nil {
+		return nil, false
 	}
-	var arr []string
-	if err := json.Unmarshal(raw, &arr); err == nil {
-		return arr
-	}
-	return nil
+	return many, true
 }
 
 // StringOrSliceClaim reads a claim that a JWT may encode as either a string or an array of strings, and returns nothing when it is absent.
 func StringOrSliceClaim(token, name string) ([]string, error) {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return nil, fmt.Errorf("jwt: expected 3 segments, got %d", len(parts))
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return nil, fmt.Errorf("jwt: decoding payload: %w", err)
-	}
-
 	var all map[string]json.RawMessage
-	if err := json.Unmarshal(payload, &all); err != nil {
-		return nil, fmt.Errorf("jwt: unmarshaling claims: %w", err)
+	if err := payload(token, &all); err != nil {
+		return nil, err
 	}
-	raw, ok := all[name]
+	values, ok := stringOrSlice(all[name])
 	if !ok {
-		return nil, nil
-	}
-
-	// JSON null is absence, and it has to be handled BEFORE the string attempt.
-	if string(raw) == "null" {
-		return nil, nil
-	}
-
-	var single string
-	if err := json.Unmarshal(raw, &single); err == nil {
-		return []string{single}, nil
-	}
-	var many []string
-	if err := json.Unmarshal(raw, &many); err != nil {
 		return nil, fmt.Errorf("jwt: claim %q is neither a string nor an array of strings", name)
 	}
-	return many, nil
+	return values, nil
 }

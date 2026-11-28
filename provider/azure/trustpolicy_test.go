@@ -101,7 +101,7 @@ func TestAzureCaseOnlyMismatchIsDiagnosed(t *testing.T) {
 		Audiences: []string{aud},
 	}}}
 	v := core.NewTrustPolicyMatchValidator(issuer, aud, subject,
-		core.WithTrustPolicySource(p))
+		p)
 	got := v.Validate(context.Background(), appRef())
 	if got.Status != core.CheckStatusFailed {
 		t.Fatalf("status = %s, want failed", got.Status)

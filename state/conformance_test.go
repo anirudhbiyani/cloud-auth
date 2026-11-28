@@ -1,5 +1,4 @@
-// Package statetest holds the StateStore conformance suite.
-package statetest
+package state_test
 
 import (
 	"context"
@@ -10,17 +9,16 @@ import (
 	"github.com/anirudhbiyani/cloud-auth/core"
 )
 
-// Factory returns a fresh, empty store, and a second handle to the SAME underlying storage.
-type Factory func(t *testing.T) (a, b core.StateStore)
+// storeFactory returns a fresh, empty store, and a second handle to the SAME underlying storage.
+type storeFactory func(t *testing.T) (a, b core.StateStore)
 
-// Run executes the conformance suite against a store implementation.
-func Run(t *testing.T, newStores Factory) {
+// runConformance executes the conformance suite against a store implementation.
+func runConformance(t *testing.T, newStores storeFactory) {
 	t.Helper()
 	t.Run("SaveAndGet", func(t *testing.T) { testSaveAndGet(t, newStores) })
 	t.Run("ConcurrentWritersDoNotLoseRecords", func(t *testing.T) { testConcurrentWriters(t, newStores) })
 	t.Run("SeparateHandlesSeeEachOther", func(t *testing.T) { testSeparateHandles(t, newStores) })
 	t.Run("DeleteRemoves", func(t *testing.T) { testDelete(t, newStores) })
-	t.Run("UpdateOwnershipSurvivesAConcurrentWrite", func(t *testing.T) { testOwnership(t, newStores) })
 	t.Run("ListIsDeterministicAndPages", func(t *testing.T) { testListPaging(t, newStores) })
 	t.Run("MissingMechanismIsNotFound", func(t *testing.T) { testNotFound(t, newStores) })
 }
@@ -32,7 +30,7 @@ func ref(id string) core.MechanismRef {
 	}
 }
 
-func testSaveAndGet(t *testing.T, newStores Factory) {
+func testSaveAndGet(t *testing.T, newStores storeFactory) {
 	store, _ := newStores(t)
 	ctx := context.Background()
 
@@ -46,14 +44,10 @@ func testSaveAndGet(t *testing.T, newStores Factory) {
 	if got.ID != "mech-1" || !got.Owned {
 		t.Errorf("round-trip lost fields: %+v", got)
 	}
-	exists, err := store.Exists(ctx, "mech-1")
-	if err != nil || !exists {
-		t.Errorf("Exists = %v, %v", exists, err)
-	}
 }
 
 // Every lost record is a resource this tool will refuse to delete, because it no longer believes it created it.
-func testConcurrentWriters(t *testing.T, newStores Factory) {
+func testConcurrentWriters(t *testing.T, newStores storeFactory) {
 	const writers, each = 4, 25
 	ctx := context.Background()
 
@@ -89,7 +83,7 @@ func testConcurrentWriters(t *testing.T, newStores Factory) {
 }
 
 // A write through one handle must be visible through another, or two operators each hold a private view and neither can see what the other created.
-func testSeparateHandles(t *testing.T, newStores Factory) {
+func testSeparateHandles(t *testing.T, newStores storeFactory) {
 	a, b := newStores(t)
 	ctx := context.Background()
 
@@ -105,7 +99,7 @@ func testSeparateHandles(t *testing.T, newStores Factory) {
 	}
 }
 
-func testDelete(t *testing.T, newStores Factory) {
+func testDelete(t *testing.T, newStores storeFactory) {
 	a, b := newStores(t)
 	ctx := context.Background()
 
@@ -115,46 +109,13 @@ func testDelete(t *testing.T, newStores Factory) {
 	if err := a.Delete(ctx, "doomed"); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	exists, err := b.Exists(ctx, "doomed")
-	if err != nil {
-		t.Fatalf("Exists: %v", err)
-	}
-	if exists {
+	if _, err := b.Get(ctx, "doomed"); err == nil {
 		t.Error("the delete was not visible through a second handle")
 	}
 }
 
-// Ownership decides whether delete touches a resource, so a lost update here is the most expensive one: two operators, two read-modify-writes, and a resource nobody will clean up.
-func testOwnership(t *testing.T, newStores Factory) {
-	a, b := newStores(t)
-	ctx := context.Background()
-
-	if err := a.Save(ctx, ref("owned")); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	// A concurrent write through the other handle, between the read and the write the ownership update performs.
-	if err := b.Save(ctx, ref("other")); err != nil {
-		t.Fatalf("Save: %v", err)
-	}
-	if err := a.UpdateOwnership(ctx, "owned", false); err != nil {
-		t.Fatalf("UpdateOwnership: %v", err)
-	}
-
-	got, err := b.Get(ctx, "owned")
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-	if got.Owned {
-		t.Error("the ownership update was lost")
-	}
-	// And the concurrent write must have survived it.
-	if _, err := a.Get(ctx, "other"); err != nil {
-		t.Errorf("the concurrent write was clobbered by the ownership update: %v", err)
-	}
-}
-
 // Paging must partition the set: every entry exactly once, no repeats, no gaps.
-func testListPaging(t *testing.T, newStores Factory) {
+func testListPaging(t *testing.T, newStores storeFactory) {
 	store, _ := newStores(t)
 	ctx := context.Background()
 
@@ -194,18 +155,11 @@ func testListPaging(t *testing.T, newStores Factory) {
 	}
 }
 
-func testNotFound(t *testing.T, newStores Factory) {
+func testNotFound(t *testing.T, newStores storeFactory) {
 	store, _ := newStores(t)
 	ctx := context.Background()
 
 	if _, err := store.Get(ctx, "absent"); err == nil {
 		t.Error("Get on a missing mechanism returned no error")
-	}
-	exists, err := store.Exists(ctx, "absent")
-	if err != nil {
-		t.Fatalf("Exists: %v", err)
-	}
-	if exists {
-		t.Error("Exists = true for a missing mechanism")
 	}
 }

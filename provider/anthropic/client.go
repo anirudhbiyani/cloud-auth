@@ -2,11 +2,8 @@
 package anthropic
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -113,38 +110,15 @@ func (e *APIError) Error() string {
 }
 
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
-	var body io.Reader
-	if in != nil {
-		b, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		body = bytes.NewReader(b)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("authorization", "Bearer "+c.token)
-	req.Header.Set("anthropic-version", "2023-06-01")
-	req.Header.Set("accept", "application/json")
-	if in != nil {
-		req.Header.Set("content-type", "application/json")
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("anthropic admin api: %s %s: %w", method, path, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+	return httpx.DoJSON(ctx, c.http, "anthropic admin api", method, c.baseURL+path, path, func(req *http.Request) error {
+		req.Header.Set("authorization", "Bearer "+c.token)
+		req.Header.Set("anthropic-version", "2023-06-01")
+		req.Header.Set("accept", "application/json")
+		return nil
+	}, in, out, func(status int, raw []byte) error {
 		// The body ends up in logs and terminals: capped, and scrubbed of anything token-shaped the API may echo back.
-		return &APIError{Status: resp.StatusCode, Body: redact.Body(string(raw), 512)}
-	}
-	if out != nil && len(raw) > 0 {
-		return json.Unmarshal(raw, out)
-	}
-	return nil
+		return &APIError{Status: status, Body: redact.Body(string(raw), 512)}
+	})
 }
 
 // list walks every page of a collection endpoint.

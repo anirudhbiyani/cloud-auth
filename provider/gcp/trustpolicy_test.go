@@ -87,7 +87,7 @@ func TestGCPMissingAttributeConditionIsUnscoped(t *testing.T) {
 	}
 	// ...and the core validator must therefore fail it outright.
 	v := core.NewTrustPolicyMatchValidator("https://issuer.example", "", "anything",
-		core.WithTrustPolicySource(p))
+		p)
 	got := v.Validate(context.Background(), gcpRef())
 	if got.Status != core.CheckStatusFailed {
 		t.Errorf("status = %s, want failed for an unscoped pool provider", got.Status)

@@ -4,6 +4,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"maps"
 	"os"
 	"os/signal"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -38,15 +40,8 @@ func run(args []string) error {
 	}
 
 	// Setup context with signal handling
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sigChan
-		cancel()
-	}()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
 	// `<command> --help` printed that command's flags; asking for help is not a failure.
 	if err := dispatch(ctx, args[0], args[1:]); !errors.Is(err, flag.ErrHelp) {
@@ -79,7 +74,7 @@ func dispatch(ctx context.Context, cmd string, cmdArgs []string) error {
 	case "exec":
 		return cmdExec(ctx, cmdArgs)
 	case "init":
-		return cmdInitStdout(ctx, cmdArgs)
+		return cmdInit(ctx, cmdArgs, os.Stdout)
 	case "exchange":
 		return cmdExchange(ctx, cmdArgs, "env")
 	case "credential-process":
@@ -150,63 +145,37 @@ type setupOpts struct {
 	specFile string
 
 	// Common options
-	dryRun    bool
-	force     bool
-	statePath string
-	verbose   bool
+	dryRun, force, verbose bool
+	statePath              string
 
 	// Mechanism type
 	mechType string
 
 	// Common identity options
-	source   string
-	audience string
-	subject  string
-	issuer   string
+	source, audience, subject, issuer string
 
 	// Deliberate opt-out of subject scoping, plus the reason it is acceptable.
-	allowUnscopedSubject bool
+	allowUnscopedSubject  bool
+	unscopedJustification string
 	// requireIdPAuthorizedRole adds the sts:RoleAuthorizedByIdp condition.
 	requireIdPAuthorizedRole bool
-	unscopedJustification    string
 
 	// GCP pool scoping: who may federate, and who may then impersonate.
-	attributeCondition          string
-	subjectScope                string
-	attributeScope              string
-	allowWholePoolImpersonation bool
+	attributeCondition, subjectScope, attributeScope string
+	allowWholePoolImpersonation                      bool
 
 	// AWS OIDC options
-	roleName   string
-	accountID  string
-	oidcURL    string
-	policyARNs string
+	roleName, accountID, oidcURL, policyARNs string
 
 	// GCP WIF options
-	projectID      string
-	projectNumber  string
-	poolID         string
-	providerID     string
-	providerType   string
-	awsAccountID   string
-	serviceAccount string
+	projectID, projectNumber, poolID, providerID, providerType, awsAccountID, serviceAccount string
 
 	// Azure options
-	tenantID       string
-	identityType   string
-	appName        string
-	appID          string
-	identityName   string
-	resourceGroup  string
-	subscriptionID string
-	credentialName string
+	tenantID, identityType, appName, appID, identityName, resourceGroup, subscriptionID, credentialName string
 
 	// K8s federation options
-	clusterName  string
-	k8sNamespace string
-	k8sSAName    string
-	createK8sSA  bool
-	targetCloud  string
+	clusterName, k8sNamespace, k8sSAName, targetCloud string
+	createK8sSA                                       bool
 }
 
 // newFlagSet returns a FlagSet that reports errors instead of exiting and stays quiet, because this CLI prints its own usage.
@@ -319,6 +288,16 @@ func buildSpecFromFlags(opts *setupOpts) (core.MechanismSpec, error) {
 	}
 }
 
+// requireFlags reports the first empty flag among name/value pairs, in order.
+func requireFlags(mech string, nameValue ...string) error {
+	for i := 0; i < len(nameValue); i += 2 {
+		if nameValue[i+1] == "" {
+			return fmt.Errorf("--%s is required for %s", nameValue[i], mech)
+		}
+	}
+	return nil
+}
+
 func parseSourceProvider(source string) core.Cloud {
 	switch strings.ToLower(source) {
 	case "github", "github-actions", "github_oidc":
@@ -341,23 +320,12 @@ func parseSourceProvider(source string) core.Cloud {
 }
 
 func buildAWSSpec(opts *setupOpts, source core.Cloud) (*core.AWSRoleTrustOIDCSpec, error) {
-	if opts.roleName == "" {
-		return nil, fmt.Errorf("--role-name is required for aws-oidc")
-	}
-	if opts.accountID == "" {
-		return nil, fmt.Errorf("--account-id is required for aws-oidc")
-	}
-	if opts.oidcURL == "" {
-		return nil, fmt.Errorf("--oidc-url is required for aws-oidc")
-	}
-	if opts.source == "" {
-		return nil, fmt.Errorf("--source is required for aws-oidc")
+	if err := requireFlags("aws-oidc", "role-name", opts.roleName, "account-id", opts.accountID,
+		"oidc-url", opts.oidcURL, "source", opts.source); err != nil {
+		return nil, err
 	}
 
-	audience := opts.audience
-	if audience == "" {
-		audience = "sts.amazonaws.com" // the only audience AWS STS accepts
-	}
+	audience := cmp.Or(opts.audience, "sts.amazonaws.com") // the only audience AWS STS accepts
 
 	spec := &core.AWSRoleTrustOIDCSpec{
 		RoleName:              opts.roleName,
@@ -394,20 +362,9 @@ func buildAWSSpec(opts *setupOpts, source core.Cloud) (*core.AWSRoleTrustOIDCSpe
 }
 
 func buildGCPSpec(opts *setupOpts, source core.Cloud) (*core.GCPWorkloadIdentityPoolSpec, error) {
-	if opts.projectID == "" {
-		return nil, fmt.Errorf("--project-id is required for gcp-wif")
-	}
-	if opts.projectNumber == "" {
-		return nil, fmt.Errorf("--project-number is required for gcp-wif")
-	}
-	if opts.poolID == "" {
-		return nil, fmt.Errorf("--pool-id is required for gcp-wif")
-	}
-	if opts.providerID == "" {
-		return nil, fmt.Errorf("--provider-id is required for gcp-wif")
-	}
-	if opts.serviceAccount == "" {
-		return nil, fmt.Errorf("--service-account is required for gcp-wif")
+	if err := requireFlags("gcp-wif", "project-id", opts.projectID, "project-number", opts.projectNumber,
+		"pool-id", opts.poolID, "provider-id", opts.providerID, "service-account", opts.serviceAccount); err != nil {
+		return nil, err
 	}
 	if opts.providerType == "" {
 		return nil, fmt.Errorf("--provider-type is required for gcp-wif (oidc, or aws for the legacy SigV4 trust)")
@@ -453,22 +410,10 @@ func buildGCPSpec(opts *setupOpts, source core.Cloud) (*core.GCPWorkloadIdentity
 }
 
 func buildAzureSpec(opts *setupOpts, source core.Cloud) (*core.AzureFederatedCredentialSpec, error) {
-	if opts.tenantID == "" {
-		return nil, fmt.Errorf("--tenant-id is required for azure-federated")
-	}
-	if opts.issuer == "" && opts.oidcURL == "" {
-		return nil, fmt.Errorf("--issuer is required for azure-federated")
-	}
-	if opts.subject == "" {
-		return nil, fmt.Errorf("--subject is required for azure-federated")
-	}
-	if opts.credentialName == "" {
-		return nil, fmt.Errorf("--credential-name is required for azure-federated")
-	}
-
-	issuer := opts.issuer
-	if issuer == "" {
-		issuer = opts.oidcURL
+	issuer := cmp.Or(opts.issuer, opts.oidcURL)
+	if err := requireFlags("azure-federated", "tenant-id", opts.tenantID, "issuer", issuer,
+		"subject", opts.subject, "credential-name", opts.credentialName); err != nil {
+		return nil, err
 	}
 
 	spec := &core.AzureFederatedCredentialSpec{
@@ -500,14 +445,9 @@ func buildAzureSpec(opts *setupOpts, source core.Cloud) (*core.AzureFederatedCre
 		}
 	case "managed-identity", "managed_identity", "mi":
 		spec.IdentityType = "managed_identity"
-		if opts.identityName == "" {
-			return nil, fmt.Errorf("--identity-name is required for azure-federated with identity-type=managed-identity")
-		}
-		if opts.resourceGroup == "" {
-			return nil, fmt.Errorf("--resource-group is required for azure-federated with identity-type=managed-identity")
-		}
-		if opts.subscriptionID == "" {
-			return nil, fmt.Errorf("--subscription-id is required for azure-federated with identity-type=managed-identity")
+		if err := requireFlags("azure-federated with identity-type=managed-identity", "identity-name", opts.identityName,
+			"resource-group", opts.resourceGroup, "subscription-id", opts.subscriptionID); err != nil {
+			return nil, err
 		}
 		spec.ManagedIdentityName = opts.identityName
 		spec.ResourceGroup = opts.resourceGroup
@@ -527,10 +467,7 @@ func buildK8sSpec(opts *setupOpts) (*core.K8sServiceAccountFederationSpec, error
 		return nil, fmt.Errorf("--target-cloud is required for k8s-federation (aws, gcp, or azure)")
 	}
 
-	namespace := opts.k8sNamespace
-	if namespace == "" {
-		namespace = "default"
-	}
+	namespace := cmp.Or(opts.k8sNamespace, "default")
 	saName := opts.k8sSAName
 	if saName == "" {
 		return nil, fmt.Errorf("--k8s-sa-name is required for k8s-federation")
@@ -548,11 +485,9 @@ func buildK8sSpec(opts *setupOpts) (*core.K8sServiceAccountFederationSpec, error
 	switch strings.ToLower(opts.targetCloud) {
 	case "aws":
 		spec.TargetCloud = core.AWS
-		if opts.roleName == "" {
-			return nil, fmt.Errorf("--role-name is required for k8s-federation with target-cloud=aws")
-		}
-		if opts.accountID == "" {
-			return nil, fmt.Errorf("--account-id is required for k8s-federation with target-cloud=aws")
+		if err := requireFlags("k8s-federation with target-cloud=aws",
+			"role-name", opts.roleName, "account-id", opts.accountID); err != nil {
+			return nil, err
 		}
 		spec.AWSConfig = &core.K8sToAWSConfig{
 			RoleName:  opts.roleName,
@@ -568,14 +503,9 @@ func buildK8sSpec(opts *setupOpts) (*core.K8sServiceAccountFederationSpec, error
 
 	case "gcp", "google":
 		spec.TargetCloud = core.GCP
-		if opts.projectID == "" {
-			return nil, fmt.Errorf("--project-id is required for k8s-federation with target-cloud=gcp")
-		}
-		if opts.projectNumber == "" {
-			return nil, fmt.Errorf("--project-number is required for k8s-federation with target-cloud=gcp")
-		}
-		if opts.serviceAccount == "" {
-			return nil, fmt.Errorf("--service-account is required for k8s-federation with target-cloud=gcp")
+		if err := requireFlags("k8s-federation with target-cloud=gcp", "project-id", opts.projectID,
+			"project-number", opts.projectNumber, "service-account", opts.serviceAccount); err != nil {
+			return nil, err
 		}
 		spec.GCPConfig = &core.K8sToGCPConfig{
 			ProjectID:           opts.projectID,
@@ -585,20 +515,14 @@ func buildK8sSpec(opts *setupOpts) (*core.K8sServiceAccountFederationSpec, error
 
 	case "azure":
 		spec.TargetCloud = core.Azure
-		if opts.tenantID == "" {
-			return nil, fmt.Errorf("--tenant-id is required for k8s-federation with target-cloud=azure")
-		}
-		if opts.subscriptionID == "" {
-			return nil, fmt.Errorf("--subscription-id is required for k8s-federation with target-cloud=azure")
-		}
-		identityType := opts.identityType
-		if identityType == "" {
-			identityType = "app"
+		if err := requireFlags("k8s-federation with target-cloud=azure",
+			"tenant-id", opts.tenantID, "subscription-id", opts.subscriptionID); err != nil {
+			return nil, err
 		}
 		spec.AzureConfig = &core.K8sToAzureConfig{
 			TenantID:       opts.tenantID,
 			SubscriptionID: opts.subscriptionID,
-			IdentityType:   identityType,
+			IdentityType:   cmp.Or(opts.identityType, "app"),
 			ApplicationID:  opts.appID,
 		}
 
@@ -643,15 +567,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 		return fmt.Errorf("failed to initialize state store: %w", err)
 	}
 
-	manager := core.NewManager(
-		core.WithStateStore(stateStore),
-	)
-
-	// Setup options
-	setupOpts := core.SetupOptions{
-		DryRun: opts.dryRun,
-		Force:  opts.force,
-	}
+	manager := core.NewManager(core.WithStateStore(stateStore))
 
 	log := newLogger(opts.verbose)
 	log.Info("setting up mechanism",
@@ -668,7 +584,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 		e.DryRun = opts.dryRun
 	})
 
-	outputs, err := manager.Setup(ctx, spec, setupOpts)
+	outputs, err := manager.Setup(ctx, spec, core.SetupOptions{DryRun: opts.dryRun, Force: opts.force})
 	// Created but not recorded: the outputs are real and still printed, and the command then fails.
 	var saveErr *core.StateSaveError
 	if err != nil && (!errors.As(err, &saveErr) || outputs == nil) {
@@ -764,18 +680,11 @@ func cmdValidate(ctx context.Context, args []string) error {
 		return fmt.Errorf("mechanism not found: %w", err)
 	}
 
-	manager := core.NewManager(
-		core.WithStateStore(stateStore),
-	)
-
-	validateOpts := core.ValidateOptions{
-		IncludeTokenTest: opts.includeTokenTest,
-		Timeout:          opts.timeout,
-	}
+	manager := core.NewManager(core.WithStateStore(stateStore))
 
 	newLogger(opts.verbose).Info("validating mechanism", "id", ref.ID)
 
-	report, err := manager.Validate(ctx, *ref, validateOpts)
+	report, err := manager.Validate(ctx, *ref, core.ValidateOptions{IncludeTokenTest: opts.includeTokenTest, Timeout: opts.timeout})
 	if err != nil {
 		return fmt.Errorf("validation failed: %w", err)
 	}
@@ -896,15 +805,7 @@ func cmdDelete(ctx context.Context, args []string) error {
 		}
 	}
 
-	manager := core.NewManager(
-		core.WithStateStore(stateStore),
-	)
-
-	deleteOpts := core.DeleteOptions{
-		DryRun:    opts.dryRun,
-		Force:     opts.force,
-		OwnedOnly: !opts.force,
-	}
+	manager := core.NewManager(core.WithStateStore(stateStore))
 
 	log := newLogger(opts.verbose)
 	log.Info("deleting mechanism",
@@ -919,7 +820,7 @@ func cmdDelete(ctx context.Context, args []string) error {
 		e.DryRun = opts.dryRun
 	})
 
-	if err := manager.Delete(ctx, *ref, deleteOpts); err != nil {
+	if err := manager.Delete(ctx, *ref, core.DeleteOptions{DryRun: opts.dryRun, Force: opts.force, OwnedOnly: !opts.force}); err != nil {
 		return aud.finish(fmt.Errorf("delete failed: %w", err))
 	}
 	_ = aud.finish(nil)
@@ -1136,51 +1037,23 @@ func loadSpec(path string) (core.MechanismSpec, error) {
 			"k8s_service_account_federation, anthropic_federation)", path)
 	}
 
-	var spec core.MechanismSpec
-
 	switch core.MechanismType(mechType) {
 	case core.MechanismAWSRoleTrustOIDC:
-		var s core.AWSRoleTrustOIDCSpec
-		if err := decodeSpecStrict(data, &s); err != nil {
-			return nil, fmt.Errorf("failed to parse AWSRoleTrustOIDCSpec from %s: %w", path, err)
-		}
-		spec = &s
+		return decodeSpec[core.AWSRoleTrustOIDCSpec](data, path)
 	case core.MechanismGCPWorkloadIdentityPool:
-		var s core.GCPWorkloadIdentityPoolSpec
-		if err := decodeSpecStrict(data, &s); err != nil {
-			return nil, fmt.Errorf("failed to parse GCPWorkloadIdentityPoolSpec from %s: %w", path, err)
-		}
-		spec = &s
+		return decodeSpec[core.GCPWorkloadIdentityPoolSpec](data, path)
 	case core.MechanismAzureFederatedCredential:
-		var s core.AzureFederatedCredentialSpec
-		if err := decodeSpecStrict(data, &s); err != nil {
-			return nil, fmt.Errorf("failed to parse AzureFederatedCredentialSpec from %s: %w", path, err)
-		}
-		spec = &s
+		return decodeSpec[core.AzureFederatedCredentialSpec](data, path)
 	case core.MechanismK8sServiceAccountFederation:
-		var s core.K8sServiceAccountFederationSpec
-		if err := decodeSpecStrict(data, &s); err != nil {
-			return nil, fmt.Errorf("failed to parse K8sServiceAccountFederationSpec from %s: %w", path, err)
-		}
-		spec = &s
+		return decodeSpec[core.K8sServiceAccountFederationSpec](data, path)
 	case core.MechanismAnthropicFederation:
-		var s core.AnthropicFederationSpec
-		if err := decodeSpecStrict(data, &s); err != nil {
-			return nil, fmt.Errorf("failed to parse AnthropicFederationSpec from %s: %w", path, err)
-		}
-		spec = &s
+		return decodeSpec[core.AnthropicFederationSpec](data, path)
 	// vault.VaultBrokerSpec has existed all along; loadSpec simply never knew about it, so examples/vault-jwt-auth.json — shipped documentation — could not be loaded by the tool it documents.
 	case vault.MechanismVaultBroker:
-		var s vault.VaultBrokerSpec
-		if err := decodeSpecStrict(data, &s); err != nil {
-			return nil, fmt.Errorf("failed to parse VaultBrokerSpec from %s: %w", path, err)
-		}
-		spec = &s
+		return decodeSpec[vault.VaultBrokerSpec](data, path)
 	default:
 		return nil, fmt.Errorf("unknown mechanism type: %s", mechType)
 	}
-
-	return spec, nil
 }
 
 // typedSpec is a spec file as written: the `type` discriminator next to the spec's own fields.
@@ -1189,11 +1062,18 @@ type typedSpec[T any] struct {
 	Spec *T     `yaml:",inline"`
 }
 
-// decodeSpecStrict decodes a spec file into out and rejects keys the spec does not have: a misspelled field is otherwise dropped silently, and the mechanism is created without it.
-func decodeSpecStrict[T any](data []byte, out *T) error {
+// decodeSpec decodes a spec file as a T and rejects keys the spec does not have: a misspelled field is otherwise dropped silently, and the mechanism is created without it.
+func decodeSpec[T any, P interface {
+	*T
+	core.MechanismSpec
+}](data []byte, path string) (core.MechanismSpec, error) {
+	out := new(T)
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
-	return dec.Decode(&typedSpec[T]{Spec: out})
+	if err := dec.Decode(&typedSpec[T]{Spec: out}); err != nil {
+		return nil, fmt.Errorf("failed to parse %s from %s: %w", reflect.TypeFor[T]().Name(), path, err)
+	}
+	return P(out), nil
 }
 
 func truncate(s string, maxLen int) string {

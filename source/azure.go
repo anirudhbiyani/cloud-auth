@@ -10,7 +10,6 @@ import (
 
 	"github.com/anirudhbiyani/cloud-auth/core"
 	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
-	"github.com/anirudhbiyani/cloud-auth/internal/jwt"
 )
 
 // DefaultAzureIMDSURL is the Azure Instance Metadata Service base.
@@ -72,11 +71,7 @@ func (a *Azure) managedIdentitySubRuntime() string {
 }
 
 func (a *Azure) imdsGet(ctx context.Context, path, rawQuery string) ([]byte, error) {
-	u := a.imdsURL + path
-	if rawQuery != "" {
-		u += "?" + rawQuery
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.imdsURL+path+"?"+rawQuery, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -143,30 +138,8 @@ func (a *Azure) Mint(ctx context.Context, audience string) (*core.SourceToken, e
 }
 
 func (a *Azure) mintFromFile(ctx context.Context, audience string) (*core.SourceToken, error) {
-	raw, err := a.readFile(a.getenv("AZURE_FEDERATED_TOKEN_FILE"))
-	if err != nil {
-		return nil, fmt.Errorf("azure: reading projected token: %w", err)
-	}
-	claims, err := jwt.ParseUnverified(string(raw))
-	if err != nil {
-		return nil, fmt.Errorf("azure: parsing projected token: %w", err)
-	}
-	// Fast path: the on-disk projected token already carries the requested aud.
-	if claims.HasAudience(audience) {
-		return oidcToken(string(raw), claims, audience), nil
-	}
-	// The projected token's aud is fixed by the AKS Workload Identity webhook (default api://AzureADTokenExchange).
-	if token, available, err := mintDynamicAudienceToken(ctx, a.k8sClient, a.getenv, a.readFile, claims, audience); available {
-		if err != nil {
-			return nil, fmt.Errorf("azure: %w", err)
-		}
-		minted, _ := jwt.ParseUnverified(token)
-		return oidcToken(token, minted, audience), nil
-	}
-	// Not in-cluster (or TokenRequest unavailable): fail closed with guidance.
-	return nil, fmt.Errorf(
+	return mintProjected(ctx, "azure", "token", a.getenv("AZURE_FEDERATED_TOKEN_FILE"), a.k8sClient, a.getenv, a.readFile, audience,
 		"azure: projected AKS token audience %v does not include the requested audience %q; "+
 			"reconfigure the service account's projected-token audience to match the target "+
-			"(via the azure.workload.identity/... annotation) or point --audience at the projected value",
-		claims.Audiences, audience)
+			"(via the azure.workload.identity/... annotation) or point --audience at the projected value")
 }

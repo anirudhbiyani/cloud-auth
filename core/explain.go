@@ -1,7 +1,9 @@
 package core
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -100,26 +102,9 @@ func Explain(in ExplainInput) []Finding {
 		out = append(out, detect(in)...)
 	}
 
-	// Stable, severity-first ordering.
-	sortFindings(out)
+	// A stable sort keeps equal severities in detector-declaration order, which is deliberate.
+	slices.SortStableFunc(out, func(a, b Finding) int { return cmp.Compare(b.Severity, a.Severity) })
 	return out
-}
-
-func sortFindings(f []Finding) {
-	// Insertion sort: the list is a handful of entries and this keeps equal severities in detector-declaration order, which is deliberate.
-	for i := 1; i < len(f); i++ {
-		for j := i; j > 0 && f[j].Severity > f[j-1].Severity; j-- {
-			f[j], f[j-1] = f[j-1], f[j]
-		}
-	}
-}
-
-// presentedSubject returns the token's subject, if there is one.
-func presentedSubject(in ExplainInput) string {
-	if in.Token == nil {
-		return ""
-	}
-	return in.Token.Subject
 }
 
 // The detectors. Each answers one question an AccessDenied does not.
@@ -135,19 +120,18 @@ func isGitHubSubject(v string) bool { return strings.HasPrefix(v, "repo:") }
 
 // immutableSubject reports whether a GitHub subject uses the immutable form, where the org and repo carry their numeric ids.
 func immutableSubject(v string) bool {
-	if !isGitHubSubject(v) {
-		return false
-	}
-	repoPart := strings.TrimPrefix(v, "repo:")
-	if i := strings.Index(repoPart, ":"); i >= 0 {
-		repoPart = repoPart[:i]
-	}
-	return strings.Contains(repoPart, "@")
+	return isGitHubSubject(v) && strings.Contains(githubRepoPart(v), "@")
+}
+
+// githubRepoPart returns the owner/repo segment of a GitHub subject.
+func githubRepoPart(v string) string {
+	part, _, _ := strings.Cut(strings.TrimPrefix(v, "repo:"), ":")
+	return part
 }
 
 // detectImmutableSubjectMismatch catches a policy written against the legacy GitHub subject while the token presents the immutable form, or the reverse.
 func detectImmutableSubjectMismatch(in ExplainInput) []Finding {
-	presented := presentedSubject(in)
+	presented := presentedFor(in, "sub")
 	if !isGitHubSubject(presented) {
 		return nil
 	}
@@ -186,7 +170,7 @@ func detectImmutableSubjectMismatch(in ExplainInput) []Finding {
 
 // detectEnvironmentOverridesBranch catches the positional-concatenation trap in GitHub's subject.
 func detectEnvironmentOverridesBranch(in ExplainInput) []Finding {
-	presented := presentedSubject(in)
+	presented := presentedFor(in, "sub")
 	if !isGitHubSubject(presented) {
 		return nil
 	}
@@ -303,7 +287,7 @@ func detectOversizedMappedSubject(in ExplainInput) []Finding {
 	if in.Target == nil || in.Target.Cloud() != GCP {
 		return nil
 	}
-	presented := presentedSubject(in)
+	presented := presentedFor(in, "sub")
 	if len(presented) <= maxMappedSubjectBytes {
 		return nil
 	}
@@ -333,7 +317,7 @@ func detectForkPullRequestExposure(in ExplainInput) []Finding {
 			"pin the segment: repo:org/repo:ref:refs/heads/main for a branch, or "+
 				"repo:org/repo:environment:production for an environment. If pull_request runs are "+
 				"meant to have these credentials, say so explicitly rather than by wildcard").
-			withDiff("sub", presentedSubject(in), cond.Value))
+			withDiff("sub", presentedFor(in, "sub"), cond.Value))
 	}
 	return out
 }
@@ -385,14 +369,9 @@ func normalizeIssuer(v string) string {
 
 // detectIdPAuthorizedRoleMismatch catches a trust policy demanding sts:RoleAuthorizedByIdp against a token whose issuer did not authorize this role.
 func detectIdPAuthorizedRoleMismatch(in ExplainInput) []Finding {
-	var required bool
-	for _, c := range in.Trust.Conditions {
-		if c.Claim == IdPAuthorizedRoleConditionKey && strings.EqualFold(c.Value, "true") {
-			required = true
-			break
-		}
-	}
-	if !required {
+	if !slices.ContainsFunc(in.Trust.Conditions, func(c TrustCondition) bool {
+		return c.Claim == IdPAuthorizedRoleConditionKey && strings.EqualFold(c.Value, "true")
+	}) {
 		return nil
 	}
 

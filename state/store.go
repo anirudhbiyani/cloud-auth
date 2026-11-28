@@ -93,11 +93,7 @@ func (s *Store) retryDelay(attempt int) time.Duration {
 	if s.backoff <= 0 {
 		return 0
 	}
-	shift := attempt
-	if shift > 6 {
-		shift = 6
-	}
-	window := s.backoff << shift
+	window := s.backoff << min(attempt, 6)
 	return time.Duration(rand.Int63n(int64(window) + 1)) // #nosec G404 -- load spreading, not a secret
 }
 
@@ -205,29 +201,6 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 			return core.ErrNotFound("mechanism", id)
 		}
 		delete(doc.Mechanisms, id)
-		return nil
-	})
-}
-
-// Exists reports whether a mechanism is stored.
-func (s *Store) Exists(ctx context.Context, id string) (bool, error) {
-	doc, _, err := s.read(ctx)
-	if err != nil {
-		return false, err
-	}
-	_, ok := doc.Mechanisms[id]
-	return ok, nil
-}
-
-// UpdateOwnership updates whether cloud-auth owns a mechanism.
-func (s *Store) UpdateOwnership(ctx context.Context, id string, owned bool) error {
-	return s.mutate(ctx, func(doc *stateDocument) error {
-		ref, ok := doc.Mechanisms[id]
-		if !ok {
-			return core.ErrNotFound("mechanism", id)
-		}
-		ref.Owned = owned
-		doc.Mechanisms[id] = ref
 		return nil
 	})
 }

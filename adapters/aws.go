@@ -6,17 +6,16 @@ import (
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
-	"github.com/anirudhbiyani/cloud-auth/internal/cache"
 )
 
 // AWSProvider satisfies aws.CredentialsProvider so it can be passed directly to config.WithCredentialsProvider with no glue code.
 type AWSProvider struct {
-	cache *cache.Cache
+	cache *credCache
 }
 
 // NewAWS builds an AWSProvider from a detected source, a target exchanger, and a target binding.
 func NewAWS(src core.SourceProvider, ex core.Exchanger, target core.Target, opts ...Option) *AWSProvider {
-	return &AWSProvider{cache: newCache(src, ex, target, resolve(opts))}
+	return &AWSProvider{cache: newCache(src, ex, target, opts)}
 }
 
 // Retrieve implements aws.CredentialsProvider.

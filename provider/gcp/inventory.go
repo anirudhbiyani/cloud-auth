@@ -47,13 +47,8 @@ func (p *Provider) ListTrustRecords(ctx context.Context) ([]core.TrustRecord, er
 		providers, err := p.wifClient.ListWorkloadIdentityPoolProviders(ctx, pool.Name)
 		if err != nil {
 			// One unreadable pool must not abort the project, and it is recorded as an unknown rather than skipped: a pool nobody can read is a gap in the inventory, not an absence of trust.
-			records = append(records, core.TrustRecord{
-				Cloud: core.GCP, Resource: pool.Name, Name: pool.DisplayName,
-				Liveness: core.LivenessResult{
-					State:  core.NamespaceUnknown,
-					Detail: fmt.Sprintf("could not read this pool's providers: %v", err),
-				},
-			})
+			records = append(records, core.GapRecord(core.GCP, pool.Name, pool.DisplayName,
+				fmt.Sprintf("could not read this pool's providers: %v", err)))
 			continue
 		}
 
@@ -105,12 +100,7 @@ func providerDisplayName(pool *WorkloadIdentityPool, prov *WorkloadIdentityPoolP
 	return poolName + "/" + name
 }
 
-func lastSegment(resource string) string {
-	if i := strings.LastIndex(resource, "/"); i >= 0 {
-		return resource[i+1:]
-	}
-	return resource
-}
+func lastSegment(resource string) string { return resource[strings.LastIndex(resource, "/")+1:] }
 
 func firstSubject(subjects []string) string {
 	if len(subjects) == 0 {

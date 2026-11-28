@@ -14,14 +14,8 @@ type Registry struct {
 // DefaultRegistry is the global provider registry.
 var DefaultRegistry = NewRegistry()
 
-// NewRegistry creates a new empty registry.
-func NewRegistry() *Registry {
-	return &Registry{
-		providers: make(map[Cloud]Provider),
-	}
-}
+func NewRegistry() *Registry { return &Registry{providers: make(map[Cloud]Provider)} }
 
-// Register adds a provider to the registry.
 func (r *Registry) Register(p Provider) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -35,7 +29,6 @@ func (r *Registry) Register(p Provider) error {
 	return nil
 }
 
-// Get retrieves a registered provider by name.
 func (r *Registry) Get(name Cloud) (Provider, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -47,7 +40,6 @@ func (r *Registry) Get(name Cloud) (Provider, error) {
 	return p, nil
 }
 
-// GetLifecycleProvider retrieves a provider that supports lifecycle operations.
 func (r *Registry) GetLifecycleProvider(name Cloud) (LifecycleProvider, error) {
 	p, err := r.Get(name)
 	if err != nil {
@@ -62,33 +54,8 @@ func (r *Registry) GetLifecycleProvider(name Cloud) (LifecycleProvider, error) {
 	return lp, nil
 }
 
-// List returns all registered provider names.
-func (r *Registry) List() []Cloud {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	names := make([]Cloud, 0, len(r.providers))
-	for name := range r.providers {
-		names = append(names, name)
-	}
-	return names
-}
-
-// Capabilities returns capabilities for a provider.
-func (r *Registry) Capabilities(name Cloud) ([]Capability, error) {
-	p, err := r.Get(name)
-	if err != nil {
-		return nil, err
-	}
-	return p.Capabilities(), nil
-}
-
-// Global convenience functions that use DefaultRegistry
-
 // Register adds a provider to the default registry.
-func Register(p Provider) error {
-	return DefaultRegistry.Register(p)
-}
+func Register(p Provider) error { return DefaultRegistry.Register(p) }
 
 // GetLifecycleProviderFromRegistry retrieves a lifecycle provider from the default registry.
 func GetLifecycleProviderFromRegistry(name Cloud) (LifecycleProvider, error) {
@@ -102,7 +69,6 @@ type ProviderInfo struct {
 	IsLifecycle  bool
 }
 
-// DescribeProviders returns detailed info about all registered providers.
 func DescribeProviders() []ProviderInfo {
 	registry := DefaultRegistry
 	registry.mu.RLock()

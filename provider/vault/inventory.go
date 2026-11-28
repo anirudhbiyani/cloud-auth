@@ -60,27 +60,18 @@ func (p *Provider) recordsForMount(ctx context.Context, path string) []core.Trus
 	names, err := p.client.ListRoleNames(ctx, path)
 	if err != nil {
 		// One unreadable mount must not abort the inventory, and it is recorded as a gap rather than skipped: a mount nobody can list is missing information, not an absence of trust.
-		return []core.TrustRecord{{
-			Cloud: core.Vault, Resource: "auth/" + path, Name: path, Issuer: issuer,
-			Liveness: core.LivenessResult{
-				State:  core.NamespaceUnknown,
-				Detail: fmt.Sprintf("could not list this mount's roles: %v", err),
-			},
-		}}
+		gap := core.GapRecord(core.Vault, "auth/"+path, path, fmt.Sprintf("could not list this mount's roles: %v", err))
+		gap.Issuer = issuer
+		return []core.TrustRecord{gap}
 	}
 
 	var records []core.TrustRecord
 	for _, name := range names {
 		role, err := p.client.ReadJWTRole(ctx, path, name)
 		if err != nil || role == nil {
-			records = append(records, core.TrustRecord{
-				Cloud: core.Vault, Resource: roleResource(path, name), Name: path + "/" + name,
-				Issuer: issuer,
-				Liveness: core.LivenessResult{
-					State:  core.NamespaceUnknown,
-					Detail: fmt.Sprintf("could not read this role: %v", err),
-				},
-			})
+			gap := core.GapRecord(core.Vault, roleResource(path, name), path+"/"+name, fmt.Sprintf("could not read this role: %v", err))
+			gap.Issuer = issuer
+			records = append(records, gap)
 			continue
 		}
 

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/internal/redact"
 )
 
 func TestScrubberRedactsRegisteredSecrets(t *testing.T) {
@@ -24,7 +25,7 @@ func TestScrubberRedactsRegisteredSecrets(t *testing.T) {
 			t.Errorf("Scrub kept %q: %s", secret, got)
 		}
 	}
-	if !strings.Contains(got, redactedMarker) {
+	if !strings.Contains(got, redact.Marker) {
 		t.Errorf("Scrub = %q, want a redaction marker", got)
 	}
 }

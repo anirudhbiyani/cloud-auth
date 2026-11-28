@@ -297,7 +297,7 @@ func TestNotFoundIsTypedNotTextual(t *testing.T) {
 func TestAttributeConditionValidatorCatchesARewrite(t *testing.T) {
 	const recorded = `assertion.sub == "system:serviceaccount:ns:a"`
 	wif := &recordingWIF{liveProvider: &WorkloadIdentityPoolProvider{AttributeCondition: recorded + ` || true`}}
-	v := &attributeConditionValidator{client: wif, name: "p", expected: recorded}
+	v := attributeConditionUnchanged(wif, "p", recorded)
 
 	if got := v.Validate(context.Background(), core.MechanismRef{}); got.Status != core.CheckStatusFailed {
 		t.Errorf("status = %s, want failed for a widened condition", got.Status)

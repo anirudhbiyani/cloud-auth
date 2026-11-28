@@ -123,11 +123,8 @@ func isS3NotFound(err error) bool {
 
 // isS3PreconditionFailed reports whether a conditional write lost.
 func isS3PreconditionFailed(err error) bool {
-	switch s3StatusCode(err) {
-	case http.StatusPreconditionFailed, http.StatusConflict:
-		return true
-	}
-	return false
+	status := s3StatusCode(err)
+	return status == http.StatusPreconditionFailed || status == http.StatusConflict
 }
 
 // s3StatusCode digs the HTTP status out of a smithy error.

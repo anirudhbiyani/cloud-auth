@@ -13,32 +13,21 @@ import (
 type DefaultManager struct {
 	registry   *Registry
 	stateStore StateStore
-	validators *ValidatorRegistry
 }
 
 // ManagerOption configures the DefaultManager.
 type ManagerOption func(*DefaultManager)
 
-// WithRegistry sets the provider registry.
-func WithRegistry(r *Registry) ManagerOption {
-	return func(m *DefaultManager) {
-		m.registry = r
-	}
-}
+func WithRegistry(r *Registry) ManagerOption { return func(m *DefaultManager) { m.registry = r } }
 
-// WithStateStore sets the state store.
 func WithStateStore(s StateStore) ManagerOption {
-	return func(m *DefaultManager) {
-		m.stateStore = s
-	}
+	return func(m *DefaultManager) { m.stateStore = s }
 }
 
-// NewManager creates a new DefaultManager with the given options.
 func NewManager(opts ...ManagerOption) *DefaultManager {
 	m := &DefaultManager{
 		registry:   DefaultRegistry,
 		stateStore: NewMemoryStateStore(),
-		validators: DefaultValidators,
 	}
 
 	for _, opt := range opts {
@@ -60,13 +49,11 @@ func (m *DefaultManager) Setup(ctx context.Context, spec MechanismSpec, opts Set
 		return nil, err
 	}
 
-	// Delegate to provider
 	outputs, err := provider.Setup(ctx, spec, opts)
 	if err != nil {
 		return nil, err
 	}
 
-	// Store reference in state store (unless dry-run).
 	if !opts.DryRun {
 		// A provider with deterministic IDs returns the same ID on a re-run, where it finds everything in place and so reports having created nothing. Saving that as-is would overwrite the first run's record and orphan what it created; ownership once recorded is kept.
 		if prev, err := m.stateStore.Get(ctx, outputs.Ref.ID); err == nil && prev != nil {
@@ -93,33 +80,14 @@ func (m *DefaultManager) Setup(ctx context.Context, spec MechanismSpec, opts Set
 
 // Validate runs the registered and provider checks against a mechanism.
 func (m *DefaultManager) Validate(ctx context.Context, ref MechanismRef, opts ValidateOptions) (*ValidationReport, error) {
-	validators := m.validators.GetForType(ref.Type)
-
-	if len(opts.CheckIDs) > 0 {
-		checkSet := make(map[string]bool)
-		for _, id := range opts.CheckIDs {
-			checkSet[id] = true
-		}
-
-		filtered := make([]Validator, 0)
-		for _, v := range validators {
-			if checkSet[v.ID()] {
-				filtered = append(filtered, v)
-			}
-		}
-		validators = filtered
-	}
-
 	if opts.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
 		defer cancel()
 	}
 
-	// Run any registry-registered validators.
-	report := RunValidation(ctx, ref, validators)
+	report := RunValidation(ctx, ref, nil)
 
-	// Delegate to the provider as well.
 	provider, err := m.registry.GetLifecycleProvider(ref.Provider)
 	if err == nil && provider != nil {
 		if pr, perr := provider.Validate(ctx, ref, opts); perr != nil {
@@ -140,10 +108,9 @@ func (m *DefaultManager) Validate(ctx context.Context, ref MechanismRef, opts Va
 	return report, nil
 }
 
-// summarize recomputes the counts after merging provider checks in.
+// summarize counts the checks by outcome.
 func summarize(checks []ValidationCheck) ValidationSummary {
-	var s ValidationSummary
-	s.TotalChecks = len(checks)
+	s := ValidationSummary{TotalChecks: len(checks), IsValid: (&ValidationReport{Checks: checks}).IsValid()}
 	for _, c := range checks {
 		switch c.Status {
 		case CheckStatusPassed:
@@ -154,24 +121,15 @@ func summarize(checks []ValidationCheck) ValidationSummary {
 			s.SkippedChecks++
 		}
 	}
-	s.IsValid = true
-	for _, c := range checks {
-		if c.Status == CheckStatusFailed && c.Severity.Rank() >= SeverityError.Rank() {
-			s.IsValid = false
-			break
-		}
-	}
 	return s
 }
 
 // Delete removes a mechanism and its state record.
 func (m *DefaultManager) Delete(ctx context.Context, ref MechanismRef, opts DeleteOptions) error {
-	// Check ownership if OwnedOnly is set (default behavior)
 	if opts.OwnedOnly || (!opts.Force && !opts.OwnedOnly) {
 		storedRef, err := m.stateStore.Get(ctx, ref.ID)
 		if err != nil {
 			if IsCategory(err, ErrCategoryNotFound) {
-				// Not in our state store - check if Force is set
 				if !opts.Force {
 					return ErrPermission("mechanism not owned by cloud-auth; use Force to override").
 						WithResource("mechanism", ref.ID)
@@ -193,7 +151,6 @@ func (m *DefaultManager) Delete(ctx context.Context, ref MechanismRef, opts Dele
 		return err
 	}
 
-	// If confirmation callback is set, build plan and ask for confirmation
 	if opts.Confirm != nil && !opts.DryRun {
 		plan := Plan{
 			Actions: []PlannedAction{
@@ -213,12 +170,10 @@ func (m *DefaultManager) Delete(ctx context.Context, ref MechanismRef, opts Dele
 		}
 	}
 
-	// Delegate to provider
 	if err := provider.Delete(ctx, ref, opts); err != nil {
 		return err
 	}
 
-	// Remove from state store.
 	if !opts.DryRun {
 		if err := m.stateStore.Delete(ctx, ref.ID); err != nil {
 			return fmt.Errorf("resources deleted, but the state record for %s could not be "+
@@ -229,7 +184,6 @@ func (m *DefaultManager) Delete(ctx context.Context, ref MechanismRef, opts Dele
 	return nil
 }
 
-// List returns the recorded mechanisms.
 func (m *DefaultManager) List(ctx context.Context, filter ListFilter) ([]MechanismRef, error) {
 	return m.stateStore.List(ctx, filter)
 }
@@ -251,8 +205,6 @@ func CreateMechanismRef(mechType MechanismType, provider Cloud, resourceIDs map[
 		Version:     1,
 	}
 }
-
-// Top-level convenience functions
 
 // Setup creates a mechanism using the default manager.
 func Setup(ctx context.Context, spec MechanismSpec, opts ...SetupOptions) (*Outputs, error) {

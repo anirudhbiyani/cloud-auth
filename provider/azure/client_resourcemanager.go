@@ -2,6 +2,7 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -38,6 +39,25 @@ func (i *wireIdentity) toDomain(resourceGroup string) *ManagedIdentity {
 		ClientID:      i.Properties.ClientID,
 		TenantID:      i.Properties.TenantID,
 		ResourceGroup: resourceGroup,
+	}
+}
+
+// armFIC is the ARM shape of a federated identity credential: nested under "properties", where Graph's is flat.
+type armFIC struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Properties struct {
+		Issuer    string   `json:"issuer"`
+		Subject   string   `json:"subject"`
+		Audiences []string `json:"audiences"`
+	} `json:"properties"`
+}
+
+func (f *armFIC) toDomain() *FederatedIdentityCredential {
+	return &FederatedIdentityCredential{
+		ID: f.ID, Name: f.Name,
+		Issuer: f.Properties.Issuer, Subject: f.Properties.Subject,
+		Audiences: f.Properties.Audiences,
 	}
 }
 
@@ -80,23 +100,11 @@ func (c *restClient) GetManagedIdentityFederatedCredential(ctx context.Context, 
 		c.armURL, identityResourceID(subscriptionID, resourceGroup, identityName),
 		url.PathEscape(credentialName), armIdentityAPIVersion)
 
-	var out struct {
-		ID         string `json:"id"`
-		Name       string `json:"name"`
-		Properties struct {
-			Issuer    string   `json:"issuer"`
-			Subject   string   `json:"subject"`
-			Audiences []string `json:"audiences"`
-		} `json:"properties"`
-	}
+	var out armFIC
 	if err := c.do(ctx, http.MethodGet, endpoint, armScope, nil, &out, credentialName); err != nil {
 		return nil, err
 	}
-	return &FederatedIdentityCredential{
-		ID: out.ID, Name: out.Name,
-		Issuer: out.Properties.Issuer, Subject: out.Properties.Subject,
-		Audiences: out.Properties.Audiences,
-	}, nil
+	return out.toDomain(), nil
 }
 
 // CreateManagedIdentityFederatedCredential adds a credential to an identity.
@@ -105,11 +113,11 @@ func (c *restClient) CreateManagedIdentityFederatedCredential(ctx context.Contex
 		return nil, err
 	}
 
-	existing, err := c.listManagedIdentityFederatedCredentials(ctx, subscriptionID, resourceGroup, identityName)
+	existing, err := c.ListManagedIdentityFederatedCredentials(ctx, subscriptionID, resourceGroup, identityName)
 	if err != nil {
 		return nil, fmt.Errorf("azure: counting existing federated credentials: %w", err)
 	}
-	if err := checkFICCapacity(existing, identityName); err != nil {
+	if err := checkFICCapacity(len(existing), identityName); err != nil {
 		return nil, err
 	}
 
@@ -125,11 +133,8 @@ func (c *restClient) CreateManagedIdentityFederatedCredential(ctx context.Contex
 			"audiences": cred.Audiences,
 		},
 	}
-	var out struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
-	if err := c.putFICPaced(ctx, endpoint, body, &out, cred.Name); err != nil {
+	var out armFIC
+	if err := c.doPaced(ctx, http.MethodPut, endpoint, armScope, body, &out, cred.Name); err != nil {
 		return nil, err
 	}
 	return &FederatedIdentityCredential{
@@ -144,38 +149,6 @@ func (c *restClient) DeleteManagedIdentityFederatedCredential(ctx context.Contex
 		c.armURL, identityResourceID(subscriptionID, resourceGroup, identityName),
 		url.PathEscape(credentialName), armIdentityAPIVersion)
 	return c.do(ctx, http.MethodDelete, endpoint, armScope, nil, nil, credentialName)
-}
-
-// listManagedIdentityFederatedCredentials counts the credentials on an identity.
-func (c *restClient) listManagedIdentityFederatedCredentials(ctx context.Context, subscriptionID, resourceGroup, identityName string) (int, error) {
-	endpoint := fmt.Sprintf("%s%s/federatedIdentityCredentials?api-version=%s",
-		c.armURL, identityResourceID(subscriptionID, resourceGroup, identityName), armIdentityAPIVersion)
-	var page struct {
-		Value []struct {
-			Name string `json:"name"`
-		} `json:"value"`
-	}
-	if err := c.do(ctx, http.MethodGet, endpoint, armScope, nil, &page, identityName); err != nil {
-		return 0, err
-	}
-	return len(page.Value), nil
-}
-
-// putFICPaced is createFICPaced for ARM, which uses PUT with a nested body.
-func (c *restClient) putFICPaced(ctx context.Context, endpoint string, body, out any, name string) error {
-	c.ficMu.Lock()
-	defer c.ficMu.Unlock()
-
-	if !c.lastFIC.IsZero() {
-		if wait := c.ficInterval - c.now().Sub(c.lastFIC); wait > 0 {
-			if err := c.sleep(ctx, wait); err != nil {
-				return err
-			}
-		}
-	}
-	err := c.do(ctx, http.MethodPut, endpoint, armScope, body, out, name)
-	c.lastFIC = c.now()
-	return err
 }
 
 // CreateRoleAssignment grants a role at a scope.
@@ -198,7 +171,7 @@ func (c *restClient) CreateRoleAssignment(ctx context.Context, scope, roleDefini
 
 	// A 409 here means the grant already exists.
 	var apiErr *apiError
-	if asAPIError(err, &apiErr) && apiErr.Conflict() {
+	if errors.As(err, &apiErr) && apiErr.Conflict() {
 		return nil
 	}
 	return err
@@ -246,12 +219,7 @@ func (c *restClient) ListRoleAssignments(ctx context.Context, scope, principalID
 }
 
 // trimLeadingSlash normalizes an ARM scope so it can be joined to the base URL without producing a double slash, which ARM answers with a confusing 400.
-func trimLeadingSlash(scope string) string {
-	for len(scope) > 0 && scope[0] == '/' {
-		scope = scope[1:]
-	}
-	return scope
-}
+func trimLeadingSlash(scope string) string { return strings.TrimLeft(scope, "/") }
 
 // ListManagedIdentities enumerates the user-assigned identities in a subscription.
 func (c *restClient) ListManagedIdentities(ctx context.Context, subscriptionID string) ([]*ManagedIdentity, error) {
@@ -293,27 +261,15 @@ func (c *restClient) ListManagedIdentityFederatedCredentials(ctx context.Context
 		armIdentityAPIVersion)
 
 	var page struct {
-		Value []struct {
-			ID         string `json:"id"`
-			Name       string `json:"name"`
-			Properties struct {
-				Issuer    string   `json:"issuer"`
-				Subject   string   `json:"subject"`
-				Audiences []string `json:"audiences"`
-			} `json:"properties"`
-		} `json:"value"`
+		Value []armFIC `json:"value"`
 	}
 	if err := c.do(ctx, http.MethodGet, endpoint, armScope, nil, &page, identityName); err != nil {
 		return nil, err
 	}
 
 	out := make([]*FederatedIdentityCredential, 0, len(page.Value))
-	for _, c := range page.Value {
-		out = append(out, &FederatedIdentityCredential{
-			ID: c.ID, Name: c.Name,
-			Issuer: c.Properties.Issuer, Subject: c.Properties.Subject,
-			Audiences: c.Properties.Audiences,
-		})
+	for i := range page.Value {
+		out = append(out, page.Value[i].toDomain())
 	}
 	return out, nil
 }

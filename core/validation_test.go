@@ -77,8 +77,8 @@ func TestIsCompleteIgnoresLowSeveritySkips(t *testing.T) {
 // The stubs are honest (Skipped, not Passed) but must say so loudly enough that a caller can act on it.
 func TestStubbedValidatorsAreSkippedWithRemediation(t *testing.T) {
 	for _, v := range []Validator{
-		NewTrustPolicyMatchValidator("iss", "aud", "sub"),
-		NewPermissionsValidator([]string{"s3:GetObject"}),
+		NewTrustPolicyMatchValidator("iss", "aud", "sub", nil),
+		NewPermissionsValidator([]string{"s3:GetObject"}, nil),
 	} {
 		got := v.Validate(context.Background(), MechanismRef{ID: "r"})
 		if got.Status != CheckStatusSkipped {
@@ -182,7 +182,7 @@ func TestTrustPolicyMatchAgainstLivePolicy(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			v := NewTrustPolicyMatchValidator(iss, aud, sub,
-				WithTrustPolicySource(&fakeTrustSource{tp: tc.live}))
+				&fakeTrustSource{tp: tc.live})
 			got := v.Validate(context.Background(), MechanismRef{ID: "r"})
 			if got.Status != tc.want {
 				t.Fatalf("status = %s, want %s (message=%q)", got.Status, tc.want, got.Message)
@@ -196,7 +196,7 @@ func TestTrustPolicyMatchAgainstLivePolicy(t *testing.T) {
 
 func TestTrustPolicyFetchErrorFails(t *testing.T) {
 	v := NewTrustPolicyMatchValidator("i", "a", "s",
-		WithTrustPolicySource(&fakeTrustSource{err: errors.New("access denied")}))
+		&fakeTrustSource{err: errors.New("access denied")})
 	got := v.Validate(context.Background(), MechanismRef{ID: "r"})
 	if got.Status != CheckStatusFailed {
 		t.Errorf("status = %s, want failed when the policy cannot be read", got.Status)
@@ -208,7 +208,7 @@ func TestPermissionsAgainstGrantedPolicies(t *testing.T) {
 
 	t.Run("all present passes", func(t *testing.T) {
 		v := NewPermissionsValidator(required,
-			WithGrantedPolicySource(&fakeGrantSource{policies: append([]string{"extra"}, required...)}))
+			&fakeGrantSource{policies: append([]string{"extra"}, required...)})
 		got := v.Validate(context.Background(), MechanismRef{ID: "r"})
 		if got.Status != CheckStatusPassed {
 			t.Errorf("status = %s, want passed (message=%q)", got.Status, got.Message)
@@ -217,7 +217,7 @@ func TestPermissionsAgainstGrantedPolicies(t *testing.T) {
 
 	t.Run("missing one fails and names it", func(t *testing.T) {
 		v := NewPermissionsValidator(required,
-			WithGrantedPolicySource(&fakeGrantSource{policies: required[:1]}))
+			&fakeGrantSource{policies: required[:1]})
 		got := v.Validate(context.Background(), MechanismRef{ID: "r"})
 		if got.Status != CheckStatusFailed {
 			t.Fatalf("status = %s, want failed", got.Status)
@@ -231,8 +231,8 @@ func TestPermissionsAgainstGrantedPolicies(t *testing.T) {
 // Without a source both remain honestly skipped — the pre-existing behaviour.
 func TestValidatorsSkipWithoutSource(t *testing.T) {
 	for _, v := range []Validator{
-		NewTrustPolicyMatchValidator("i", "a", "s"),
-		NewPermissionsValidator([]string{"p"}),
+		NewTrustPolicyMatchValidator("i", "a", "s", nil),
+		NewPermissionsValidator([]string{"p"}, nil),
 	} {
 		if got := v.Validate(context.Background(), MechanismRef{ID: "r"}); got.Status != CheckStatusSkipped {
 			t.Errorf("%s: status = %s, want skipped without a source", v.ID(), got.Status)
@@ -269,7 +269,7 @@ func TestTrustPolicyReportsCaseOnlyMismatchExplicitly(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			v := NewTrustPolicyMatchValidator(tc.expIss, tc.expAud, tc.expSub,
-				WithTrustPolicySource(&fakeTrustSource{tp: tc.live}))
+				&fakeTrustSource{tp: tc.live})
 			got := v.Validate(context.Background(), MechanismRef{ID: "r"})
 			if got.Status != CheckStatusFailed {
 				t.Fatalf("status = %s, want failed", got.Status)
@@ -296,7 +296,7 @@ func TestTrustPolicyFailsWhenNoSubjectConditionExists(t *testing.T) {
 	}
 	v := NewTrustPolicyMatchValidator(
 		"https://token.actions.githubusercontent.com", "sts.amazonaws.com", "",
-		WithTrustPolicySource(stubTrustPolicy{live}))
+		stubTrustPolicy{live})
 
 	c := v.Validate(context.Background(), MechanismRef{})
 	if c.Status != CheckStatusFailed {
@@ -324,7 +324,7 @@ func TestTrustPolicyFailsWhenWidenedByAnExtraStatement(t *testing.T) {
 		"https://token.actions.githubusercontent.com",
 		"sts.amazonaws.com",
 		"repo:myorg/myrepo:ref:refs/heads/main",
-		WithTrustPolicySource(stubTrustPolicy{live}))
+		stubTrustPolicy{live})
 
 	c := v.Validate(context.Background(), MechanismRef{})
 	if c.Status != CheckStatusFailed {
@@ -348,7 +348,7 @@ func TestTrustPolicyStillPassesWhenExactlyAsConfigured(t *testing.T) {
 		"https://token.actions.githubusercontent.com",
 		"sts.amazonaws.com",
 		"repo:myorg/myrepo:ref:refs/heads/main",
-		WithTrustPolicySource(stubTrustPolicy{live}))
+		stubTrustPolicy{live})
 
 	if c := v.Validate(context.Background(), MechanismRef{}); c.Status != CheckStatusPassed {
 		t.Fatalf("status = %s, want passed; message = %q", c.Status, c.Message)

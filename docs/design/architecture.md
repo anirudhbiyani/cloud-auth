@@ -33,7 +33,7 @@ cloud-auth/
 ├── adapters/                  # Runtime: SDK-native credential adapters
 ├── broker/                    # Runtime: detect→mint→exchange orchestrator
 ├── config/                    # Runtime: declarative federation config + JSON Schema
-├── internal/                  # cli, imds, jwt, k8stoken, cache, audit, httpx, redact, statetest, apidoc
+├── internal/                  # cli, imds, jwt, audit, httpx, redact, apidoc
 ├── test/                      # Cloud integration harness (OpenTofu) + build-tagged tests
 ├── docs/                      # MkDocs site; design/ holds baseline + decisions; internal/ is planning history
 └── examples/                  # Example spec files

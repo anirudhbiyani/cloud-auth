@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
-	"github.com/anirudhbiyani/cloud-auth/internal/statetest"
 	"github.com/anirudhbiyani/cloud-auth/state"
 )
 
@@ -73,7 +72,7 @@ func versionTag(n int) string { return `"v` + strconv.Itoa(n) + `"` }
 
 // The acceptance criterion: the remote backend passes the same suite as the file store.
 func TestRemoteStoreConformance(t *testing.T) {
-	statetest.Run(t, func(t *testing.T) (core.StateStore, core.StateStore) {
+	runConformance(t, func(t *testing.T) (core.StateStore, core.StateStore) {
 		objects := &fakeObjects{}
 		// Two Stores over ONE object: two processes sharing a bucket.
 		return state.New(objects, state.WithMaxAttempts(64)),
@@ -229,7 +228,7 @@ func TestFileStoreConformance(t *testing.T) {
 			"FileStateStore does not serialize concurrent processes here")
 	}
 
-	statetest.Run(t, func(t *testing.T) (core.StateStore, core.StateStore) {
+	runConformance(t, func(t *testing.T) (core.StateStore, core.StateStore) {
 		path := filepath.Join(t.TempDir(), "state.json")
 		a, err := core.NewFileStateStore(path)
 		if err != nil {

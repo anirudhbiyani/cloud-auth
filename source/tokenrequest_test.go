@@ -1,4 +1,4 @@
-package k8stoken
+package source
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestMintPostsTokenRequest(t *testing.T) {
+func TestTokenRequestMintPostsTokenRequest(t *testing.T) {
 	var gotAuth, gotBody, gotPath, gotMethod string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
@@ -23,12 +23,7 @@ func TestMintPostsTokenRequest(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(
-		WithBaseURL(srv.URL),
-		WithHTTPClient(srv.Client()),
-		WithBearerToken("pod-sa-token"),
-		WithServiceAccount("ns1", "sa1"),
-	)
+	c := &tokenRequestClient{baseURL: srv.URL, httpClient: srv.Client(), bearerToken: "pod-sa-token", namespace: "ns1", serviceAcct: "sa1"}
 	tok, err := c.Mint(context.Background(), "https://target.example/aud")
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
@@ -71,15 +66,14 @@ func TestMintPostsTokenRequest(t *testing.T) {
 	}
 }
 
-func TestMintErrorsOnNon2xx(t *testing.T) {
+func TestTokenRequestMintErrorsOnNon2xx(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
 		w.Write([]byte("forbidden"))
 	}))
 	defer srv.Close()
 
-	c := New(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()),
-		WithBearerToken("t"), WithServiceAccount("ns", "sa"))
+	c := &tokenRequestClient{baseURL: srv.URL, httpClient: srv.Client(), bearerToken: "t", namespace: "ns", serviceAcct: "sa"}
 	_, err := c.Mint(context.Background(), "aud")
 	if err == nil {
 		t.Fatal("expected error on 403, got nil")
@@ -89,8 +83,8 @@ func TestMintErrorsOnNon2xx(t *testing.T) {
 	}
 }
 
-func TestMintRequiresConfig(t *testing.T) {
-	c := New() // no base url / sa
+func TestTokenRequestMintRequiresConfig(t *testing.T) {
+	c := &tokenRequestClient{} // no base url / sa
 	if _, err := c.Mint(context.Background(), "aud"); err == nil {
 		t.Fatal("expected error when unconfigured (not in-cluster)")
 	}

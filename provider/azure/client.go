@@ -1,14 +1,12 @@
 package azure
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -131,7 +129,7 @@ func NewClients(_ context.Context, opts ...ClientOption) (*Clients, error) {
 		armURL:      armEndpoint,
 		ficInterval: ficCreateInterval,
 		now:         time.Now,
-		sleep:       sleepCtx,
+		sleep:       httpx.Sleep,
 	}
 	for _, o := range opts {
 		o(c)
@@ -147,22 +145,6 @@ func NewClients(_ context.Context, opts ...ClientOption) (*Clients, error) {
 	return &Clients{Graph: c, ARM: c}, nil
 }
 
-// sleepCtx waits for d, or until ctx is done.
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return nil
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
-}
-
-// do performs one authenticated JSON call against Graph or ARM.
 // maxPages bounds every paged listing.
 const maxPages = 1000
 
@@ -182,61 +164,34 @@ func nextPage(current, next string, page int) (string, error) {
 	return next, nil
 }
 
+// do performs one authenticated JSON call against Graph or ARM. A transport error names scheme, host and path only: the query carries operator-supplied resource ids.
 func (c *restClient) do(ctx context.Context, method, endpoint, scope string, body, out any, resource string) error {
-	var reader io.Reader
-	if body != nil {
-		encoded, err := json.Marshal(body)
+	return httpx.DoJSON(ctx, c.http, "azure", method, endpoint, httpx.RedactedPath(endpoint), func(req *http.Request) error {
+		tok, err := c.credential.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{scope}})
 		if err != nil {
-			return fmt.Errorf("azure: encoding request: %w", err)
+			return fmt.Errorf("azure: obtaining an access token for %s: %w", scope, err)
 		}
-		reader = bytes.NewReader(encoded)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
-	if err != nil {
-		return fmt.Errorf("azure: building request: %w", err)
-	}
-
-	tok, err := c.credential.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{scope}})
-	if err != nil {
-		return fmt.Errorf("azure: obtaining an access token for %s: %w", scope, err)
-	}
-	req.Header.Set("Authorization", "Bearer "+tok.Token)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("azure: %s %s: %w", method, redactedPath(endpoint), err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return fmt.Errorf("azure: reading response: %w", err)
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return parseAPIError(resp.StatusCode, raw, resource)
-	}
-	if out == nil || len(raw) == 0 {
+		req.Header.Set("Authorization", "Bearer "+tok.Token)
+		req.Header.Set("Accept", "application/json")
 		return nil
-	}
-	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("azure: decoding response: %w", err)
-	}
-	return nil
+	}, body, out, func(status int, raw []byte) error { return parseAPIError(status, raw, resource) })
 }
 
-// redactedPath keeps scheme, host and path and drops the query.
-func redactedPath(endpoint string) string {
-	u, err := url.Parse(endpoint)
-	if err != nil {
-		return "(unparseable url)"
+// doPaced is do for a federated-credential create, serialized and paced: Azure rejects creations on one identity that arrive too close together.
+func (c *restClient) doPaced(ctx context.Context, method, endpoint, scope string, body, out any, name string) error {
+	c.ficMu.Lock()
+	defer c.ficMu.Unlock()
+
+	if !c.lastFIC.IsZero() {
+		if wait := c.ficInterval - c.now().Sub(c.lastFIC); wait > 0 {
+			if err := c.sleep(ctx, wait); err != nil {
+				return err
+			}
+		}
 	}
-	return u.Scheme + "://" + u.Host + u.Path
+	err := c.do(ctx, method, endpoint, scope, body, out, name)
+	c.lastFIC = c.now()
+	return err
 }
 
 // parseAPIError decodes the two error envelopes Azure uses.
@@ -276,22 +231,13 @@ func parseAPIError(status int, raw []byte, resource string) error {
 	return e
 }
 
+// aadstsRE matches the first "AADSTS" and whatever digits follow it.
+var aadstsRE = regexp.MustCompile(`AADSTS[0-9]*`)
+
 // extractAADSTS pulls the AADSTSnnnnn identifier out of an Entra description.
 func extractAADSTS(description string) string {
-	i := strings.Index(description, "AADSTS")
-	if i < 0 {
-		return ""
+	if m := aadstsRE.FindString(description); len(m) > len("AADSTS") {
+		return m
 	}
-	rest := description[i:]
-	end := len("AADSTS")
-	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
-		end++
-	}
-	if end == len("AADSTS") {
-		return ""
-	}
-	return rest[:end]
+	return ""
 }
-
-// asAPIError unwraps err into an *apiError if present.
-func asAPIError(err error, target **apiError) bool { return errors.As(err, target) }

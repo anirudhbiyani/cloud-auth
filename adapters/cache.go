@@ -1,5 +1,4 @@
-// Package cache provides an in-memory credential cache with proactive, pre-expiry refresh.
-package cache
+package adapters
 
 import (
 	"context"
@@ -10,9 +9,6 @@ import (
 
 	"github.com/anirudhbiyani/cloud-auth/core"
 )
-
-// FetchFunc obtains fresh credentials (typically a Target Exchanger call).
-type FetchFunc func(ctx context.Context) (*core.Credentials, error)
 
 const (
 	// defaultBuffer is how long before expiry a refresh is started.
@@ -25,9 +21,9 @@ const (
 	defaultFetchTimeout = 30 * time.Second
 )
 
-// Cache memoizes credentials and refreshes them before they expire.
-type Cache struct {
-	fetch        FetchFunc
+// credCache is the in-memory credential cache behind every adapter: it memoizes credentials and refreshes them before they expire.
+type credCache struct {
+	fetch        func(ctx context.Context) (*core.Credentials, error) // obtains fresh credentials
 	buffer       time.Duration
 	jitter       time.Duration
 	errorTTL     time.Duration
@@ -43,24 +39,24 @@ type Cache struct {
 	skew time.Duration
 }
 
-// Option configures a Cache.
-type Option func(*Cache)
+// Option configures an adapter.
+type Option func(*credCache)
 
-// WithClock sets the clock (defaults to the system clock).
-func WithClock(c core.Clock) Option { return func(x *Cache) { x.clock = c } }
+// WithClock sets the clock used for cache expiry (defaults to system clock).
+func WithClock(c core.Clock) Option { return func(x *credCache) { x.clock = c } }
 
-// WithBuffer sets how long before expiry credentials are proactively refreshed.
-func WithBuffer(d time.Duration) Option { return func(x *Cache) { x.buffer = d } }
+// WithBuffer sets the pre-expiry refresh buffer.
+func WithBuffer(d time.Duration) Option { return func(x *credCache) { x.buffer = d } }
 
-// WithJitter sets how much the refresh buffer varies between refreshes.
-func WithJitter(d time.Duration) Option { return func(x *Cache) { x.jitter = d } }
+// withJitter sets how much the refresh buffer varies between refreshes.
+func withJitter(d time.Duration) Option { return func(x *credCache) { x.jitter = d } }
 
-// WithErrorTTL sets how long a fetch failure is remembered before another attempt is made.
-func WithErrorTTL(d time.Duration) Option { return func(x *Cache) { x.errorTTL = d } }
+// withErrorTTL sets how long a fetch failure is remembered before another attempt is made.
+func withErrorTTL(d time.Duration) Option { return func(x *credCache) { x.errorTTL = d } }
 
-// New builds a Cache around fetch.
-func New(fetch FetchFunc, opts ...Option) *Cache {
-	c := &Cache{
+// newCredCache builds a cache around fetch.
+func newCredCache(fetch func(context.Context) (*core.Credentials, error), opts ...Option) *credCache {
+	c := &credCache{
 		fetch:        fetch,
 		buffer:       defaultBuffer,
 		jitter:       defaultJitter,
@@ -75,7 +71,7 @@ func New(fetch FetchFunc, opts ...Option) *Cache {
 }
 
 // Get returns cached credentials, refreshing them if absent or expired, and starting a background refresh if they are within the refresh buffer.
-func (c *Cache) Get(ctx context.Context) (*core.Credentials, error) {
+func (c *credCache) Get(ctx context.Context) (*core.Credentials, error) {
 	c.mu.Lock()
 	now := c.clock.Now()
 
@@ -124,7 +120,7 @@ func (c *Cache) Get(ctx context.Context) (*core.Credentials, error) {
 }
 
 // serveLocked returns a copy of the cached credentials if they are usable, or nil.
-func (c *Cache) serveLocked(now time.Time) *core.Credentials {
+func (c *credCache) serveLocked(now time.Time) *core.Credentials {
 	if c.cached == nil || c.cached.Expired(now, 0) {
 		return nil
 	}
@@ -133,7 +129,7 @@ func (c *Cache) serveLocked(now time.Time) *core.Credentials {
 }
 
 // Invalidate drops the cached credentials.
-func (c *Cache) Invalidate() {
+func (c *credCache) Invalidate() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.cached = nil
@@ -142,7 +138,7 @@ func (c *Cache) Invalidate() {
 }
 
 // startRefreshLocked begins one refresh and returns the channel that closes when it finishes.
-func (c *Cache) startRefreshLocked() chan struct{} {
+func (c *credCache) startRefreshLocked() chan struct{} {
 	done := make(chan struct{})
 	c.inflight = done
 
@@ -177,7 +173,7 @@ func (c *Cache) startRefreshLocked() chan struct{} {
 }
 
 // drawJitter returns a random offset in [0, jitter) added to the refresh buffer, so instances that started together do not refresh together.
-func (c *Cache) drawJitter() time.Duration {
+func (c *credCache) drawJitter() time.Duration {
 	if c.jitter <= 0 {
 		return 0
 	}
@@ -185,7 +181,7 @@ func (c *Cache) drawJitter() time.Duration {
 }
 
 // storeErrLocked records a failure for the negative-cache window.
-func (c *Cache) storeErrLocked(err error, now time.Time) {
+func (c *credCache) storeErrLocked(err error, now time.Time) {
 	c.lastErr = err
 	c.errUntil = now.Add(c.errorTTL)
 }

@@ -1,6 +1,7 @@
 package source
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -197,13 +198,9 @@ func (a *AWS) webIdentityAPI(ctx context.Context) (webIdentityTokenAPI, error) {
 		return a.stsAPI, nil
 	}
 	a.outbound.once.Do(func() {
-		region := a.region
 		if a.creds != nil {
 			// Caller-supplied identity: do not load the ambient chain at all, or a host with no ambient credentials would fail before using the ones it was handed.
-			if region == "" {
-				region = defaultSigningRegion
-			}
-			a.outbound.api = sts.NewFromConfig(aws.Config{Region: region, Credentials: a.creds})
+			a.outbound.api = sts.NewFromConfig(aws.Config{Region: cmp.Or(a.region, defaultSigningRegion), Credentials: a.creds})
 			return
 		}
 		cfg, err := a.ambientConfig(ctx)
@@ -211,12 +208,7 @@ func (a *AWS) webIdentityAPI(ctx context.Context) (webIdentityTokenAPI, error) {
 			a.outbound.err = fmt.Errorf("aws: loading config: %w", err)
 			return
 		}
-		if region == "" {
-			region = cfg.Region
-		}
-		if region == "" {
-			region = defaultSigningRegion
-		}
+		region := cmp.Or(a.region, cfg.Region, defaultSigningRegion)
 		a.outbound.api = sts.NewFromConfig(cfg, func(o *sts.Options) { o.Region = region })
 	})
 	return a.outbound.api, a.outbound.err

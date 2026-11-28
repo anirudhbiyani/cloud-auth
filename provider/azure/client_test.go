@@ -17,6 +17,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
 )
 
 // A fake Azure speaking the documented Graph, ARM and Entra wire shapes.
@@ -540,7 +541,7 @@ func TestRedactedPath(t *testing.T) {
 		{"https://management.azure.com/subs/x?api-version=1", "https://management.azure.com/subs/x"},
 		{"://nope", "(unparseable url)"},
 	} {
-		if got := redactedPath(tc.in); got != tc.want {
+		if got := httpx.RedactedPath(tc.in); got != tc.want {
 			t.Errorf("redactedPath(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}

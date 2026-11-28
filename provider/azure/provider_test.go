@@ -47,10 +47,7 @@ func TestAppExistsValidator(t *testing.T) {
 	ref := core.MechanismRef{ID: "r"}
 
 	t.Run("present", func(t *testing.T) {
-		v := &appExistsValidator{
-			client: validatorGraph{app: &Application{ID: "app-1", DisplayName: "deploy"}},
-			appID:  "app-1",
-		}
+		v := appExists(validatorGraph{app: &Application{ID: "app-1", DisplayName: "deploy"}}, "app-1")
 		check := v.Validate(context.Background(), ref)
 		if check.Status != core.CheckStatusPassed {
 			t.Errorf("status = %v, want passed", check.Status)
@@ -61,10 +58,7 @@ func TestAppExistsValidator(t *testing.T) {
 	})
 
 	t.Run("absent", func(t *testing.T) {
-		v := &appExistsValidator{
-			client: validatorGraph{appErr: errors.New("Request_ResourceNotFound")},
-			appID:  "app-1",
-		}
+		v := appExists(validatorGraph{appErr: errors.New("Request_ResourceNotFound")}, "app-1")
 		check := v.Validate(context.Background(), ref)
 		if check.Status != core.CheckStatusFailed {
 			t.Fatalf("status = %v, want failed", check.Status)
@@ -87,13 +81,10 @@ func TestFederatedCredentialExistsValidator(t *testing.T) {
 	ref := core.MechanismRef{ID: "r"}
 
 	t.Run("present records the trust it found", func(t *testing.T) {
-		v := &federatedCredentialExistsValidator{
-			client: validatorGraph{cred: &FederatedIdentityCredential{
-				Name: "gh", Issuer: "https://token.actions.githubusercontent.com",
-				Subject: "repo:myorg/myrepo:ref:refs/heads/main",
-			}},
-			appID: "app-1", credID: "cred-1",
-		}
+		v := federatedCredentialExists(validatorGraph{cred: &FederatedIdentityCredential{
+			Name: "gh", Issuer: "https://token.actions.githubusercontent.com",
+			Subject: "repo:myorg/myrepo:ref:refs/heads/main",
+		}}, "app-1", "cred-1")
 		check := v.Validate(context.Background(), ref)
 		if check.Status != core.CheckStatusPassed {
 			t.Fatalf("status = %v", check.Status)
@@ -105,10 +96,7 @@ func TestFederatedCredentialExistsValidator(t *testing.T) {
 	})
 
 	t.Run("absent", func(t *testing.T) {
-		v := &federatedCredentialExistsValidator{
-			client: validatorGraph{credErr: errors.New("not found")},
-			appID:  "app-1", credID: "cred-1",
-		}
+		v := federatedCredentialExists(validatorGraph{credErr: errors.New("not found")}, "app-1", "cred-1")
 		check := v.Validate(context.Background(), ref)
 		if check.Status != core.CheckStatusFailed {
 			t.Errorf("status = %v, want failed", check.Status)
@@ -123,12 +111,9 @@ func TestManagedIdentityExistsValidator(t *testing.T) {
 	ref := core.MechanismRef{ID: "r"}
 
 	t.Run("present", func(t *testing.T) {
-		v := &managedIdentityExistsValidator{
-			client: validatorARM{mi: &ManagedIdentity{
-				Name: "uami", ClientID: "client-1", PrincipalID: "principal-1",
-			}},
-			subscriptionID: "sub", resourceGroup: "rg", identityName: "uami",
-		}
+		v := managedIdentityExists(validatorARM{mi: &ManagedIdentity{
+			Name: "uami", ClientID: "client-1", PrincipalID: "principal-1",
+		}}, "sub", "rg", "uami")
 		check := v.Validate(context.Background(), ref)
 		if check.Status != core.CheckStatusPassed {
 			t.Errorf("status = %v, want passed", check.Status)
@@ -136,10 +121,7 @@ func TestManagedIdentityExistsValidator(t *testing.T) {
 	})
 
 	t.Run("absent", func(t *testing.T) {
-		v := &managedIdentityExistsValidator{
-			client:         validatorARM{miErr: errors.New("ResourceNotFound")},
-			subscriptionID: "sub", resourceGroup: "rg", identityName: "uami",
-		}
+		v := managedIdentityExists(validatorARM{miErr: errors.New("ResourceNotFound")}, "sub", "rg", "uami")
 		check := v.Validate(context.Background(), ref)
 		if check.Status != core.CheckStatusFailed {
 			t.Errorf("status = %v, want failed", check.Status)
@@ -150,9 +132,9 @@ func TestManagedIdentityExistsValidator(t *testing.T) {
 // Every validator must identify itself, or a report's checks cannot be told apart and --format json is unparseable by check.
 func TestValidatorIdentityIsPopulated(t *testing.T) {
 	validators := []core.Validator{
-		&appExistsValidator{client: validatorGraph{}},
-		&federatedCredentialExistsValidator{client: validatorGraph{}},
-		&managedIdentityExistsValidator{client: validatorARM{}},
+		appExists(validatorGraph{}, ""),
+		federatedCredentialExists(validatorGraph{}, "", ""),
+		managedIdentityExists(validatorARM{}, "", "", ""),
 		core.NewSubjectBreadthValidator(nil),
 	}
 
@@ -197,9 +179,9 @@ func TestValidatorsSurviveANilResultWithNoError(t *testing.T) {
 	ref := core.MechanismRef{ID: "r"}
 
 	for name, v := range map[string]core.Validator{
-		"application":          &appExistsValidator{client: validatorGraph{}, appID: "app-1"},
-		"federated credential": &federatedCredentialExistsValidator{client: validatorGraph{}, appID: "a", credID: "c"},
-		"managed identity":     &managedIdentityExistsValidator{client: validatorARM{}, identityName: "uami"},
+		"application":          appExists(validatorGraph{}, "app-1"),
+		"federated credential": federatedCredentialExists(validatorGraph{}, "a", "c"),
+		"managed identity":     managedIdentityExists(validatorARM{}, "", "", "uami"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			defer func() {

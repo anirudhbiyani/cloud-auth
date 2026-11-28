@@ -1,52 +1,18 @@
 package aws
 
 import (
-	"context"
 	"fmt"
-	"strings"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
 )
 
 // A Kubernetes ServiceAccount federated to AWS *is* an OIDC role trust.
 
-// k8sSubjectFormat is the sub claim a Kubernetes projected ServiceAccount token carries.
-const k8sSubjectFormat = "system:serviceaccount:%s:%s"
-
-// setupK8sFederation maps a Kubernetes ServiceAccount to an IAM role.
-func (p *Provider) setupK8sFederation(ctx context.Context, spec *core.K8sServiceAccountFederationSpec, opts core.SetupOptions) (*core.Outputs, error) {
-	translated, err := k8sToRoleTrustSpec(spec)
-	if err != nil {
-		return nil, err
-	}
-	return p.setupRoleTrustOIDC(ctx, translated, opts)
-}
-
 // k8sToRoleTrustSpec rewrites a K8s federation spec as the AWS role trust it is.
 func k8sToRoleTrustSpec(spec *core.K8sServiceAccountFederationSpec) (*core.AWSRoleTrustOIDCSpec, error) {
-	if spec.TargetCloud != core.AWS {
-		// Unreachable through the manager, which routes on TargetProvider(), but this function is exported to the package and should not silently build an AWS role for a spec that asked for another cloud.
-		return nil, core.ErrValidation(fmt.Sprintf(
-			"target_cloud is %q, not aws", spec.TargetCloud)).WithProvider(core.AWS)
-	}
-	if spec.AWSConfig == nil {
-		return nil, core.ErrValidation("aws_config is required when target_cloud is 'aws'").
-			WithProvider(core.AWS)
-	}
-	if spec.CreateServiceAccount {
-		// Refuse rather than ignore.
-		return nil, core.ErrValidation(
-			"create_service_account is not supported: cloud-auth configures the AWS side of the "+
-				"trust and never talks to your cluster; create the ServiceAccount with kubectl or "+
-				"your manifests, then re-run without it").
-			WithProvider(core.AWS).
-			WithDetail("service_account", fmt.Sprintf("%s/%s", spec.Namespace, spec.ServiceAccountName))
-	}
-	if strings.ContainsAny(spec.Namespace+spec.ServiceAccountName, "*?") {
-		// A wildcard here would widen the trust to every ServiceAccount matching it.
-		return nil, core.ErrValidation(
-			"namespace and service_account_name must be exact: a wildcard would admit every " +
-				"ServiceAccount that matches it").WithProvider(core.AWS)
+	// The target check is unreachable through the manager, which routes on TargetProvider(), but this function should not silently build an AWS role for a spec that asked for another cloud.
+	if err := spec.CheckK8sTarget(core.AWS, "AWS", spec.AWSConfig != nil, ""); err != nil {
+		return nil, err
 	}
 
 	cfg := spec.AWSConfig
@@ -55,7 +21,7 @@ func k8sToRoleTrustSpec(spec *core.K8sServiceAccountFederationSpec) (*core.AWSRo
 		AccountID:       cfg.AccountID,
 		OIDCProviderURL: spec.OIDCIssuerURL,
 		Audience:        core.DefaultAWSAudience,
-		Subject:         fmt.Sprintf(k8sSubjectFormat, spec.Namespace, spec.ServiceAccountName),
+		Subject:         spec.K8sSubject(),
 		// Exact, not StringLike: the subject is fully known, so there is nothing for a pattern operator to do except accept more than was asked for.
 		SubjectCondition: "StringEquals",
 		PolicyARNs:       cfg.PolicyARNs,
@@ -67,9 +33,5 @@ func k8sToRoleTrustSpec(spec *core.K8sServiceAccountFederationSpec) (*core.AWSRo
 
 // k8sRoleDescription records where the trust came from, so the role is attributable in the console without consulting cloud-auth's state file.
 func k8sRoleDescription(spec *core.K8sServiceAccountFederationSpec) string {
-	cluster := spec.ClusterName
-	if cluster == "" {
-		cluster = "kubernetes"
-	}
-	return fmt.Sprintf("cloud-auth: %s/%s on %s", spec.Namespace, spec.ServiceAccountName, cluster)
+	return fmt.Sprintf("cloud-auth: %s/%s on %s", spec.Namespace, spec.ServiceAccountName, spec.ClusterNameOr("kubernetes"))
 }

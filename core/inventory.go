@@ -90,7 +90,7 @@ var sharedIssuers = map[string]bool{
 
 // IsSharedIssuer reports whether an issuer is one global issuer serving every tenant, which is what makes namespace liveness matter.
 func IsSharedIssuer(issuer string) bool {
-	host := strings.TrimPrefix(strings.TrimPrefix(issuer, "https://"), "http://")
+	host := normalizeIssuer(issuer)
 	if i := strings.Index(host, "/"); i >= 0 {
 		host = host[:i]
 	}
@@ -177,31 +177,16 @@ func ResolveLiveness(ctx context.Context, issuer, subject string, resolvers []Na
 
 // issuerMatches compares issuers ignoring scheme and trailing slash, which providers store inconsistently.
 func issuerMatches(a, b string) bool {
-	norm := func(v string) string {
-		v = strings.TrimPrefix(strings.TrimPrefix(v, "https://"), "http://")
-		return strings.TrimSuffix(v, "/")
-	}
-	return strings.EqualFold(norm(a), norm(b))
+	return strings.EqualFold(strings.TrimSuffix(normalizeIssuer(a), "/"), strings.TrimSuffix(normalizeIssuer(b), "/"))
 }
 
 // IsRenameFragile reports whether a GitHub subject uses the legacy format, which stops matching the first time the repository is renamed or transferred.
 func IsRenameFragile(issuer, subject string) bool {
-	if !issuerMatches(issuer, githubIssuer) {
+	if !issuerMatches(issuer, githubIssuer) || !isGitHubSubject(subject) {
 		return false
 	}
-	if !strings.HasPrefix(subject, "repo:") {
-		return false
-	}
-	repoPart := strings.TrimPrefix(subject, "repo:")
-	if i := strings.Index(repoPart, ":"); i >= 0 {
-		repoPart = repoPart[:i]
-	}
-	if strings.ContainsAny(repoPart, "*?") {
-		// A wildcard survives a rename by construction; breadth is its problem.
-		return false
-	}
-	// The immutable form carries numeric ids after "@".
-	return !strings.Contains(repoPart, "@")
+	// A wildcard survives a rename by construction; breadth is its problem. The immutable form carries numeric ids after "@".
+	return !strings.ContainsAny(githubRepoPart(subject), "*?@")
 }
 
 // InventorySource enumerates the federated trust relationships in one cloud.

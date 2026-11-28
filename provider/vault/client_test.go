@@ -238,13 +238,13 @@ func TestErrorClassification(t *testing.T) {
 			if apiErr.NotFound() != tc.wantNotFound {
 				t.Errorf("NotFound() = %v, want %v", apiErr.NotFound(), tc.wantNotFound)
 			}
-			if apiErr.Sealed() != tc.wantSealed {
-				t.Errorf("Sealed() = %v, want %v — a sealed Vault is not a misconfiguration, "+
+			if sealed := apiErr.StatusCode == http.StatusServiceUnavailable; sealed != tc.wantSealed {
+				t.Errorf("sealed = %v, want %v — a sealed Vault is not a misconfiguration, "+
 					"and reporting it as one sends the operator to read their policy",
-					apiErr.Sealed(), tc.wantSealed)
+					sealed, tc.wantSealed)
 			}
-			if tc.status == http.StatusForbidden && !apiErr.Forbidden() {
-				t.Error("Forbidden() = false for a 403")
+			if apiErr.StatusCode != tc.status {
+				t.Errorf("StatusCode = %d, want %d", apiErr.StatusCode, tc.status)
 			}
 		})
 	}

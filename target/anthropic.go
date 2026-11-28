@@ -69,17 +69,10 @@ func (e *AnthropicExchanger) Exchange(ctx context.Context, tok *core.SourceToken
 			"mint a real OIDC token via sts:GetWebIdentityToken; failing that, use an OIDC-native "+
 			"source such as EKS IRSA or GitHub Actions", core.ErrNoFirstClassPath, tok.Kind)
 	}
-	t, ok := target.(core.AnthropicTarget)
-	if !ok {
-		return nil, fmt.Errorf("anthropic: expected an AnthropicTarget, got %T", target)
-	}
-	if err := t.Validate(); err != nil {
-		return nil, err
-	}
-
 	// The proof must be pinned to the audience this target names, checked before it leaves the process.
-	if err := checkAudienceBinding(tok, t.Audience()); err != nil {
-		return nil, fmt.Errorf("anthropic: %w", err)
+	t, err := bindTarget[core.AnthropicTarget]("an AnthropicTarget", tok, target)
+	if err != nil {
+		return nil, err
 	}
 
 	// JSON, not form-encoded.
@@ -99,46 +92,13 @@ func (e *AnthropicExchanger) Exchange(ctx context.Context, tok *core.SourceToken
 	}
 
 	// One attempt, never a transport retry: the assertion is single-use (jti), so re-sending it after a lost response or a 5xx turns a transient failure into a permanent jti_reused. A retry has to start from a freshly minted proof, which is the caller's to do.
-	raw, _, err := doWithRetry(ctx, e.httpClient, 0, e.backoff,
-		func() (*http.Request, error) {
-			req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, e.endpoint,
-				strings.NewReader(string(encoded)))
-			if rerr != nil {
-				return nil, rerr
-			}
-			// JSON, not form-encoded.
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Accept", "application/json")
-			return req, nil
-		})
+	raw, status, err := postWithRetry(ctx, e.httpClient, 0, e.backoff, e.endpoint,
+		"application/json", string(encoded), "Accept", "application/json")
 	if err != nil {
 		return nil, categorize(err, annotateAnthropicError(err))
 	}
-
-	// RFC 6749 §5.1.
-	var out struct {
-		AccessToken string `json:"access_token"`
-		TokenType   string `json:"token_type"`
-		ExpiresIn   int    `json:"expires_in"`
-		Scope       string `json:"scope"`
-	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, fmt.Errorf("anthropic: decoding the exchange response: %w", err)
-	}
-	if out.AccessToken == "" {
-		return nil, fmt.Errorf("anthropic: the token endpoint returned no access_token")
-	}
-	if out.ExpiresIn <= 0 {
-		return nil, fmt.Errorf("anthropic: token endpoint returned no usable expires_in (%d); refusing "+
-			"to cache a token of unknown lifetime", out.ExpiresIn)
-	}
-
-	return &core.Credentials{
-		Cloud: core.Anthropic,
-		// The bearer-token field, as GCP and Azure use: the credential IS the token and goes in an Authorization header, not an access-key triple.
-		AccessToken: out.AccessToken,
-		Expiry:      time.Now().Add(time.Duration(out.ExpiresIn) * time.Second),
-	}, nil
+	// RFC 6749 §5.1; the credential IS the bearer token, as for GCP and Azure.
+	return bearerCredentials(core.Anthropic, "anthropic: token endpoint", "decoding the exchange response", status, raw)
 }
 
 // annotateAnthropicError names the failures that are not guessable from the raw response, and that an operator will actually hit.

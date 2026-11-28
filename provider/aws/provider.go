@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	neturl "net/url"
 	"slices"
@@ -63,7 +64,6 @@ type IAMClient interface {
 	CreateRole(ctx context.Context, input *CreateRoleInput) (*Role, error)
 	UpdateAssumeRolePolicy(ctx context.Context, roleName string, policy string) error
 	DeleteRole(ctx context.Context, roleName string) error
-	TagRole(ctx context.Context, roleName string, tags map[string]string) error
 
 	// Policy operations
 	AttachRolePolicy(ctx context.Context, roleName, policyARN string) error
@@ -121,17 +121,11 @@ type CreateOIDCProviderInput struct {
 type ProviderOption func(*Provider)
 
 // WithIAMClient sets the IAM client.
-func WithIAMClient(client IAMClient) ProviderOption {
-	return func(p *Provider) {
-		p.client = client
-	}
-}
+func WithIAMClient(client IAMClient) ProviderOption { return func(p *Provider) { p.client = client } }
 
 // WithThumbprintTLSConfig sets the TLS configuration used when reading an OIDC issuer's certificate chain.
 func WithThumbprintTLSConfig(cfg *tls.Config) ProviderOption {
-	return func(p *Provider) {
-		p.tlsConfig = cfg
-	}
+	return func(p *Provider) { p.tlsConfig = cfg }
 }
 
 // New creates a new AWS provider.
@@ -144,20 +138,10 @@ func New(opts ...ProviderOption) *Provider {
 }
 
 // Name implements core.Provider.
-func (p *Provider) Name() core.Cloud {
-	return core.AWS
-}
+func (p *Provider) Name() core.Cloud { return core.AWS }
 
 // Capabilities implements core.Provider.
-func (p *Provider) Capabilities() []core.Capability {
-	return []core.Capability{
-		core.CapabilitySetup,
-		core.CapabilityValidate,
-		core.CapabilityDelete,
-		core.CapabilityDryRun,
-		core.CapabilityFederationOIDC,
-	}
-}
+func (p *Provider) Capabilities() []core.Capability { return core.LifecycleCapabilities() }
 
 // Setup implements core.LifecycleProvider.
 func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core.SetupOptions) (*core.Outputs, error) {
@@ -165,7 +149,11 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 	case *core.AWSRoleTrustOIDCSpec:
 		return p.setupRoleTrustOIDC(ctx, s, opts)
 	case *core.K8sServiceAccountFederationSpec:
-		return p.setupK8sFederation(ctx, s, opts)
+		translated, err := k8sToRoleTrustSpec(s)
+		if err != nil {
+			return nil, err
+		}
+		return p.setupRoleTrustOIDC(ctx, translated, opts)
 	default:
 		return nil, core.ErrValidation(fmt.Sprintf("unsupported spec type: %T", spec)).
 			WithProvider(core.AWS)
@@ -184,7 +172,7 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 		}
 	}
 
-	var plan core.Plan
+	planned := 0 // resources a dry run reports it would create or update
 	var oidcProviderARN string
 
 	roleName := spec.RoleName
@@ -212,10 +200,7 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 			oidcProviderARN = existingARN
 		} else {
 			// Need to create OIDC provider
-			plan.Add("create", "iam:oidc-provider", map[string]interface{}{
-				"url":      spec.OIDCProviderURL,
-				"audience": spec.Audience,
-			})
+			planned++
 
 			if !opts.DryRun {
 				thumbprint, err := p.oidcThumbprint(ctx, spec.OIDCProviderURL)
@@ -267,29 +252,10 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 		}
 	}
 
-	if roleExists && existingRole != nil {
-		action := core.PlannedAction{
-			Operation:    "update",
-			ResourceType: "iam:role",
-			ResourceID:   existingRole.ARN,
-			Details:      map[string]interface{}{"role_name": roleName},
-			Reversible:   true,
-		}
-		plan.Actions = append(plan.Actions, action)
-	} else {
-		plan.Add("create", "iam:role", map[string]interface{}{"role_name": roleName})
-	}
+	planned++ // the role: updated when it exists, created otherwise
 
 	var roleARN string
 	if !opts.DryRun {
-		// Resolve the IAM client (building one from the ambient AWS config if none was injected) before doing anything that touches AWS.
-		if _, err := p.iam(ctx); err != nil {
-			return nil, core.ErrValidation("AWS IAM client not configured").
-				WithCause(err).
-				WithProvider(core.AWS).
-				WithDetail("hint", "Configure AWS credentials (env, shared config, or SSO) or use --dry-run")
-		}
-
 		// rollback undoes what THIS run did, in reverse, and returns the failure to report: a created role (detached first, or IAM refuses the delete), a replaced trust policy, policies attached to a role that was already there, a created OIDC provider.
 		var attachedNow []string
 		rollback := func(failure error) error {
@@ -416,13 +382,7 @@ func (p *Provider) setupRoleTrustOIDC(ctx context.Context, spec *core.AWSRoleTru
 	ref := core.CreateMechanismRef(core.MechanismAWSRoleTrustOIDC, core.AWS, resourceIDs)
 
 	if opts.DryRun {
-		plan.Summary = fmt.Sprintf("Would create/update %d resources for AWS OIDC trust", len(plan.Actions))
-		return &core.Outputs{
-			Ref: ref,
-			Values: map[string]string{
-				"plan": plan.Summary,
-			},
-		}, nil
+		return core.DryRunOutputs(ref, fmt.Sprintf("Would create/update %d resources for AWS OIDC trust", planned)), nil
 	}
 
 	return &core.Outputs{
@@ -454,11 +414,11 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 		}
 
 		// Role exists validator
-		validators = append(validators, &roleExistsValidator{client: p.client, roleName: roleName})
+		validators = append(validators, roleExists(p.client, roleName))
 
 		// OIDC provider object exists
 		if oidcARN := ref.ResourceIDs["oidc_provider_arn"]; oidcARN != "" {
-			validators = append(validators, &oidcProviderExistsValidator{client: p.client, arn: oidcARN})
+			validators = append(validators, oidcProviderExists(p.client, oidcARN))
 		}
 
 		// Compare the LIVE trust policy against the intent recorded at setup.
@@ -468,7 +428,7 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 		if expIssuer != "" || expAudience != "" || expSubject != "" {
 			validators = append(validators, core.NewTrustPolicyMatchValidator(
 				expIssuer, expAudience, expSubject,
-				core.WithTrustPolicySource(p)))
+				p))
 
 			// Breadth is scored unconditionally, unlike the match check above: it needs no recorded intent, only the live policy.
 			validators = append(validators, core.NewSubjectBreadthValidator(p))
@@ -478,7 +438,7 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 		if raw := ref.ResourceIDs["expected_policy_arns"]; raw != "" {
 			validators = append(validators, core.NewPermissionsValidator(
 				strings.Split(raw, ","),
-				core.WithGrantedPolicySource(p)))
+				p))
 		}
 
 		// The issuer must actually serve keys, and this clock must agree with it; STS tolerates about five minutes of skew.
@@ -493,8 +453,7 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 		}
 	}
 
-	report := core.RunValidation(ctx, ref, validators)
-	return report, nil
+	return core.RunValidation(ctx, ref, validators), nil
 }
 
 // Delete implements core.LifecycleProvider.
@@ -618,21 +577,14 @@ func (p *Provider) findOIDCProviderByURL(ctx context.Context, url string) (strin
 			continue
 		}
 		// IAM stores and returns the URL without its scheme, so compare hosts: a scheme-sensitive match re-created an existing provider and got EntityAlreadyExists.
-		if oidcProviderHost(provider.URL) == oidcProviderHost(url) {
+		if oidcConditionPrefix(provider.URL) == oidcConditionPrefix(url) {
 			return arn, nil
 		}
 	}
 	return "", nil
 }
 
-// oidcProviderHost normalises an OIDC provider URL the way IAM does: no scheme, no trailing slash.
-func oidcProviderHost(u string) string {
-	u = strings.TrimPrefix(u, "https://")
-	u = strings.TrimPrefix(u, "http://")
-	return strings.TrimSuffix(u, "/")
-}
-
-// oidcConditionPrefix returns the IAM condition-key prefix for an OIDC issuer: the provider NAME (host plus any path), with the scheme stripped.
+// oidcConditionPrefix returns the IAM condition-key prefix for an OIDC issuer: the provider NAME (host plus any path), with the scheme and any trailing slash stripped — the form IAM stores and returns a provider URL in.
 func oidcConditionPrefix(issuerURL string) string {
 	s := strings.TrimPrefix(issuerURL, "https://")
 	s = strings.TrimPrefix(s, "http://")
@@ -720,12 +672,8 @@ func buildTrustPolicy(oidcProviderARN string, spec *core.AWSRoleTrustOIDCSpec) (
 
 func mergeTags(base, overlay map[string]string) map[string]string {
 	result := make(map[string]string)
-	for k, v := range base {
-		result[k] = v
-	}
-	for k, v := range overlay {
-		result[k] = v
-	}
+	maps.Copy(result, base)
+	maps.Copy(result, overlay)
 	result["managed-by"] = "cloud-auth"
 	return result
 }
@@ -790,66 +738,35 @@ func isNotFoundError(err error) bool {
 
 // Validators
 
-type roleExistsValidator struct {
-	client   IAMClient
-	roleName string
+func roleExists(client IAMClient, roleName string) core.Validator {
+	return core.NewCheckFunc("aws_role_exists", "AWS Role Exists", "Checks if the IAM role exists", core.SeverityCritical,
+		func(ctx context.Context, check *core.ValidationCheck) {
+			check.Evidence["role_name"] = roleName
+			role, err := client.GetRole(ctx, roleName)
+			if err != nil {
+				check.Fail(err, "Create the IAM role or run setup again")
+				return
+			}
+			check.Status = core.CheckStatusPassed
+			check.Evidence["role_arn"] = role.ARN
+		})
 }
 
-func (v *roleExistsValidator) ID() string          { return "aws_role_exists" }
-func (v *roleExistsValidator) Name() string        { return "AWS Role Exists" }
-func (v *roleExistsValidator) Description() string { return "Checks if the IAM role exists" }
-
-func (v *roleExistsValidator) Validate(ctx context.Context, ref core.MechanismRef) core.ValidationCheck {
-	check := core.NewCheck(v, core.SeverityCritical)
-	check.Evidence["role_name"] = v.roleName
-
-	role, err := v.client.GetRole(ctx, v.roleName)
-	if err != nil {
-		check.Status = core.CheckStatusFailed
-		check.Evidence["error"] = err.Error()
-		check.Remediation = "Create the IAM role or run setup again"
-		return check
-	}
-
-	check.Status = core.CheckStatusPassed
-	check.Evidence["role_arn"] = role.ARN
-	return check
+func oidcProviderExists(client IAMClient, arn string) core.Validator {
+	return core.NewCheckFunc("aws_oidc_provider_exists", "OIDC Provider Exists", "Checks if the OIDC provider exists", core.SeverityCritical,
+		func(ctx context.Context, check *core.ValidationCheck) {
+			check.Evidence["oidc_provider_arn"] = arn
+			provider, err := client.GetOpenIDConnectProvider(ctx, arn)
+			if err != nil {
+				check.Fail(err, "Create the OIDC provider or run setup again")
+				return
+			}
+			check.Status = core.CheckStatusPassed
+			check.Evidence["url"] = provider.URL
+		})
 }
 
-type oidcProviderExistsValidator struct {
-	client IAMClient
-	arn    string
-}
-
-func (v *oidcProviderExistsValidator) ID() string   { return "aws_oidc_provider_exists" }
-func (v *oidcProviderExistsValidator) Name() string { return "OIDC Provider Exists" }
-func (v *oidcProviderExistsValidator) Description() string {
-	return "Checks if the OIDC provider exists"
-}
-
-func (v *oidcProviderExistsValidator) Validate(ctx context.Context, ref core.MechanismRef) core.ValidationCheck {
-	check := core.NewCheck(v, core.SeverityCritical)
-	check.Evidence["oidc_provider_arn"] = v.arn
-
-	provider, err := v.client.GetOpenIDConnectProvider(ctx, v.arn)
-	if err != nil {
-		check.Status = core.CheckStatusFailed
-		check.Evidence["error"] = err.Error()
-		check.Remediation = "Create the OIDC provider or run setup again"
-		return check
-	}
-
-	check.Status = core.CheckStatusPassed
-	check.Evidence["url"] = provider.URL
-	return check
-}
-
-func init() {
-	// Register with default registry Panic rather than discard: Register fails only on a duplicate name, which is a programming error, and the alternative is a provider that silently does not exist.
-	if err := core.Register(New()); err != nil {
-		panic("cloud-auth/provider/aws: registering the AWS provider: " + err.Error())
-	}
-}
+func init() { core.MustRegister(New()) }
 
 // permErr is a permission failure from this provider, wrapping the API error that caused it.
 func permErr(msg string, err error) *core.CloudAuthError {

@@ -5,9 +5,6 @@ import (
 	"github.com/anirudhbiyani/cloud-auth/internal/redact"
 )
 
-// redactedMarker replaces any value that is, or merely looks like, a secret.
-const redactedMarker = redact.Marker
-
 // Scrubber removes credential material from anything the verifier prints.
 type Scrubber struct {
 	*redact.Scrubber

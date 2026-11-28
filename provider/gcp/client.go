@@ -1,12 +1,10 @@
 package gcp
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -135,7 +133,7 @@ func NewClients(ctx context.Context, opts ...ClientOption) (*Clients, error) {
 		pollInterval:  operationPollInterval,
 		writeInterval: time.Minute / wifWritesPerMinute,
 		now:           time.Now,
-		sleep:         sleepCtx,
+		sleep:         httpx.Sleep,
 	}
 	for _, o := range opts {
 		o(c)
@@ -151,94 +149,38 @@ func NewClients(ctx context.Context, opts ...ClientOption) (*Clients, error) {
 	return &Clients{IAM: c, Workload: c}, nil
 }
 
-// sleepCtx waits for d, or until ctx is done.
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return nil
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
-}
-
-// paceWrite serializes workload-identity mutations to the project quota.
-func (c *restClient) paceWrite(ctx context.Context) (release func(), err error) {
+// createAwait sends one create, paced to the project's write quota, and waits for its operation, decoding the created resource into out.
+func (c *restClient) createAwait(ctx context.Context, endpoint string, body, out any, id string) error {
 	c.writeMu.Lock()
 	if !c.lastWrite.IsZero() {
 		if wait := c.writeInterval - c.now().Sub(c.lastWrite); wait > 0 {
 			if err := c.sleep(ctx, wait); err != nil {
 				c.writeMu.Unlock()
-				return nil, err
+				return err
 			}
 		}
 	}
-	return func() {
-		c.lastWrite = c.now()
-		c.writeMu.Unlock()
-	}, nil
+	var op operation
+	err := c.do(ctx, http.MethodPost, endpoint, body, &op, id)
+	c.lastWrite = c.now()
+	c.writeMu.Unlock()
+	if err != nil {
+		return err
+	}
+	return c.await(ctx, &op, out)
 }
 
-// do performs one authenticated JSON call and decodes the result into out.
+// do performs one authenticated JSON call and decodes the result into out. A transport error names the host and path only: the query on these APIs carries resource ids supplied by the operator.
 func (c *restClient) do(ctx context.Context, method, endpoint string, body, out any, resource string) error {
-	var reader io.Reader
-	if body != nil {
-		encoded, err := json.Marshal(body)
+	return httpx.DoJSON(ctx, c.http, "gcp", method, endpoint, httpx.RedactedPath(endpoint), func(req *http.Request) error {
+		tok, err := c.tokens.Token()
 		if err != nil {
-			return fmt.Errorf("gcp: encoding request: %w", err)
+			return fmt.Errorf("gcp: obtaining an access token: %w", err)
 		}
-		reader = bytes.NewReader(encoded)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
-	if err != nil {
-		return fmt.Errorf("gcp: building request: %w", err)
-	}
-	tok, err := c.tokens.Token()
-	if err != nil {
-		return fmt.Errorf("gcp: obtaining an access token: %w", err)
-	}
-	tok.SetAuthHeader(req)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("gcp: %s %s: %w", method, redactedPath(endpoint), err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	// Cap the read: an error body is diagnostics, not a payload, and a misdirected endpoint should not be able to stream into memory.
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return fmt.Errorf("gcp: reading response: %w", err)
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return annotateQuota(parseAPIError(resp.StatusCode, raw, resource))
-	}
-	if out == nil || len(raw) == 0 {
+		tok.SetAuthHeader(req)
+		req.Header.Set("Accept", "application/json")
 		return nil
-	}
-	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("gcp: decoding response: %w", err)
-	}
-	return nil
-}
-
-// redactedPath keeps the host and path for diagnostics and drops the query, which on these APIs carries resource ids supplied by the operator.
-func redactedPath(endpoint string) string {
-	u, err := url.Parse(endpoint)
-	if err != nil {
-		return "(unparseable url)"
-	}
-	return u.Scheme + "://" + u.Host + u.Path
+	}, body, out, func(status int, raw []byte) error { return annotateQuota(parseAPIError(status, raw, resource)) })
 }
 
 // parseAPIError turns a non-2xx body into *apiError, falling back to the status line when the body is not the shape GCP documents.
@@ -335,29 +277,13 @@ func (c *restClient) await(ctx context.Context, op *operation, out any) error {
 
 // Service account and IAM policy operations.
 
-// saResource is the wire shape of a service account.
-type saResource struct {
-	Name        string `json:"name,omitempty"`
-	ProjectID   string `json:"projectId,omitempty"`
-	UniqueID    string `json:"uniqueId,omitempty"`
-	Email       string `json:"email,omitempty"`
-	DisplayName string `json:"displayName,omitempty"`
-}
-
-func (s *saResource) toDomain() *ServiceAccount {
-	return &ServiceAccount{
-		Name: s.Name, ProjectID: s.ProjectID, UniqueID: s.UniqueID,
-		Email: s.Email, DisplayName: s.DisplayName,
-	}
-}
-
 // GetServiceAccount reads a service account by resource name (projects/{project}/serviceAccounts/{email}).
 func (c *restClient) GetServiceAccount(ctx context.Context, name string) (*ServiceAccount, error) {
-	var out saResource
+	var out ServiceAccount
 	if err := c.do(ctx, http.MethodGet, c.iamURL+"/"+name, nil, &out, name); err != nil {
 		return nil, err
 	}
-	return out.toDomain(), nil
+	return &out, nil
 }
 
 // CreateServiceAccount creates a service account in projectID.
@@ -369,30 +295,11 @@ func (c *restClient) CreateServiceAccount(ctx context.Context, projectID, accoun
 			"displayName": displayName,
 		},
 	}
-	var out saResource
+	var out ServiceAccount
 	if err := c.do(ctx, http.MethodPost, endpoint, body, &out, accountID); err != nil {
 		return nil, err
 	}
-	return out.toDomain(), nil
-}
-
-// wirePolicy is the wire shape of an IAM policy.
-type wirePolicy struct {
-	Version  int           `json:"version,omitempty"`
-	Etag     string        `json:"etag,omitempty"`
-	Bindings []wireBinding `json:"bindings,omitempty"`
-}
-
-type wireBinding struct {
-	Role      string         `json:"role"`
-	Members   []string       `json:"members,omitempty"`
-	Condition *wireCondition `json:"condition,omitempty"`
-}
-
-type wireCondition struct {
-	Title       string `json:"title,omitempty"`
-	Description string `json:"description,omitempty"`
-	Expression  string `json:"expression"`
+	return &out, nil
 }
 
 // policyVersion 3 is required for conditional bindings.
@@ -404,24 +311,11 @@ func (c *restClient) GetIAMPolicy(ctx context.Context, resource string) (*IAMPol
 	body := map[string]any{
 		"options": map[string]any{"requestedPolicyVersion": policyVersion},
 	}
-	var out wirePolicy
+	var out IAMPolicy
 	if err := c.do(ctx, http.MethodPost, endpoint, body, &out, resource); err != nil {
 		return nil, err
 	}
-
-	policy := &IAMPolicy{Etag: out.Etag, Version: out.Version}
-	for _, b := range out.Bindings {
-		binding := &IAMBinding{Role: b.Role, Members: b.Members}
-		if b.Condition != nil {
-			binding.Condition = &IAMCondition{
-				Title:       b.Condition.Title,
-				Description: b.Condition.Description,
-				Expression:  b.Condition.Expression,
-			}
-		}
-		policy.Bindings = append(policy.Bindings, binding)
-	}
-	return policy, nil
+	return &out, nil
 }
 
 // SetIAMPolicy writes the IAM policy on a resource.
@@ -430,19 +324,7 @@ func (c *restClient) SetIAMPolicy(ctx context.Context, resource string, policy *
 		return fmt.Errorf("gcp: policy is required")
 	}
 
-	wire := wirePolicy{Etag: policy.Etag, Version: policyVersion}
-	for _, b := range policy.Bindings {
-		binding := wireBinding{Role: b.Role, Members: b.Members}
-		if b.Condition != nil {
-			binding.Condition = &wireCondition{
-				Title:       b.Condition.Title,
-				Description: b.Condition.Description,
-				Expression:  b.Condition.Expression,
-			}
-		}
-		wire.Bindings = append(wire.Bindings, binding)
-	}
-
+	wire := IAMPolicy{Version: policyVersion, Etag: policy.Etag, Bindings: policy.Bindings}
 	endpoint := fmt.Sprintf("%s/%s:setIamPolicy", c.iamURL, resource)
 	err := c.do(ctx, http.MethodPost, endpoint, map[string]any{"policy": wire}, nil, resource)
 	if isEtagConflict(err) {
@@ -463,66 +345,13 @@ func isEtagConflict(err error) bool {
 
 // Workload Identity Pool and provider operations.
 
-// wifPool is the wire shape of a workload identity pool.
-type wifPool struct {
-	Name        string `json:"name,omitempty"`
-	DisplayName string `json:"displayName,omitempty"`
-	Description string `json:"description,omitempty"`
-	State       string `json:"state,omitempty"`
-	Disabled    bool   `json:"disabled,omitempty"`
-}
-
-// wifProvider is the wire shape of a pool provider.
-type wifProvider struct {
-	Name               string            `json:"name,omitempty"`
-	DisplayName        string            `json:"displayName,omitempty"`
-	Description        string            `json:"description,omitempty"`
-	State              string            `json:"state,omitempty"`
-	Disabled           bool              `json:"disabled,omitempty"`
-	AttributeMapping   map[string]string `json:"attributeMapping,omitempty"`
-	AttributeCondition string            `json:"attributeCondition,omitempty"`
-	AWS                *wifAWS           `json:"aws,omitempty"`
-	OIDC               *wifOIDC          `json:"oidc,omitempty"`
-}
-
-type wifAWS struct {
-	AccountID string `json:"accountId,omitempty"`
-}
-
-type wifOIDC struct {
-	IssuerURI        string   `json:"issuerUri,omitempty"`
-	AllowedAudiences []string `json:"allowedAudiences,omitempty"`
-}
-
-func (p *wifPool) toDomain() *WorkloadIdentityPool {
-	return &WorkloadIdentityPool{
-		Name: p.Name, DisplayName: p.DisplayName, Description: p.Description,
-		State: p.State, Disabled: p.Disabled,
-	}
-}
-
-func (p *wifProvider) toDomain() *WorkloadIdentityPoolProvider {
-	out := &WorkloadIdentityPoolProvider{
-		Name: p.Name, DisplayName: p.DisplayName, Description: p.Description,
-		State: p.State, Disabled: p.Disabled,
-		AttributeMapping: p.AttributeMapping, AttributeCondition: p.AttributeCondition,
-	}
-	if p.AWS != nil {
-		out.AWS = &AWSProviderConfig{AccountID: p.AWS.AccountID}
-	}
-	if p.OIDC != nil {
-		out.OIDC = &OIDCProviderConfig{IssuerURI: p.OIDC.IssuerURI, AllowedAudiences: p.OIDC.AllowedAudiences}
-	}
-	return out
-}
-
 // GetWorkloadIdentityPool reads a pool by resource name.
 func (c *restClient) GetWorkloadIdentityPool(ctx context.Context, name string) (*WorkloadIdentityPool, error) {
-	var out wifPool
+	var out WorkloadIdentityPool
 	if err := c.do(ctx, http.MethodGet, c.iamURL+"/"+name, nil, &out, name); err != nil {
 		return nil, err
 	}
-	return out.toDomain(), nil
+	return &out, nil
 }
 
 // CreateWorkloadIdentityPool creates a pool under parent and waits for it.
@@ -533,29 +362,16 @@ func (c *restClient) CreateWorkloadIdentityPool(ctx context.Context, parent, poo
 	endpoint := fmt.Sprintf("%s/%s/workloadIdentityPools?workloadIdentityPoolId=%s",
 		c.iamURL, parent, url.QueryEscape(poolID))
 
-	body := &wifPool{
-		DisplayName: pool.DisplayName,
-		Description: pool.Description,
-		Disabled:    pool.Disabled,
-	}
-	release, err := c.paceWrite(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var op operation
-	err = c.do(ctx, http.MethodPost, endpoint, body, &op, poolID)
-	release()
-	if err != nil {
-		return nil, err
-	}
-	var created wifPool
-	if err := c.await(ctx, &op, &created); err != nil {
+	// Only the writable fields are sent.
+	body := &WorkloadIdentityPool{DisplayName: pool.DisplayName, Description: pool.Description, Disabled: pool.Disabled}
+	var created WorkloadIdentityPool
+	if err := c.createAwait(ctx, endpoint, body, &created, poolID); err != nil {
 		return nil, err
 	}
 	if created.Name == "" {
 		created.Name = fmt.Sprintf("%s/workloadIdentityPools/%s", parent, poolID)
 	}
-	return created.toDomain(), nil
+	return &created, nil
 }
 
 // DeleteWorkloadIdentityPool soft-deletes a pool and waits for it.
@@ -569,11 +385,11 @@ func (c *restClient) DeleteWorkloadIdentityPool(ctx context.Context, name string
 
 // GetWorkloadIdentityPoolProvider reads a provider by resource name.
 func (c *restClient) GetWorkloadIdentityPoolProvider(ctx context.Context, name string) (*WorkloadIdentityPoolProvider, error) {
-	var out wifProvider
+	var out WorkloadIdentityPoolProvider
 	if err := c.do(ctx, http.MethodGet, c.iamURL+"/"+name, nil, &out, name); err != nil {
 		return nil, err
 	}
-	return out.toDomain(), nil
+	return &out, nil
 }
 
 // CreateWorkloadIdentityPoolProvider creates a provider in a pool and waits.
@@ -588,41 +404,17 @@ func (c *restClient) CreateWorkloadIdentityPoolProvider(ctx context.Context, par
 	endpoint := fmt.Sprintf("%s/%s/providers?workloadIdentityPoolProviderId=%s",
 		c.iamURL, parent, url.QueryEscape(providerID))
 
-	body := &wifProvider{
-		DisplayName:        provider.DisplayName,
-		Description:        provider.Description,
-		Disabled:           provider.Disabled,
-		AttributeMapping:   provider.AttributeMapping,
-		AttributeCondition: provider.AttributeCondition,
-	}
-	if provider.AWS != nil {
-		body.AWS = &wifAWS{AccountID: provider.AWS.AccountID}
-	}
-	if provider.OIDC != nil {
-		body.OIDC = &wifOIDC{
-			IssuerURI:        provider.OIDC.IssuerURI,
-			AllowedAudiences: provider.OIDC.AllowedAudiences,
-		}
-	}
-
-	release, err := c.paceWrite(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var op operation
-	err = c.do(ctx, http.MethodPost, endpoint, body, &op, providerID)
-	release()
-	if err != nil {
-		return nil, err
-	}
-	var created wifProvider
-	if err := c.await(ctx, &op, &created); err != nil {
+	// Only the writable fields are sent: the name and state are the server's.
+	body := *provider
+	body.Name, body.State = "", ""
+	var created WorkloadIdentityPoolProvider
+	if err := c.createAwait(ctx, endpoint, &body, &created, providerID); err != nil {
 		return nil, err
 	}
 	if created.Name == "" {
 		created.Name = fmt.Sprintf("%s/providers/%s", parent, providerID)
 	}
-	return created.toDomain(), nil
+	return &created, nil
 }
 
 // DeleteWorkloadIdentityPoolProvider soft-deletes a provider and waits.
@@ -678,15 +470,13 @@ func (c *restClient) ListWorkloadIdentityPools(ctx context.Context, parent strin
 		}
 
 		var page struct {
-			WorkloadIdentityPools []wifPool `json:"workloadIdentityPools"`
-			NextPageToken         string    `json:"nextPageToken"`
+			WorkloadIdentityPools []*WorkloadIdentityPool `json:"workloadIdentityPools"`
+			NextPageToken         string                  `json:"nextPageToken"`
 		}
 		if err := c.do(ctx, http.MethodGet, endpoint, nil, &page, parent); err != nil {
 			return nil, err
 		}
-		for i := range page.WorkloadIdentityPools {
-			out = append(out, page.WorkloadIdentityPools[i].toDomain())
-		}
+		out = append(out, page.WorkloadIdentityPools...)
 		if page.NextPageToken == "" {
 			return out, nil
 		}
@@ -706,15 +496,13 @@ func (c *restClient) ListWorkloadIdentityPoolProviders(ctx context.Context, pare
 		}
 
 		var page struct {
-			WorkloadIdentityPoolProviders []wifProvider `json:"workloadIdentityPoolProviders"`
-			NextPageToken                 string        `json:"nextPageToken"`
+			WorkloadIdentityPoolProviders []*WorkloadIdentityPoolProvider `json:"workloadIdentityPoolProviders"`
+			NextPageToken                 string                          `json:"nextPageToken"`
 		}
 		if err := c.do(ctx, http.MethodGet, endpoint, nil, &page, parent); err != nil {
 			return nil, err
 		}
-		for i := range page.WorkloadIdentityPoolProviders {
-			out = append(out, page.WorkloadIdentityPoolProviders[i].toDomain())
-		}
+		out = append(out, page.WorkloadIdentityPoolProviders...)
 		if page.NextPageToken == "" {
 			return out, nil
 		}

@@ -1,4 +1,4 @@
-package cache
+package adapters
 
 import (
 	"context"
@@ -20,7 +20,7 @@ func TestGetFetchesThenCaches(t *testing.T) {
 		atomic.AddInt32(&fetches, 1)
 		return &core.Credentials{AccessToken: "tok", Expiry: base.Add(time.Hour)}, nil
 	}
-	c := New(fetch, WithClock(clk), WithBuffer(5*time.Minute), WithJitter(0))
+	c := newCredCache(fetch, WithClock(clk), WithBuffer(5*time.Minute), withJitter(0))
 
 	for i := 0; i < 3; i++ {
 		got, err := c.Get(context.Background())
@@ -47,7 +47,7 @@ func TestGetRefreshesWithinBuffer(t *testing.T) {
 			Expiry:      clk.Now().Add(time.Hour),
 		}, nil
 	}
-	c := New(fetch, WithClock(clk), WithBuffer(5*time.Minute), WithJitter(0))
+	c := newCredCache(fetch, WithClock(clk), WithBuffer(5*time.Minute), withJitter(0))
 
 	if _, err := c.Get(context.Background()); err != nil {
 		t.Fatal(err)
@@ -83,7 +83,7 @@ func TestGetSingleFlightOnColdCache(t *testing.T) {
 		time.Sleep(20 * time.Millisecond) // widen the race window
 		return &core.Credentials{AccessToken: "tok", Expiry: base.Add(time.Hour)}, nil
 	}
-	c := New(fetch, WithClock(clk), WithBuffer(time.Minute), WithJitter(0))
+	c := newCredCache(fetch, WithClock(clk), WithBuffer(time.Minute), withJitter(0))
 
 	var wg sync.WaitGroup
 	for i := 0; i < 10; i++ {
@@ -110,7 +110,7 @@ func TestFailedRefreshInsideBufferBacksOff(t *testing.T) {
 		}
 		return nil, errors.New("upstream down")
 	}
-	c := New(fetch, WithClock(clk), WithBuffer(5*time.Minute), WithJitter(0))
+	c := newCredCache(fetch, WithClock(clk), WithBuffer(5*time.Minute), withJitter(0))
 
 	for i := 0; i < 200; i++ {
 		if _, err := c.Get(context.Background()); err != nil {
@@ -128,10 +128,10 @@ func TestFailedRefreshInsideBufferBacksOff(t *testing.T) {
 func TestCredentialsWithUnknownExpiryAreRefused(t *testing.T) {
 	var calls int64
 	clock := core.NewFakeClock(time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC))
-	c := New(func(context.Context) (*core.Credentials, error) {
+	c := newCredCache(func(context.Context) (*core.Credentials, error) {
 		atomic.AddInt64(&calls, 1)
 		return &core.Credentials{Cloud: core.AWS, AccessKeyID: "ASIA123"}, nil // zero Expiry
-	}, WithClock(clock), WithErrorTTL(0))
+	}, WithClock(clock), withErrorTTL(0))
 
 	creds, err := c.Get(context.Background())
 	if err == nil {
@@ -147,7 +147,7 @@ func TestCredentialsWithUnknownExpiryAreRefused(t *testing.T) {
 
 // A fetch reporting success with no credentials at all is the same class of bug.
 func TestNilCredentialsAreRefused(t *testing.T) {
-	c := New(func(context.Context) (*core.Credentials, error) { return nil, nil }, WithErrorTTL(0))
+	c := newCredCache(func(context.Context) (*core.Credentials, error) { return nil, nil }, withErrorTTL(0))
 	if _, err := c.Get(context.Background()); err == nil {
 		t.Fatal("want an error when a fetch returns neither credentials nor an error")
 	}
@@ -161,10 +161,10 @@ func validCreds(clk core.Clock) *core.Credentials {
 func TestHundredCallersBeforeExpiry(t *testing.T) {
 	clk := core.NewFakeClock(time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC))
 	var fetches int64
-	c := New(func(context.Context) (*core.Credentials, error) {
+	c := newCredCache(func(context.Context) (*core.Credentials, error) {
 		atomic.AddInt64(&fetches, 1)
 		return validCreds(clk), nil
-	}, WithClock(clk), WithBuffer(time.Minute), WithJitter(0))
+	}, WithClock(clk), WithBuffer(time.Minute), withJitter(0))
 
 	if _, err := c.Get(context.Background()); err != nil {
 		t.Fatal(err)
@@ -192,11 +192,11 @@ func TestHundredCallersDuringRefresh(t *testing.T) {
 	clk := core.NewFakeClock(time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC))
 	var fetches int64
 	release := make(chan struct{})
-	c := New(func(context.Context) (*core.Credentials, error) {
+	c := newCredCache(func(context.Context) (*core.Credentials, error) {
 		atomic.AddInt64(&fetches, 1)
 		<-release // hold every caller in the window
 		return validCreds(clk), nil
-	}, WithClock(clk), WithBuffer(time.Minute), WithJitter(0))
+	}, WithClock(clk), WithBuffer(time.Minute), withJitter(0))
 
 	var wg sync.WaitGroup
 	got := make([]string, 100)
@@ -231,11 +231,11 @@ func TestRefreshFailureWithConcurrentWaiters(t *testing.T) {
 	clk := core.NewFakeClock(time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC))
 	var fetches int64
 	boom := errors.New("STS 503")
-	c := New(func(context.Context) (*core.Credentials, error) {
+	c := newCredCache(func(context.Context) (*core.Credentials, error) {
 		atomic.AddInt64(&fetches, 1)
 		time.Sleep(5 * time.Millisecond)
 		return nil, boom
-	}, WithClock(clk), WithBuffer(time.Minute), WithJitter(0), WithErrorTTL(time.Minute))
+	}, WithClock(clk), WithBuffer(time.Minute), withJitter(0), withErrorTTL(time.Minute))
 
 	var wg sync.WaitGroup
 	var errCount int64
@@ -263,12 +263,12 @@ func TestRecoveryAfterFailure(t *testing.T) {
 	clk := core.NewFakeClock(time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC))
 	var fail atomic.Bool
 	fail.Store(true)
-	c := New(func(context.Context) (*core.Credentials, error) {
+	c := newCredCache(func(context.Context) (*core.Credentials, error) {
 		if fail.Load() {
 			return nil, errors.New("down")
 		}
 		return validCreds(clk), nil
-	}, WithClock(clk), WithBuffer(time.Minute), WithJitter(0), WithErrorTTL(10*time.Millisecond))
+	}, WithClock(clk), WithBuffer(time.Minute), withJitter(0), withErrorTTL(10*time.Millisecond))
 
 	if _, err := c.Get(context.Background()); err == nil {
 		t.Fatal("want the initial failure")
@@ -286,11 +286,11 @@ func TestCallerCancellationDoesNotAbortTheRefresh(t *testing.T) {
 	clk := core.NewFakeClock(time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC))
 	release := make(chan struct{})
 	var fetches int64
-	c := New(func(context.Context) (*core.Credentials, error) {
+	c := newCredCache(func(context.Context) (*core.Credentials, error) {
 		atomic.AddInt64(&fetches, 1)
 		<-release
 		return validCreds(clk), nil
-	}, WithClock(clk), WithBuffer(time.Minute), WithJitter(0))
+	}, WithClock(clk), WithBuffer(time.Minute), withJitter(0))
 
 	// A patient caller starts the refresh.
 	patient := make(chan error, 1)
@@ -324,10 +324,10 @@ func TestCallerCancellationDoesNotAbortTheRefresh(t *testing.T) {
 func TestInvalidateForcesARefresh(t *testing.T) {
 	clk := core.NewFakeClock(time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC))
 	var fetches int64
-	c := New(func(context.Context) (*core.Credentials, error) {
+	c := newCredCache(func(context.Context) (*core.Credentials, error) {
 		atomic.AddInt64(&fetches, 1)
 		return validCreds(clk), nil
-	}, WithClock(clk), WithBuffer(time.Minute), WithJitter(0))
+	}, WithClock(clk), WithBuffer(time.Minute), withJitter(0))
 
 	if _, err := c.Get(context.Background()); err != nil {
 		t.Fatal(err)
@@ -351,15 +351,15 @@ func TestInvalidateForcesARefresh(t *testing.T) {
 
 // Jitter must stay inside its bound, or a fleet either synchronizes or refreshes far too early.
 func TestJitterStaysWithinBounds(t *testing.T) {
-	c := New(func(context.Context) (*core.Credentials, error) { return nil, nil },
-		WithJitter(30*time.Second))
+	c := newCredCache(func(context.Context) (*core.Credentials, error) { return nil, nil },
+		withJitter(30*time.Second))
 	for i := 0; i < 1000; i++ {
 		if d := c.drawJitter(); d < 0 || d >= 30*time.Second {
 			t.Fatalf("drawJitter() = %v, outside [0, 30s)", d)
 		}
 	}
-	zero := New(func(context.Context) (*core.Credentials, error) { return nil, nil }, WithJitter(0))
+	zero := newCredCache(func(context.Context) (*core.Credentials, error) { return nil, nil }, withJitter(0))
 	if d := zero.drawJitter(); d != 0 {
-		t.Errorf("WithJitter(0) must be deterministic, got %v", d)
+		t.Errorf("withJitter(0) must be deterministic, got %v", d)
 	}
 }

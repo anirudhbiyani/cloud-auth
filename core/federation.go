@@ -158,7 +158,6 @@ func (SystemClock) Now() time.Time { return time.Now() }
 // FakeClock is a manually-advanced Clock for tests.
 type FakeClock struct{ t time.Time }
 
-// NewFakeClock returns a FakeClock fixed at t.
 func NewFakeClock(t time.Time) *FakeClock { return &FakeClock{t: t} }
 
 func (f *FakeClock) Now() time.Time { return f.t }

@@ -96,34 +96,34 @@ type ARMClient interface {
 	DeleteManagedIdentityFederatedCredential(ctx context.Context, subscriptionID, resourceGroup, identityName, credentialName string) error
 }
 
-// Application represents an Azure AD application registration.
+// Application represents an Azure AD application registration. It, ServicePrincipal and FederatedIdentityCredential are also their Graph wire shapes.
 type Application struct {
-	ID             string
-	AppID          string
-	DisplayName    string
-	IdentifierUris []string
-	SignInAudience string
+	ID             string   `json:"id,omitempty"`
+	AppID          string   `json:"appId,omitempty"`
+	DisplayName    string   `json:"displayName,omitempty"`
+	IdentifierUris []string `json:"identifierUris,omitempty"`
+	SignInAudience string   `json:"signInAudience,omitempty"`
 	// Tags are the application's free-form Graph tags; cloudAuthAppTag marks one this tool created.
-	Tags                 []string
-	FederatedCredentials []*FederatedIdentityCredential
+	Tags                 []string                       `json:"tags,omitempty"`
+	FederatedCredentials []*FederatedIdentityCredential `json:"-"`
 }
 
 // ServicePrincipal represents an Azure AD service principal.
 type ServicePrincipal struct {
-	ID          string
-	AppID       string
-	DisplayName string
-	ObjectID    string
+	ID          string `json:"id"`
+	AppID       string `json:"appId"`
+	DisplayName string `json:"displayName"`
+	ObjectID    string `json:"-"`
 }
 
 // FederatedIdentityCredential represents a federated identity credential.
 type FederatedIdentityCredential struct {
-	ID          string
-	Name        string
-	Issuer      string
-	Subject     string
-	Audiences   []string
-	Description string
+	ID          string   `json:"id,omitempty"`
+	Name        string   `json:"name,omitempty"`
+	Issuer      string   `json:"issuer,omitempty"`
+	Subject     string   `json:"subject,omitempty"`
+	Audiences   []string `json:"audiences,omitempty"`
+	Description string   `json:"description,omitempty"`
 }
 
 // ManagedIdentity represents an Azure managed identity.
@@ -150,16 +150,12 @@ type ProviderOption func(*Provider)
 
 // WithGraphClient sets the Graph client.
 func WithGraphClient(client GraphClient) ProviderOption {
-	return func(p *Provider) {
-		p.graphClient = client
-	}
+	return func(p *Provider) { p.graphClient = client }
 }
 
 // WithARMClient sets the ARM client.
 func WithARMClient(client ARMClient) ProviderOption {
-	return func(p *Provider) {
-		p.armClient = client
-	}
+	return func(p *Provider) { p.armClient = client }
 }
 
 // New creates a new Azure provider.
@@ -172,20 +168,10 @@ func New(opts ...ProviderOption) *Provider {
 }
 
 // Name implements core.Provider.
-func (p *Provider) Name() core.Cloud {
-	return core.Azure
-}
+func (p *Provider) Name() core.Cloud { return core.Azure }
 
 // Capabilities implements core.Provider.
-func (p *Provider) Capabilities() []core.Capability {
-	return []core.Capability{
-		core.CapabilitySetup,
-		core.CapabilityValidate,
-		core.CapabilityDelete,
-		core.CapabilityDryRun,
-		core.CapabilityFederationOIDC,
-	}
-}
+func (p *Provider) Capabilities() []core.Capability { return core.LifecycleCapabilities() }
 
 // requireClients reports whether this provider can talk to Azure at all.
 func (p *Provider) requireClients(ctx context.Context, needGraph, needARM bool) error {
@@ -222,7 +208,11 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 		if s == nil {
 			return nil, core.ErrValidation("spec is nil").WithProvider(core.Azure)
 		}
-		return p.setupK8sFederation(ctx, s, opts)
+		translated, err := k8sToFederatedCredentialSpec(s)
+		if err != nil {
+			return nil, err
+		}
+		return p.setupFederatedCredential(ctx, translated, opts)
 	default:
 		return nil, core.ErrValidation(fmt.Sprintf("unsupported spec type: %T", spec)).
 			WithProvider(core.Azure)
@@ -230,20 +220,19 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 }
 
 func (p *Provider) setupFederatedCredential(ctx context.Context, spec *core.AzureFederatedCredentialSpec, opts core.SetupOptions) (*core.Outputs, error) {
-	var plan core.Plan
-	resourceIDs := make(map[string]string)
-
 	switch spec.IdentityType {
 	case "app_registration":
-		return p.setupAppRegistrationFederated(ctx, spec, opts, &plan, resourceIDs)
+		return p.setupAppRegistrationFederated(ctx, spec, opts)
 	case "managed_identity":
-		return p.setupManagedIdentityFederated(ctx, spec, opts, &plan, resourceIDs)
+		return p.setupManagedIdentityFederated(ctx, spec, opts)
 	default:
 		return nil, core.ErrValidation("invalid identity_type")
 	}
 }
 
-func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core.AzureFederatedCredentialSpec, opts core.SetupOptions, plan *core.Plan, resourceIDs map[string]string) (*core.Outputs, error) {
+func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core.AzureFederatedCredentialSpec, opts core.SetupOptions) (*core.Outputs, error) {
+	resourceIDs := make(map[string]string)
+	planned := 0 // resources a dry run reports it would create or update
 	var appID string
 	var appObjectID string
 	var createdApp bool
@@ -293,16 +282,10 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 			appID = existing.AppID
 			appObjectID = existing.ID
 		} else {
-			plan.Add("create", "application", map[string]interface{}{"display_name": spec.ApplicationDisplayName})
+			planned++
 		}
 
 		if existing == nil && !opts.DryRun {
-			if p.graphClient == nil {
-				return nil, core.ErrValidation("Azure Graph client not configured").
-					WithProvider(core.Azure).
-					WithDetail("hint", "Configure Azure credentials or use --dry-run")
-			}
-
 			app, err := p.graphClient.CreateApplication(ctx, &Application{
 				DisplayName:    spec.ApplicationDisplayName,
 				SignInAudience: "AzureADMyOrg",
@@ -331,8 +314,6 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 			}
 		}
 		if sp == nil {
-			plan.Add("create", "service-principal", map[string]interface{}{"app_id": appID})
-
 			var err error
 			if sp, err = p.graphClient.CreateServicePrincipal(ctx, appID); err != nil {
 				failure := permErr("failed to create service principal", err)
@@ -348,11 +329,7 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 	}
 
 	// Step 3: Add federated identity credential
-	plan.Add("create", "federated-identity-credential", map[string]interface{}{
-		"name":    spec.FederatedCredentialName,
-		"issuer":  spec.Issuer,
-		"subject": spec.Subject,
-	})
+	planned++
 
 	if !opts.DryRun {
 		// Credential names are unique per application and Graph refuses a duplicate, so a re-run must find the one it made last time rather than create.
@@ -378,16 +355,11 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 	}
 
 	if _, reused := resourceIDs["federated_credential_id"]; !opts.DryRun && !reused {
-		audiences := spec.Audiences
-		if len(audiences) == 0 {
-			audiences = []string{"api://AzureADTokenExchange"}
-		}
-
 		cred, err := p.graphClient.CreateFederatedIdentityCredential(ctx, appObjectID, &FederatedIdentityCredential{
 			Name:        spec.FederatedCredentialName,
 			Issuer:      spec.Issuer,
 			Subject:     spec.Subject,
-			Audiences:   audiences,
+			Audiences:   audiencesOrDefault(spec),
 			Description: "Created by cloud-auth",
 		})
 		if err != nil {
@@ -402,23 +374,11 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 		resourceIDs["federated_credential_id"] = cred.ID
 	}
 
-	// Step 4: Create role assignments if specified.
-	var roleAssignmentErrs []error
-	for _, ra := range spec.RoleAssignments {
-		plan.Add("create", "role-assignment", map[string]interface{}{
-			"role":  ra.RoleDefinitionID,
-			"scope": ra.Scope,
-		})
-
-		if !opts.DryRun {
-			spID := resourceIDs["service_principal_id"]
-			if spID != "" {
-				if err := p.grantRole(ctx, ra, spID, resourceIDs); err != nil {
-					roleAssignmentErrs = append(roleAssignmentErrs,
-						fmt.Errorf("role %s on scope %s: %w", ra.RoleDefinitionID, ra.Scope, err))
-				}
-			}
-		}
+	// Step 4: Create role assignments if specified. Failures are collected, not fatal — see roleAssignmentWarnings.
+	planned += len(spec.RoleAssignments)
+	var instructions []string
+	if spID := resourceIDs["service_principal_id"]; !opts.DryRun && spID != "" {
+		instructions = p.grantRoles(ctx, spec, spID, resourceIDs)
 	}
 
 	recordExpectedTrust(resourceIDs, spec)
@@ -426,16 +386,8 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 	ref := core.CreateMechanismRef(core.MechanismAzureFederatedCredential, core.Azure, resourceIDs)
 	ref.Owned = createdApp // Only the run that created the app owns it: a later mechanism sharing the app must not delete it from under the first
 
-	instructions := roleAssignmentWarnings(roleAssignmentErrs)
-
 	if opts.DryRun {
-		plan.Summary = fmt.Sprintf("Would create/update %d resources for Azure federated credential", len(plan.Actions))
-		return &core.Outputs{
-			Ref: ref,
-			Values: map[string]string{
-				"plan": plan.Summary,
-			},
-		}, nil
+		return core.DryRunOutputs(ref, fmt.Sprintf("Would create/update %d resources for Azure federated credential", planned)), nil
 	}
 
 	return &core.Outputs{
@@ -463,7 +415,9 @@ func roleAssignmentWarnings(errs []error) []string {
 	return out
 }
 
-func (p *Provider) setupManagedIdentityFederated(ctx context.Context, spec *core.AzureFederatedCredentialSpec, opts core.SetupOptions, plan *core.Plan, resourceIDs map[string]string) (*core.Outputs, error) {
+func (p *Provider) setupManagedIdentityFederated(ctx context.Context, spec *core.AzureFederatedCredentialSpec, opts core.SetupOptions) (*core.Outputs, error) {
+	resourceIDs := make(map[string]string)
+	planned := 0 // resources a dry run reports it would create or update
 	var createdIdentity bool
 
 	if !opts.DryRun {
@@ -489,18 +443,9 @@ func (p *Provider) setupManagedIdentityFederated(ctx context.Context, spec *core
 	}
 
 	if !identityExists && spec.CreateManagedIdentity {
-		plan.Add("create", "managed-identity", map[string]interface{}{
-			"name":           spec.ManagedIdentityName,
-			"resource_group": spec.ResourceGroup,
-		})
+		planned++
 
 		if !opts.DryRun {
-			if p.armClient == nil {
-				return nil, core.ErrValidation("Azure ARM client not configured").
-					WithProvider(core.Azure).
-					WithDetail("hint", "Configure Azure credentials or use --dry-run")
-			}
-
 			// Default to eastus, should be configurable
 			var err error
 			mi, err = p.armClient.CreateManagedIdentity(ctx, spec.SubscriptionID, spec.ResourceGroup, spec.ManagedIdentityName, "eastus")
@@ -524,25 +469,16 @@ func (p *Provider) setupManagedIdentityFederated(ctx context.Context, spec *core
 	resourceIDs["identity_name"] = spec.ManagedIdentityName
 
 	// Step 2: Add federated credential
-	plan.Add("create", "federated-identity-credential", map[string]interface{}{
-		"name":    spec.FederatedCredentialName,
-		"issuer":  spec.Issuer,
-		"subject": spec.Subject,
-	})
+	planned++
 
 	if !opts.DryRun {
-		audiences := spec.Audiences
-		if len(audiences) == 0 {
-			audiences = []string{"api://AzureADTokenExchange"}
-		}
-
 		cred, err := p.armClient.CreateManagedIdentityFederatedCredential(ctx,
 			spec.SubscriptionID, spec.ResourceGroup, spec.ManagedIdentityName,
 			&FederatedIdentityCredential{
 				Name:      spec.FederatedCredentialName,
 				Issuer:    spec.Issuer,
 				Subject:   spec.Subject,
-				Audiences: audiences,
+				Audiences: audiencesOrDefault(spec),
 			})
 		if err != nil {
 			failure := permErr("failed to create federated credential", err)
@@ -558,20 +494,11 @@ func (p *Provider) setupManagedIdentityFederated(ctx context.Context, spec *core
 		resourceIDs["federated_credential_name"] = spec.FederatedCredentialName
 	}
 
-	// Step 3: Create role assignments Collected, not printed — see roleAssignmentWarnings.
-	var roleAssignmentErrs []error
-	for _, ra := range spec.RoleAssignments {
-		plan.Add("create", "role-assignment", map[string]interface{}{
-			"role":  ra.RoleDefinitionID,
-			"scope": ra.Scope,
-		})
-
-		if !opts.DryRun && mi != nil {
-			if err := p.grantRole(ctx, ra, mi.PrincipalID, resourceIDs); err != nil {
-				roleAssignmentErrs = append(roleAssignmentErrs,
-					fmt.Errorf("role %s on scope %s: %w", ra.RoleDefinitionID, ra.Scope, err))
-			}
-		}
+	// Step 3: Create role assignments. Failures are collected, not fatal — see roleAssignmentWarnings.
+	planned += len(spec.RoleAssignments)
+	var instructions []string
+	if !opts.DryRun && mi != nil {
+		instructions = p.grantRoles(ctx, spec, mi.PrincipalID, resourceIDs)
 	}
 
 	recordExpectedTrust(resourceIDs, spec)
@@ -580,13 +507,7 @@ func (p *Provider) setupManagedIdentityFederated(ctx context.Context, spec *core
 	ref.Owned = createdIdentity
 
 	if opts.DryRun {
-		plan.Summary = fmt.Sprintf("Would create/update %d resources for Azure federated credential", len(plan.Actions))
-		return &core.Outputs{
-			Ref: ref,
-			Values: map[string]string{
-				"plan": plan.Summary,
-			},
-		}, nil
+		return core.DryRunOutputs(ref, fmt.Sprintf("Would create/update %d resources for Azure federated credential", planned)), nil
 	}
 
 	return &core.Outputs{
@@ -596,7 +517,7 @@ func (p *Provider) setupManagedIdentityFederated(ctx context.Context, spec *core
 			"tenant_id":                 spec.TenantID,
 			"federated_credential_name": spec.FederatedCredentialName,
 		},
-		Instructions: roleAssignmentWarnings(roleAssignmentErrs),
+		Instructions: instructions,
 	}, nil
 }
 
@@ -615,24 +536,16 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 	switch ref.Type {
 	case core.MechanismAzureFederatedCredential:
 		if appID := ref.ResourceIDs["app_object_id"]; appID != "" {
-			validators = append(validators, &appExistsValidator{client: p.graphClient, appID: appID})
+			validators = append(validators, appExists(p.graphClient, appID))
 
 			if credID := ref.ResourceIDs["federated_credential_id"]; credID != "" {
-				validators = append(validators, &federatedCredentialExistsValidator{
-					client: p.graphClient,
-					appID:  appID,
-					credID: credID,
-				})
+				validators = append(validators, federatedCredentialExists(p.graphClient, appID, credID))
 			}
 		}
 
 		if identityName := ref.ResourceIDs["identity_name"]; identityName != "" {
-			validators = append(validators, &managedIdentityExistsValidator{
-				client:         p.armClient,
-				subscriptionID: ref.ResourceIDs["subscription_id"],
-				resourceGroup:  ref.ResourceIDs["resource_group"],
-				identityName:   identityName,
-			})
+			validators = append(validators, managedIdentityExists(p.armClient,
+				ref.ResourceIDs["subscription_id"], ref.ResourceIDs["resource_group"], identityName))
 		}
 
 		// Compare the live federated identity credential against the recorded intent.
@@ -642,7 +555,7 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 		if expIssuer != "" || expSubject != "" || expAudience != "" {
 			validators = append(validators, core.NewTrustPolicyMatchValidator(
 				expIssuer, expAudience, expSubject,
-				core.WithTrustPolicySource(p)))
+				p))
 
 			// Breadth is scored unconditionally, unlike the match check above: it needs no recorded intent, only the live policy.
 			validators = append(validators, core.NewSubjectBreadthValidator(p))
@@ -666,8 +579,7 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 		}
 	}
 
-	report := core.RunValidation(ctx, ref, validators)
-	return report, nil
+	return core.RunValidation(ctx, ref, validators), nil
 }
 
 // Delete implements core.LifecycleProvider.
@@ -755,124 +667,70 @@ func isNotFoundError(err error) bool {
 
 // Validators
 
-type appExistsValidator struct {
-	client GraphClient
-	appID  string
+func appExists(client GraphClient, appID string) core.Validator {
+	return core.NewCheckFunc("azure_app_exists", "Application Exists", "Checks if the Azure AD application exists", core.SeverityCritical,
+		func(ctx context.Context, check *core.ValidationCheck) {
+			check.Evidence["app_id"] = appID
+			app, err := client.GetApplication(ctx, appID)
+			if err != nil {
+				check.Fail(err, "Create the application or run setup again")
+				return
+			}
+			if app == nil {
+				notVerified(check, "application", "Graph", "application")
+				return
+			}
+			check.Status = core.CheckStatusPassed
+			check.Evidence["display_name"] = app.DisplayName
+		})
 }
 
-func (v *appExistsValidator) ID() string          { return "azure_app_exists" }
-func (v *appExistsValidator) Name() string        { return "Application Exists" }
-func (v *appExistsValidator) Description() string { return "Checks if the Azure AD application exists" }
-
-func (v *appExistsValidator) Validate(ctx context.Context, ref core.MechanismRef) core.ValidationCheck {
-	check := core.NewCheck(v, core.SeverityCritical)
-	check.Evidence["app_id"] = v.appID
-
-	app, err := v.client.GetApplication(ctx, v.appID)
-	if err != nil {
-		check.Status = core.CheckStatusFailed
-		check.Evidence["error"] = err.Error()
-		check.Remediation = "Create the application or run setup again"
-		return check
-	}
-	// A nil result with a NIL error is a real answer shape — a 200 with an empty body, or a client returning a zero value — and dereferencing it panics inside a validator, which is the one place that must not: a validate run over several mechanisms would take the whole command down rather than report one bad check.
-	if app == nil {
-		check.Status = core.CheckStatusSkipped
-		check.Message = "the application was NOT verified: the Graph client returned no " +
-			"application and no error"
-		check.Remediation = "Re-run validate; if this persists the Graph response is not the " +
-			"shape this client expects."
-		return check
-	}
-
-	check.Status = core.CheckStatusPassed
-	check.Evidence["display_name"] = app.DisplayName
-	return check
+func federatedCredentialExists(client GraphClient, appID, credID string) core.Validator {
+	return core.NewCheckFunc("azure_federated_cred_exists", "Federated Credential Exists", "Checks if the federated credential exists", core.SeverityCritical,
+		func(ctx context.Context, check *core.ValidationCheck) {
+			check.Evidence["credential_id"] = credID
+			cred, err := client.GetFederatedIdentityCredential(ctx, appID, credID)
+			if err != nil {
+				check.Fail(err, "Create the federated credential or run setup again")
+				return
+			}
+			if cred == nil {
+				notVerified(check, "federated credential", "Graph", "credential")
+				return
+			}
+			check.Status = core.CheckStatusPassed
+			check.Evidence["issuer"] = cred.Issuer
+			check.Evidence["subject"] = cred.Subject
+		})
 }
 
-type federatedCredentialExistsValidator struct {
-	client GraphClient
-	appID  string
-	credID string
+func managedIdentityExists(client ARMClient, subscriptionID, resourceGroup, identityName string) core.Validator {
+	return core.NewCheckFunc("azure_mi_exists", "Managed Identity Exists", "Checks if the managed identity exists", core.SeverityCritical,
+		func(ctx context.Context, check *core.ValidationCheck) {
+			check.Evidence["identity_name"] = identityName
+			mi, err := client.GetManagedIdentity(ctx, subscriptionID, resourceGroup, identityName)
+			if err != nil {
+				check.Fail(err, "Create the managed identity or run setup again")
+				return
+			}
+			if mi == nil {
+				notVerified(check, "managed identity", "ARM", "identity")
+				return
+			}
+			check.Status = core.CheckStatusPassed
+			check.Evidence["client_id"] = mi.ClientID
+			check.Evidence["principal_id"] = mi.PrincipalID
+		})
 }
 
-func (v *federatedCredentialExistsValidator) ID() string   { return "azure_federated_cred_exists" }
-func (v *federatedCredentialExistsValidator) Name() string { return "Federated Credential Exists" }
-func (v *federatedCredentialExistsValidator) Description() string {
-	return "Checks if the federated credential exists"
+// notVerified marks a check skipped when a client returned a nil result with a NIL error. That is a real answer shape — a 200 with an empty body, or a client returning a zero value — and dereferencing it panics inside a validator, which is the one place that must not: a validate run over several mechanisms would take the whole command down rather than report one bad check.
+func notVerified(check *core.ValidationCheck, what, api, noun string) {
+	check.Status = core.CheckStatusSkipped
+	check.Message = "the " + what + " was NOT verified: the " + api + " client returned no " + noun + " and no error"
+	check.Remediation = "Re-run validate; if this persists the " + api + " response is not the shape this client expects."
 }
 
-func (v *federatedCredentialExistsValidator) Validate(ctx context.Context, ref core.MechanismRef) core.ValidationCheck {
-	check := core.NewCheck(v, core.SeverityCritical)
-	check.Evidence["credential_id"] = v.credID
-
-	cred, err := v.client.GetFederatedIdentityCredential(ctx, v.appID, v.credID)
-	if err != nil {
-		check.Status = core.CheckStatusFailed
-		check.Evidence["error"] = err.Error()
-		check.Remediation = "Create the federated credential or run setup again"
-		return check
-	}
-	if cred == nil {
-		check.Status = core.CheckStatusSkipped
-		check.Message = "the federated credential was NOT verified: the Graph client returned " +
-			"no credential and no error"
-		check.Remediation = "Re-run validate; if this persists the Graph response is not the " +
-			"shape this client expects."
-		return check
-	}
-
-	check.Status = core.CheckStatusPassed
-	check.Evidence["issuer"] = cred.Issuer
-	check.Evidence["subject"] = cred.Subject
-	return check
-}
-
-type managedIdentityExistsValidator struct {
-	client         ARMClient
-	subscriptionID string
-	resourceGroup  string
-	identityName   string
-}
-
-func (v *managedIdentityExistsValidator) ID() string   { return "azure_mi_exists" }
-func (v *managedIdentityExistsValidator) Name() string { return "Managed Identity Exists" }
-func (v *managedIdentityExistsValidator) Description() string {
-	return "Checks if the managed identity exists"
-}
-
-func (v *managedIdentityExistsValidator) Validate(ctx context.Context, ref core.MechanismRef) core.ValidationCheck {
-	check := core.NewCheck(v, core.SeverityCritical)
-	check.Evidence["identity_name"] = v.identityName
-
-	mi, err := v.client.GetManagedIdentity(ctx, v.subscriptionID, v.resourceGroup, v.identityName)
-	if err != nil {
-		check.Status = core.CheckStatusFailed
-		check.Evidence["error"] = err.Error()
-		check.Remediation = "Create the managed identity or run setup again"
-		return check
-	}
-	if mi == nil {
-		check.Status = core.CheckStatusSkipped
-		check.Message = "the managed identity was NOT verified: the ARM client returned no " +
-			"identity and no error"
-		check.Remediation = "Re-run validate; if this persists the ARM response is not the " +
-			"shape this client expects."
-		return check
-	}
-
-	check.Status = core.CheckStatusPassed
-	check.Evidence["client_id"] = mi.ClientID
-	check.Evidence["principal_id"] = mi.PrincipalID
-	return check
-}
-
-func init() {
-	// Register with default registry Panic rather than discard: Register fails only on a duplicate name, which is a programming error, and the alternative is a provider that silently does not exist.
-	if err := core.Register(New()); err != nil {
-		panic("cloud-auth/provider/azure: registering the Azure provider: " + err.Error())
-	}
-}
+func init() { core.MustRegister(New()) }
 
 // findApplicationByDisplayName returns the one application with that display name, nil when there is none, and an error when there are several: names are not unique in Entra, and guessing would attach a trust to somebody else's app.
 func (p *Provider) findApplicationByDisplayName(ctx context.Context, displayName string) (*Application, error) {
@@ -917,10 +775,7 @@ func rollbackContext(ctx context.Context) (context.Context, context.CancelFunc) 
 
 // credentialMismatch describes how an existing federated credential differs from the spec, or returns "" when reusing it is safe.
 func credentialMismatch(live *FederatedIdentityCredential, spec *core.AzureFederatedCredentialSpec) string {
-	want := spec.Audiences
-	if len(want) == 0 {
-		want = []string{"api://AzureADTokenExchange"}
-	}
+	want := audiencesOrDefault(spec)
 	switch {
 	case strings.TrimSuffix(live.Issuer, "/") != strings.TrimSuffix(spec.Issuer, "/"):
 		return fmt.Sprintf("issuer is %q, spec has %q", live.Issuer, spec.Issuer)
@@ -930,6 +785,25 @@ func credentialMismatch(live *FederatedIdentityCredential, spec *core.AzureFeder
 		return fmt.Sprintf("audiences are %q, spec has %q", live.Audiences, want)
 	}
 	return ""
+}
+
+// audiencesOrDefault returns the spec's audiences, or the token-exchange audience Entra expects when none is given.
+func audiencesOrDefault(spec *core.AzureFederatedCredentialSpec) []string {
+	if len(spec.Audiences) == 0 {
+		return []string{"api://AzureADTokenExchange"}
+	}
+	return spec.Audiences
+}
+
+// grantRoles assigns the spec's roles to the principal and renders the failures as caller-visible warnings.
+func (p *Provider) grantRoles(ctx context.Context, spec *core.AzureFederatedCredentialSpec, principalID string, resourceIDs map[string]string) []string {
+	var errs []error
+	for _, ra := range spec.RoleAssignments {
+		if err := p.grantRole(ctx, ra, principalID, resourceIDs); err != nil {
+			errs = append(errs, fmt.Errorf("role %s on scope %s: %w", ra.RoleDefinitionID, ra.Scope, err))
+		}
+	}
+	return roleAssignmentWarnings(errs)
 }
 
 // sameRoleDefinition compares role definition ids, which appear both fully qualified and as the bare GUID.

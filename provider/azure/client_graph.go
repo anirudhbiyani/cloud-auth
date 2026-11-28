@@ -10,55 +10,14 @@ import (
 
 // Microsoft Graph: applications, service principals and federated identity credentials.
 
-// wireApplication is the Graph shape of an application object.
-type wireApplication struct {
-	ID             string   `json:"id,omitempty"`
-	AppID          string   `json:"appId,omitempty"`
-	DisplayName    string   `json:"displayName,omitempty"`
-	IdentifierUris []string `json:"identifierUris,omitempty"`
-	SignInAudience string   `json:"signInAudience,omitempty"`
-	Tags           []string `json:"tags,omitempty"`
-}
-
-func (a *wireApplication) toDomain() *Application {
-	return &Application{
-		ID: a.ID, AppID: a.AppID, DisplayName: a.DisplayName,
-		IdentifierUris: a.IdentifierUris, SignInAudience: a.SignInAudience, Tags: a.Tags,
-	}
-}
-
-// wireFIC is the shape of a federated identity credential.
-type wireFIC struct {
-	ID          string   `json:"id,omitempty"`
-	Name        string   `json:"name,omitempty"`
-	Issuer      string   `json:"issuer,omitempty"`
-	Subject     string   `json:"subject,omitempty"`
-	Audiences   []string `json:"audiences,omitempty"`
-	Description string   `json:"description,omitempty"`
-}
-
-func (f *wireFIC) toDomain() *FederatedIdentityCredential {
-	return &FederatedIdentityCredential{
-		ID: f.ID, Name: f.Name, Issuer: f.Issuer, Subject: f.Subject,
-		Audiences: f.Audiences, Description: f.Description,
-	}
-}
-
-func ficFromDomain(c *FederatedIdentityCredential) *wireFIC {
-	return &wireFIC{
-		Name: c.Name, Issuer: c.Issuer, Subject: c.Subject,
-		Audiences: c.Audiences, Description: c.Description,
-	}
-}
-
 // GetApplication reads an application by object id.
 func (c *restClient) GetApplication(ctx context.Context, id string) (*Application, error) {
-	var out wireApplication
+	var out Application
 	endpoint := fmt.Sprintf("%s/applications/%s", c.graphURL, url.PathEscape(id))
 	if err := c.do(ctx, http.MethodGet, endpoint, graphScope, nil, &out, id); err != nil {
 		return nil, err
 	}
-	return out.toDomain(), nil
+	return &out, nil
 }
 
 // CreateApplication registers a new application.
@@ -66,7 +25,7 @@ func (c *restClient) CreateApplication(ctx context.Context, app *Application) (*
 	if app == nil || app.DisplayName == "" {
 		return nil, fmt.Errorf("azure: application display name is required")
 	}
-	body := &wireApplication{
+	body := &Application{
 		DisplayName:    app.DisplayName,
 		IdentifierUris: app.IdentifierUris,
 		SignInAudience: app.SignInAudience,
@@ -76,11 +35,11 @@ func (c *restClient) CreateApplication(ctx context.Context, app *Application) (*
 		// Single tenant unless asked otherwise.
 		body.SignInAudience = "AzureADMyOrg"
 	}
-	var out wireApplication
+	var out Application
 	if err := c.do(ctx, http.MethodPost, c.graphURL+"/applications", graphScope, body, &out, app.DisplayName); err != nil {
 		return nil, err
 	}
-	return out.toDomain(), nil
+	return &out, nil
 }
 
 // DeleteApplication deletes an application by object id.
@@ -97,15 +56,13 @@ func (c *restClient) ListApplications(ctx context.Context) ([]*Application, erro
 	// Graph pages with @odata.nextLink.
 	for n := 1; endpoint != ""; n++ {
 		var page struct {
-			Value    []wireApplication `json:"value"`
-			NextLink string            `json:"@odata.nextLink"`
+			Value    []*Application `json:"value"`
+			NextLink string         `json:"@odata.nextLink"`
 		}
 		if err := c.do(ctx, http.MethodGet, endpoint, graphScope, nil, &page, "applications"); err != nil {
 			return nil, err
 		}
-		for i := range page.Value {
-			all = append(all, page.Value[i].toDomain())
-		}
+		all = append(all, page.Value...)
 		next, err := nextPage(endpoint, page.NextLink, n)
 		if err != nil {
 			return nil, err
@@ -120,44 +77,37 @@ func (c *restClient) CreateServicePrincipal(ctx context.Context, appID string) (
 	if appID == "" {
 		return nil, fmt.Errorf("azure: application id is required")
 	}
-	var out struct {
-		ID          string `json:"id"`
-		AppID       string `json:"appId"`
-		DisplayName string `json:"displayName"`
-	}
+	var out ServicePrincipal
 	body := map[string]string{"appId": appID}
 	if err := c.do(ctx, http.MethodPost, c.graphURL+"/servicePrincipals", graphScope, body, &out, appID); err != nil {
 		return nil, err
 	}
-	return &ServicePrincipal{ID: out.ID, AppID: out.AppID, DisplayName: out.DisplayName, ObjectID: out.ID}, nil
+	out.ObjectID = out.ID
+	return &out, nil
 }
 
 // GetFederatedIdentityCredential reads one credential on an application.
 func (c *restClient) GetFederatedIdentityCredential(ctx context.Context, appID, credentialID string) (*FederatedIdentityCredential, error) {
-	var out wireFIC
+	var out FederatedIdentityCredential
 	endpoint := fmt.Sprintf("%s/applications/%s/federatedIdentityCredentials/%s",
 		c.graphURL, url.PathEscape(appID), url.PathEscape(credentialID))
 	if err := c.do(ctx, http.MethodGet, endpoint, graphScope, nil, &out, credentialID); err != nil {
 		return nil, err
 	}
-	return out.toDomain(), nil
+	return &out, nil
 }
 
 // ListFederatedIdentityCredentials lists the credentials on an application.
 func (c *restClient) ListFederatedIdentityCredentials(ctx context.Context, appID string) ([]*FederatedIdentityCredential, error) {
 	var page struct {
-		Value []wireFIC `json:"value"`
+		Value []*FederatedIdentityCredential `json:"value"`
 	}
 	endpoint := fmt.Sprintf("%s/applications/%s/federatedIdentityCredentials",
 		c.graphURL, url.PathEscape(appID))
 	if err := c.do(ctx, http.MethodGet, endpoint, graphScope, nil, &page, appID); err != nil {
 		return nil, err
 	}
-	out := make([]*FederatedIdentityCredential, 0, len(page.Value))
-	for i := range page.Value {
-		out = append(out, page.Value[i].toDomain())
-	}
-	return out, nil
+	return append([]*FederatedIdentityCredential{}, page.Value...), nil
 }
 
 // CreateFederatedIdentityCredential adds a credential to an application.
@@ -174,13 +124,16 @@ func (c *restClient) CreateFederatedIdentityCredential(ctx context.Context, appI
 		return nil, err
 	}
 
-	var out wireFIC
+	// The id is the server's to assign.
+	body := *cred
+	body.ID = ""
+	var out FederatedIdentityCredential
 	endpoint := fmt.Sprintf("%s/applications/%s/federatedIdentityCredentials",
 		c.graphURL, url.PathEscape(appID))
-	if err := c.createFICPaced(ctx, endpoint, graphScope, cred, &out); err != nil {
+	if err := c.doPaced(ctx, http.MethodPost, endpoint, graphScope, &body, &out, cred.Name); err != nil {
 		return nil, err
 	}
-	return out.toDomain(), nil
+	return &out, nil
 }
 
 // DeleteFederatedIdentityCredential removes a credential from an application.
@@ -188,23 +141,6 @@ func (c *restClient) DeleteFederatedIdentityCredential(ctx context.Context, appI
 	endpoint := fmt.Sprintf("%s/applications/%s/federatedIdentityCredentials/%s",
 		c.graphURL, url.PathEscape(appID), url.PathEscape(credentialID))
 	return c.do(ctx, http.MethodDelete, endpoint, graphScope, nil, nil, credentialID)
-}
-
-// createFICPaced serializes and paces federated-credential creation.
-func (c *restClient) createFICPaced(ctx context.Context, endpoint, scope string, cred *FederatedIdentityCredential, out any) error {
-	c.ficMu.Lock()
-	defer c.ficMu.Unlock()
-
-	if !c.lastFIC.IsZero() {
-		if wait := c.ficInterval - c.now().Sub(c.lastFIC); wait > 0 {
-			if err := c.sleep(ctx, wait); err != nil {
-				return err
-			}
-		}
-	}
-	err := c.do(ctx, http.MethodPost, endpoint, scope, ficFromDomain(cred), out, cred.Name)
-	c.lastFIC = c.now()
-	return err
 }
 
 // checkFICCapacity refuses the credential that would exceed Azure's cap.
@@ -261,11 +197,7 @@ func (c *restClient) FindServicePrincipalByAppID(ctx context.Context, appID stri
 		return nil, fmt.Errorf("azure: application id is required")
 	}
 	var page struct {
-		Value []struct {
-			ID          string `json:"id"`
-			AppID       string `json:"appId"`
-			DisplayName string `json:"displayName"`
-		} `json:"value"`
+		Value []ServicePrincipal `json:"value"`
 	}
 	// Percent-encoded, not form-encoded: Graph rejects '+' for a space in $filter.
 	endpoint := c.graphURL + "/servicePrincipals?$filter=" + url.PathEscape("appId eq '"+appID+"'")
@@ -275,6 +207,7 @@ func (c *restClient) FindServicePrincipalByAppID(ctx context.Context, appID stri
 	if len(page.Value) == 0 {
 		return nil, nil
 	}
-	sp := page.Value[0]
-	return &ServicePrincipal{ID: sp.ID, AppID: sp.AppID, DisplayName: sp.DisplayName, ObjectID: sp.ID}, nil
+	sp := &page.Value[0]
+	sp.ObjectID = sp.ID
+	return sp, nil
 }

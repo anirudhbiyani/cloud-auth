@@ -1,12 +1,13 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
@@ -18,14 +19,6 @@ import (
 )
 
 // `cloud-auth audit` — the cross-cloud trust inventory.
-
-// auditOpts are the command's flags.
-type auditOpts struct {
-	format       string
-	failOn       string
-	githubOwners []string
-	verbose      bool
-}
 
 func cmdAudit(ctx context.Context, args []string) error {
 	fs := newFlagSet("audit")
@@ -41,16 +34,16 @@ func cmdAudit(ctx context.Context, args []string) error {
 		return fmt.Errorf("unknown --format %q: use table or json", *format)
 	}
 
-	opts := &auditOpts{format: *format, failOn: *failOn, verbose: *verbose}
+	var githubOwners []string
 	if *owners != "" {
 		for _, o := range strings.Split(*owners, ",") {
 			if trimmed := strings.TrimSpace(o); trimmed != "" {
-				opts.githubOwners = append(opts.githubOwners, trimmed)
+				githubOwners = append(githubOwners, trimmed)
 			}
 		}
 	}
 
-	log := newLogger(opts.verbose)
+	log := newLogger(*verbose)
 	log.Info("enumerating federated trust", "clouds", "aws, gcp, azure, vault")
 
 	// Every wired provider that can enumerate.
@@ -62,14 +55,14 @@ func cmdAudit(ctx context.Context, args []string) error {
 	}
 
 	resolvers := []core.NamespaceResolver{
-		source.NewGitHubNamespaceResolver(source.WithOurGitHubOwners(opts.githubOwners...)),
+		source.NewGitHubNamespaceResolver(source.WithOurGitHubOwners(githubOwners...)),
 	}
 
 	records, failures := core.BuildInventory(ctx, sources, resolvers)
 
 	sortRecords(records)
 
-	if opts.format == "json" {
+	if *format == "json" {
 		if err := writeAuditJSON(os.Stdout, records, failures); err != nil {
 			return err
 		}
@@ -77,20 +70,14 @@ func cmdAudit(ctx context.Context, args []string) error {
 		writeAuditTable(os.Stdout, records, failures)
 	}
 
-	return auditExit(records, failures, opts.failOn)
+	return auditExit(records, failures, *failOn)
 }
 
 // sortRecords orders worst-first, then by resource so the output is diffable between runs.
 func sortRecords(records []core.TrustRecord) {
-	sort.SliceStable(records, func(i, j int) bool {
-		si, sj := records[i].Severity(), records[j].Severity()
-		if si != sj {
-			return si > sj
-		}
-		if records[i].Resource != records[j].Resource {
-			return records[i].Resource < records[j].Resource
-		}
-		return records[i].SubjectCondition < records[j].SubjectCondition
+	slices.SortStableFunc(records, func(a, b core.TrustRecord) int {
+		return cmp.Or(cmp.Compare(b.Severity(), a.Severity()),
+			cmp.Compare(a.Resource, b.Resource), cmp.Compare(a.SubjectCondition, b.SubjectCondition))
 	})
 }
 
@@ -153,13 +140,19 @@ func writeAuditTable(w io.Writer, records []core.TrustRecord, failures []error) 
 		"SEV", "RESOURCE", "SUBJECT", "BREADTH", "NAMESPACE")
 	fmt.Fprintln(w, strings.Repeat("-", 118))
 
-	var critical, warning int
+	var critical, warning, renameFragile, legacy int
 	for _, r := range records {
 		switch r.Severity() {
 		case core.FindingCritical:
 			critical++
 		case core.FindingWarning:
 			warning++
+		}
+		if r.RenameFragile {
+			renameFragile++
+		}
+		if r.LegacyProof {
+			legacy++
 		}
 		fmt.Fprintf(w, "%-6s %-38s %-42s %-9s %-18s\n",
 			severityMark(r.Severity()),
@@ -189,37 +182,17 @@ func writeAuditTable(w io.Writer, records []core.TrustRecord, failures []error) 
 		}
 	}
 
-	if renameFragile := countRenameFragile(records); renameFragile > 0 {
+	if renameFragile > 0 {
 		fmt.Fprintf(w, "\n%d trust(s) use GitHub's legacy subject format and will break the first\n"+
 			"time their repository is renamed or transferred. That enforcement applies to any\n"+
 			"renamed or transferred repository, not only to new ones.\n", renameFragile)
 	}
 
-	if legacy := countLegacyProof(records); legacy > 0 {
+	if legacy > 0 {
 		fmt.Fprintf(w, "\n%d trust(s) accept the legacy SigV4 GetCallerIdentity proof (GCP aws-type providers).\n"+
 			"Once the AWS account enables outbound identity federation, replace each with an oidc\n"+
 			"provider trusting the account's STS issuer, so every target verifies the same OIDC token.\n", legacy)
 	}
-}
-
-func countLegacyProof(records []core.TrustRecord) int {
-	var n int
-	for _, r := range records {
-		if r.LegacyProof {
-			n++
-		}
-	}
-	return n
-}
-
-func countRenameFragile(records []core.TrustRecord) int {
-	var n int
-	for _, r := range records {
-		if r.RenameFragile {
-			n++
-		}
-	}
-	return n
 }
 
 // shortResource trims an ARN to its recognisable tail.

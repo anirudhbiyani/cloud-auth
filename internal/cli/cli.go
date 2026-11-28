@@ -5,7 +5,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 )
@@ -38,16 +37,13 @@ func Main(v, c, d string) {
 
 // Diagnostic logging for the CLI.
 
-// logDest is where diagnostics go.
-func logDest() io.Writer { return os.Stderr }
-
-// newLogger returns the diagnostic logger.
+// newLogger returns the diagnostic logger, which writes to stderr.
 func newLogger(verbose bool) *slog.Logger {
 	level := slog.LevelWarn
 	if verbose {
 		level = slog.LevelInfo
 	}
-	return slog.New(slog.NewTextHandler(logDest(), &slog.HandlerOptions{
+	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
 		Level: level,
 		// Timestamps are dropped: these are interactive diagnostics on a terminal, not a log stream, and the audit record — which IS the log stream — carries its own timestamp.
 		ReplaceAttr: dropTime,

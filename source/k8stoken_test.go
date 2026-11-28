@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
-	"github.com/anirudhbiyani/cloud-auth/internal/k8stoken"
 )
 
 func decodeJSON(r *http.Request, v any) error {
@@ -54,12 +53,7 @@ func TestAWSMintIRSAFallsBackToTokenRequest(t *testing.T) {
 	os.WriteFile(tokFile, []byte(gcpJWT("sts.amazonaws.com")), 0600)
 
 	srv := fakeTokenRequestServer(t, "/api/v1/namespaces/ns/serviceaccounts/sa/token")
-	client := k8stoken.New(
-		k8stoken.WithBaseURL(srv.URL),
-		k8stoken.WithHTTPClient(srv.Client()),
-		k8stoken.WithBearerToken("pod-token"),
-		k8stoken.WithServiceAccount("ns", "sa"),
-	)
+	client := &tokenRequestClient{baseURL: srv.URL, httpClient: srv.Client(), bearerToken: "pod-token", namespace: "ns", serviceAcct: "sa"}
 
 	want := "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/aws"
 	a := NewAWS(
@@ -92,8 +86,7 @@ func TestAWSMintIRSAPrefersFileTokenWhenAudienceMatches(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
-	client := k8stoken.New(k8stoken.WithBaseURL(srv.URL), k8stoken.WithHTTPClient(srv.Client()),
-		k8stoken.WithBearerToken("t"), k8stoken.WithServiceAccount("ns", "sa"))
+	client := &tokenRequestClient{baseURL: srv.URL, httpClient: srv.Client(), bearerToken: "t", namespace: "ns", serviceAcct: "sa"}
 
 	a := NewAWS(
 		WithAWSEnv(envFunc(map[string]string{
@@ -117,12 +110,7 @@ func TestAzureMintAKSFallsBackToTokenRequest(t *testing.T) {
 	os.WriteFile(tokFile, []byte(azureJWT("api://AzureADTokenExchange")), 0600)
 
 	srv := fakeTokenRequestServer(t, "/api/v1/namespaces/ns/serviceaccounts/sa/token")
-	client := k8stoken.New(
-		k8stoken.WithBaseURL(srv.URL),
-		k8stoken.WithHTTPClient(srv.Client()),
-		k8stoken.WithBearerToken("pod-token"),
-		k8stoken.WithServiceAccount("ns", "sa"),
-	)
+	client := &tokenRequestClient{baseURL: srv.URL, httpClient: srv.Client(), bearerToken: "pod-token", namespace: "ns", serviceAcct: "sa"}
 
 	a := NewAzure(
 		WithAzureEnv(envFunc(map[string]string{

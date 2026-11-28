@@ -36,13 +36,8 @@ func (p *Provider) ListTrustRecords(ctx context.Context) ([]core.TrustRecord, er
 		creds, err := p.graphClient.ListFederatedIdentityCredentials(ctx, app.ID)
 		if err != nil {
 			// One unreadable application must not abort the tenant: a single app the caller cannot read would otherwise hide every other finding.
-			records = append(records, core.TrustRecord{
-				Cloud: core.Azure, Resource: app.ID, Name: app.DisplayName,
-				Liveness: core.LivenessResult{
-					State:  core.NamespaceUnknown,
-					Detail: fmt.Sprintf("could not read this application's federated credentials: %v", err),
-				},
-			})
+			records = append(records, core.GapRecord(core.Azure, app.ID, app.DisplayName,
+				fmt.Sprintf("could not read this application's federated credentials: %v", err)))
 			continue
 		}
 
@@ -50,16 +45,7 @@ func (p *Provider) ListTrustRecords(ctx context.Context) ([]core.TrustRecord, er
 			if cred == nil {
 				continue
 			}
-			records = append(records, core.TrustRecord{
-				Cloud:    core.Azure,
-				Resource: app.ID + "/federatedIdentityCredentials/" + cred.Name,
-				Name:     appCredentialName(app, cred),
-				Issuer:   cred.Issuer,
-				// Azure has no condition OPERATOR: subjects are compared literally, always.
-				SubjectCondition: cred.Subject,
-				Operator:         "StringEquals",
-				Audiences:        cred.Audiences,
-			})
+			records = append(records, ficRecord(app.ID, appCredentialName(app, cred), cred))
 		}
 	}
 
@@ -71,15 +57,9 @@ func (p *Provider) ListTrustRecords(ctx context.Context) ([]core.TrustRecord, er
 func (p *Provider) managedIdentityRecords(ctx context.Context) []core.TrustRecord {
 	subscription := strings.TrimSpace(os.Getenv(inventorySubscriptionEnv))
 	if subscription == "" {
-		return []core.TrustRecord{{
-			Cloud: core.Azure, Resource: "(user-assigned managed identities)",
-			Name: "managed identities",
-			Liveness: core.LivenessResult{
-				State: core.NamespaceUnknown,
-				Detail: "not enumerated: set " + inventorySubscriptionEnv + " — ARM has no " +
-					"tenant-wide list of user-assigned identities, so a subscription must be named",
-			},
-		}}
+		return []core.TrustRecord{core.GapRecord(core.Azure, "(user-assigned managed identities)", "managed identities",
+			"not enumerated: set "+inventorySubscriptionEnv+" — ARM has no "+
+				"tenant-wide list of user-assigned identities, so a subscription must be named")}
 	}
 
 	if err := p.requireClients(ctx, false, true); err != nil {
@@ -117,15 +97,7 @@ func (p *Provider) managedIdentityRecords(ctx context.Context) []core.TrustRecor
 			if cred == nil {
 				continue
 			}
-			records = append(records, core.TrustRecord{
-				Cloud:            core.Azure,
-				Resource:         id.ID + "/federatedIdentityCredentials/" + cred.Name,
-				Name:             id.Name + "/" + cred.Name,
-				Issuer:           cred.Issuer,
-				SubjectCondition: cred.Subject,
-				Operator:         "StringEquals",
-				Audiences:        cred.Audiences,
-			})
+			records = append(records, ficRecord(id.ID, id.Name+"/"+cred.Name, cred))
 		}
 	}
 	return records
@@ -133,9 +105,16 @@ func (p *Provider) managedIdentityRecords(ctx context.Context) []core.TrustRecor
 
 // gapRecord is a row that records missing information rather than trust.
 func gapRecord(resource, detail string) core.TrustRecord {
+	return core.GapRecord(core.Azure, resource, resource, detail)
+}
+
+// ficRecord is the row for one federated credential on the application or identity with the given id.
+func ficRecord(ownerID, name string, cred *FederatedIdentityCredential) core.TrustRecord {
 	return core.TrustRecord{
-		Cloud: core.Azure, Resource: resource, Name: resource,
-		Liveness: core.LivenessResult{State: core.NamespaceUnknown, Detail: detail},
+		Cloud: core.Azure, Resource: ownerID + "/federatedIdentityCredentials/" + cred.Name, Name: name,
+		Issuer: cred.Issuer, Audiences: cred.Audiences,
+		// Azure has no condition OPERATOR: subjects are compared literally, always.
+		SubjectCondition: cred.Subject, Operator: "StringEquals",
 	}
 }
 

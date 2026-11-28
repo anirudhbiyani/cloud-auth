@@ -46,8 +46,8 @@ func TestOpenAIExchange(t *testing.T) {
 		t.Errorf("Expiry = %d, want expires_at", got)
 	}
 	for k, want := range map[string]string{
-		"grant_type":           tokenExchangeGrant,
-		"subject_token_type":   jwtTokenType,
+		"grant_type":           grantTypeTokenExch,
+		"subject_token_type":   subjectTypeJWT,
 		"identity_provider_id": "wip_test",
 		"service_account_id":   "sa_test",
 	} {

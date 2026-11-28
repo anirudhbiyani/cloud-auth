@@ -41,7 +41,6 @@ func (v *OIDCDiscoveryValidator) Description() string {
 	return "Fetches the issuer's .well-known/openid-configuration, confirms its issuer field matches the trust, and fetches the JWKS it points at."
 }
 
-// Validate implements Validator.
 func (v *OIDCDiscoveryValidator) Validate(ctx context.Context, _ MechanismRef) ValidationCheck {
 	check := NewCheck(v, SeverityError)
 	start := time.Now()
@@ -170,7 +169,6 @@ func (v *ClockSkewValidator) Description() string {
 	return "Compares the local clock with the Date header of a remote HTTPS response and fails when the difference exceeds what the target tolerates."
 }
 
-// Validate implements Validator.
 func (v *ClockSkewValidator) Validate(ctx context.Context, _ MechanismRef) ValidationCheck {
 	check := NewCheck(v, SeverityError)
 	start := time.Now()

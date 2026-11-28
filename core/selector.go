@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -57,7 +58,7 @@ func ParseSelector(s string) (Selector, error) {
 	sel := Selector{Cloud: cloud, SubRuntime: subPart}
 	if subPart != "" && !knownSubRuntimes[cloud][subPart] {
 		return Selector{}, fmt.Errorf("source.detect %q: %s has no sub-runtime %q (known: %s)",
-			s, cloud, subPart, strings.Join(subRuntimeNames(cloud), ", "))
+			s, cloud, subPart, strings.Join(slices.Sorted(maps.Keys(knownSubRuntimes[cloud])), ", "))
 	}
 	return sel, nil
 }
@@ -80,16 +81,6 @@ var knownSubRuntimes = map[Cloud]map[string]bool{
 	},
 }
 
-func subRuntimeNames(c Cloud) []string {
-	names := make([]string, 0, len(knownSubRuntimes[c]))
-	for n := range knownSubRuntimes[c] {
-		names = append(names, n)
-	}
-	// Sorted so the error message is stable and diffable.
-	slices.Sort(names)
-	return names
-}
-
 // ErrRuntimeMismatch means detection succeeded but produced a runtime the configuration does not permit.
 var ErrRuntimeMismatch = errors.New("cloud-auth: detected runtime does not match source.detect")
 
@@ -101,12 +92,7 @@ func (s Selector) Match(rt *Runtime) error {
 	if rt == nil {
 		return fmt.Errorf("%w: nothing was detected but source.detect requires %s", ErrRuntimeMismatch, s)
 	}
-	if s.Cloud != "" && rt.Cloud != s.Cloud {
-		return fmt.Errorf("%w: detected %s/%s but source.detect requires %s; refusing to "+
-			"authenticate as an identity the configuration did not permit",
-			ErrRuntimeMismatch, rt.Cloud, rt.SubRuntime, s)
-	}
-	if s.SubRuntime != "" && rt.SubRuntime != s.SubRuntime {
+	if (s.Cloud != "" && rt.Cloud != s.Cloud) || (s.SubRuntime != "" && rt.SubRuntime != s.SubRuntime) {
 		return fmt.Errorf("%w: detected %s/%s but source.detect requires %s; refusing to "+
 			"authenticate as an identity the configuration did not permit",
 			ErrRuntimeMismatch, rt.Cloud, rt.SubRuntime, s)

@@ -84,11 +84,7 @@ func (c *Client) mintToken(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ttl := int(c.tokenTTL.Seconds())
-	if ttl < 1 {
-		ttl = 1
-	}
-	req.Header.Set(tokenTTLHeader, strconv.Itoa(ttl))
+	req.Header.Set(tokenTTLHeader, strconv.Itoa(max(int(c.tokenTTL.Seconds()), 1)))
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

@@ -87,71 +87,73 @@ type WorkloadIdentityClient interface {
 	DeleteWorkloadIdentityPoolProvider(ctx context.Context, name string) error
 }
 
+// The types below are both the SDK's view of a resource and its IAM API wire shape.
+
 // ServiceAccount represents a GCP service account.
 type ServiceAccount struct {
-	Name        string
-	ProjectID   string
-	UniqueID    string
-	Email       string
-	DisplayName string
+	Name        string `json:"name,omitempty"`
+	ProjectID   string `json:"projectId,omitempty"`
+	UniqueID    string `json:"uniqueId,omitempty"`
+	Email       string `json:"email,omitempty"`
+	DisplayName string `json:"displayName,omitempty"`
 }
 
 // IAMPolicy represents a GCP IAM policy.
 type IAMPolicy struct {
-	Bindings []*IAMBinding
-	Etag     string
-	Version  int
+	Version  int           `json:"version,omitempty"`
+	Etag     string        `json:"etag,omitempty"`
+	Bindings []*IAMBinding `json:"bindings,omitempty"`
 }
 
 // IAMBinding represents a binding in an IAM policy.
 type IAMBinding struct {
-	Role      string
-	Members   []string
-	Condition *IAMCondition
+	Role      string        `json:"role"`
+	Members   []string      `json:"members,omitempty"`
+	Condition *IAMCondition `json:"condition,omitempty"`
 }
 
 // IAMCondition represents a condition in an IAM binding.
 type IAMCondition struct {
-	Title       string
-	Description string
-	Expression  string
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	Expression  string `json:"expression"`
 }
 
 // WorkloadIdentityPool represents a GCP Workload Identity Pool.
 type WorkloadIdentityPool struct {
-	Name        string
-	DisplayName string
-	Description string
-	State       string
-	Disabled    bool
+	Name        string `json:"name,omitempty"`
+	DisplayName string `json:"displayName,omitempty"`
+	Description string `json:"description,omitempty"`
+	State       string `json:"state,omitempty"`
+	Disabled    bool   `json:"disabled,omitempty"`
 }
 
 // WorkloadIdentityPoolProvider represents a provider in a Workload Identity Pool.
 type WorkloadIdentityPoolProvider struct {
-	Name               string
-	DisplayName        string
-	Description        string
-	State              string
-	Disabled           bool
-	AttributeMapping   map[string]string
-	AttributeCondition string
+	Name               string            `json:"name,omitempty"`
+	DisplayName        string            `json:"displayName,omitempty"`
+	Description        string            `json:"description,omitempty"`
+	State              string            `json:"state,omitempty"`
+	Disabled           bool              `json:"disabled,omitempty"`
+	AttributeMapping   map[string]string `json:"attributeMapping,omitempty"`
+	AttributeCondition string            `json:"attributeCondition,omitempty"`
 
 	// AWS-specific
-	AWS *AWSProviderConfig
+	AWS *AWSProviderConfig `json:"aws,omitempty"`
 
 	// OIDC-specific
-	OIDC *OIDCProviderConfig
+	OIDC *OIDCProviderConfig `json:"oidc,omitempty"`
 }
 
 // AWSProviderConfig contains AWS-specific provider configuration.
 type AWSProviderConfig struct {
-	AccountID string
+	AccountID string `json:"accountId,omitempty"`
 }
 
 // OIDCProviderConfig contains OIDC-specific provider configuration.
 type OIDCProviderConfig struct {
-	IssuerURI        string
-	AllowedAudiences []string
+	IssuerURI        string   `json:"issuerUri,omitempty"`
+	AllowedAudiences []string `json:"allowedAudiences,omitempty"`
 }
 
 // ProviderOption configures the Provider.
@@ -159,16 +161,12 @@ type ProviderOption func(*Provider)
 
 // WithIAMClient sets the IAM client.
 func WithIAMClient(client IAMClient) ProviderOption {
-	return func(p *Provider) {
-		p.iamClient = client
-	}
+	return func(p *Provider) { p.iamClient = client }
 }
 
 // WithWorkloadIdentityClient sets the Workload Identity client.
 func WithWorkloadIdentityClient(client WorkloadIdentityClient) ProviderOption {
-	return func(p *Provider) {
-		p.wifClient = client
-	}
+	return func(p *Provider) { p.wifClient = client }
 }
 
 // New creates a new GCP provider.
@@ -181,20 +179,10 @@ func New(opts ...ProviderOption) *Provider {
 }
 
 // Name implements core.Provider.
-func (p *Provider) Name() core.Cloud {
-	return core.GCP
-}
+func (p *Provider) Name() core.Cloud { return core.GCP }
 
 // Capabilities implements core.Provider.
-func (p *Provider) Capabilities() []core.Capability {
-	return []core.Capability{
-		core.CapabilitySetup,
-		core.CapabilityValidate,
-		core.CapabilityDelete,
-		core.CapabilityDryRun,
-		core.CapabilityFederationOIDC,
-	}
-}
+func (p *Provider) Capabilities() []core.Capability { return core.LifecycleCapabilities() }
 
 // requireClients reports whether this provider can talk to GCP at all.
 func (p *Provider) requireClients(ctx context.Context, needWIF, needIAM bool) error {
@@ -224,7 +212,11 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 	case *core.GCPWorkloadIdentityPoolSpec:
 		return p.setupWorkloadIdentityPool(ctx, s, opts)
 	case *core.K8sServiceAccountFederationSpec:
-		return p.setupK8sFederation(ctx, s, opts)
+		translated, err := k8sToWorkloadIdentitySpec(s)
+		if err != nil {
+			return nil, err
+		}
+		return p.setupWorkloadIdentityPool(ctx, translated, opts)
 	default:
 		return nil, core.ErrValidation(fmt.Sprintf("unsupported spec type: %T", spec)).
 			WithProvider(core.GCP)
@@ -239,7 +231,7 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 		}
 	}
 
-	var plan core.Plan
+	planned := 0 // resources a dry run reports it would create or update
 
 	poolName := fmt.Sprintf("projects/%s/locations/global/workloadIdentityPools/%s",
 		spec.ProjectNumber, spec.PoolID)
@@ -252,30 +244,15 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 	poolExists, poolKnown := false, false
 	if p.wifClient != nil {
 		_, err := p.wifClient.GetWorkloadIdentityPool(ctx, poolName)
-		switch {
-		case err == nil:
-			poolExists, poolKnown = true, true
-		case isNotFoundError(err):
-			poolExists, poolKnown = false, true
-		default:
-			// Unknown.
-			poolExists, poolKnown = false, false
-		}
+		// Anything but success or "not found" leaves the pool's existence unknown.
+		poolExists = err == nil
+		poolKnown = poolExists || isNotFoundError(err)
 	}
 
 	if !poolExists {
-		plan.Add("create", "workload-identity-pool", map[string]interface{}{
-			"pool_id": spec.PoolID,
-			"project": spec.ProjectID,
-		})
+		planned++
 
 		if !opts.DryRun {
-			if p.wifClient == nil {
-				return nil, core.ErrValidation("GCP Workload Identity client not configured").
-					WithProvider(core.GCP).
-					WithDetail("hint", "Configure GCP credentials or use --dry-run")
-			}
-
 			displayName := spec.PoolDisplayName
 			if displayName == "" {
 				displayName = spec.PoolID
@@ -312,10 +289,7 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 	}
 
 	if !providerExists {
-		plan.Add("create", "workload-identity-provider", map[string]interface{}{
-			"provider_id":   spec.ProviderID,
-			"provider_type": spec.ProviderType,
-		})
+		planned++
 
 		if !opts.DryRun {
 			providerConfig := &WorkloadIdentityPoolProvider{
@@ -403,7 +377,7 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 		}
 
 		if !saExists {
-			plan.Add("create", "service-account", map[string]interface{}{"email": saEmail})
+			planned++
 
 			if !opts.DryRun && p.iamClient != nil {
 				_, err := p.iamClient.CreateServiceAccount(ctx, spec.ProjectID, accountID, "Cloud-auth managed SA")
@@ -415,10 +389,7 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 	}
 
 	// Step 4: Bind service account to workload identity
-	plan.Add("update", "iam-binding", map[string]interface{}{
-		"service_account": spec.ServiceAccountEmail,
-		"pool":            poolName,
-	})
+	planned++
 
 	if !opts.DryRun && p.iamClient != nil {
 		saResource := fmt.Sprintf("projects/%s/serviceAccounts/%s", spec.ProjectID, spec.ServiceAccountEmail)
@@ -430,28 +401,12 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 		// Add workload identity user binding, scoped as narrowly as the spec allows.
 		principalSet := spec.ImpersonationPrincipal(poolName)
 
-		bindingExists := false
-		for _, binding := range policy.Bindings {
-			if binding.Role == "roles/iam.workloadIdentityUser" {
-				for _, member := range binding.Members {
-					if member == principalSet {
-						bindingExists = true
-						break
-					}
-				}
-				if !bindingExists {
-					binding.Members = append(binding.Members, principalSet)
-					bindingExists = true
-				}
-				break
-			}
-		}
-
-		if !bindingExists {
-			policy.Bindings = append(policy.Bindings, &IAMBinding{
-				Role:    "roles/iam.workloadIdentityUser",
-				Members: []string{principalSet},
-			})
+		const role = "roles/iam.workloadIdentityUser"
+		switch i := slices.IndexFunc(policy.Bindings, func(b *IAMBinding) bool { return b.Role == role }); {
+		case i < 0:
+			policy.Bindings = append(policy.Bindings, &IAMBinding{Role: role, Members: []string{principalSet}})
+		case !slices.Contains(policy.Bindings[i].Members, principalSet):
+			policy.Bindings[i].Members = append(policy.Bindings[i].Members, principalSet)
 		}
 
 		if err := p.iamClient.SetIAMPolicy(ctx, saResource, policy); err != nil {
@@ -484,13 +439,7 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 	ref := core.CreateMechanismRef(core.MechanismGCPWorkloadIdentityPool, core.GCP, resourceIDs)
 
 	if opts.DryRun {
-		plan.Summary = fmt.Sprintf("Would create/update %d resources for GCP Workload Identity Pool", len(plan.Actions))
-		return &core.Outputs{
-			Ref: ref,
-			Values: map[string]string{
-				"plan": plan.Summary,
-			},
-		}, nil
+		return core.DryRunOutputs(ref, fmt.Sprintf("Would create/update %d resources for GCP Workload Identity Pool", planned)), nil
 	}
 
 	// Build credentials file content for reference
@@ -523,22 +472,18 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 	case core.MechanismGCPWorkloadIdentityPool:
 		poolName := ref.ResourceIDs["pool_name"]
 		if poolName != "" {
-			validators = append(validators, &poolExistsValidator{client: p.wifClient, name: poolName})
+			validators = append(validators, poolExists(p.wifClient, poolName))
 		}
 
 		providerName := ref.ResourceIDs["provider_name"]
 		if providerName != "" {
-			validators = append(validators, &providerExistsValidator{client: p.wifClient, name: providerName})
+			validators = append(validators, providerExists(p.wifClient, providerName))
 		}
 
 		saEmail := ref.ResourceIDs["service_account_email"]
 		projectID := ref.ResourceIDs["project_id"]
 		if saEmail != "" && projectID != "" {
-			validators = append(validators, &serviceAccountExistsValidator{
-				client:    p.iamClient,
-				projectID: projectID,
-				email:     saEmail,
-			})
+			validators = append(validators, serviceAccountExists(p.iamClient, projectID, saEmail))
 		}
 
 		// Compare the live pool provider against the recorded intent.
@@ -548,7 +493,7 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 		if providerName != "" && (expIssuer != "" || expAudience != "" || expSubject != "") {
 			validators = append(validators, core.NewTrustPolicyMatchValidator(
 				expIssuer, expAudience, expSubject,
-				core.WithTrustPolicySource(p)))
+				p))
 
 			// Breadth is scored unconditionally, unlike the match check above: it needs no recorded intent, only the live policy.
 			validators = append(validators, core.NewSubjectBreadthValidator(p))
@@ -556,7 +501,7 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 
 		// The literal-based match above cannot see a condition rewritten around the same literal (`… || true`); the recorded condition is compared whole.
 		if cond, ok := ref.ResourceIDs["expected_attribute_condition"]; ok && providerName != "" {
-			validators = append(validators, &attributeConditionValidator{client: p.wifClient, name: providerName, expected: cond})
+			validators = append(validators, attributeConditionUnchanged(p.wifClient, providerName, cond))
 		}
 
 		// expected_roles in older refs is deliberately not checked: Setup never granted those roles (see roleGrantInstructions), so the check could only ever fail.
@@ -573,8 +518,7 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 		}
 	}
 
-	report := core.RunValidation(ctx, ref, validators)
-	return report, nil
+	return core.RunValidation(ctx, ref, validators), nil
 }
 
 // Delete implements core.LifecycleProvider.
@@ -819,133 +763,73 @@ func roleGrantInstructions(spec *core.GCPWorkloadIdentityPoolSpec) []string {
 
 // Validators
 
-// attributeConditionValidator compares the live provider's attribute condition to the one Setup recorded, character for character.
-type attributeConditionValidator struct {
-	client   WorkloadIdentityClient
-	name     string
-	expected string
+// attributeConditionUnchanged compares the live provider's attribute condition to the one Setup recorded, character for character.
+func attributeConditionUnchanged(client WorkloadIdentityClient, name, expected string) core.Validator {
+	return core.NewCheckFunc("gcp_wif_attribute_condition", "Attribute Condition Unchanged",
+		"Checks that the provider's attribute condition is the one setup recorded", core.SeverityError,
+		func(ctx context.Context, check *core.ValidationCheck) {
+			check.Evidence["expected_attribute_condition"] = expected
+			live, err := client.GetWorkloadIdentityPoolProvider(ctx, name)
+			if err != nil || live == nil {
+				check.Status = core.CheckStatusSkipped
+				check.Message = fmt.Sprintf("could not read the provider: %v", err)
+				return
+			}
+			check.Evidence["actual_attribute_condition"] = live.AttributeCondition
+			if live.AttributeCondition != expected {
+				check.Status = core.CheckStatusFailed
+				check.Message = "the provider's attribute condition has changed since setup"
+				check.Remediation = "Restore the recorded attribute condition, or re-run setup with the condition you intend"
+				return
+			}
+			check.Status = core.CheckStatusPassed
+		})
 }
 
-func (v *attributeConditionValidator) ID() string   { return "gcp_wif_attribute_condition" }
-func (v *attributeConditionValidator) Name() string { return "Attribute Condition Unchanged" }
-func (v *attributeConditionValidator) Description() string {
-	return "Checks that the provider's attribute condition is the one setup recorded"
+func poolExists(client WorkloadIdentityClient, name string) core.Validator {
+	return core.NewCheckFunc("gcp_wif_pool_exists", "Workload Identity Pool Exists", "Checks if the Workload Identity Pool exists", core.SeverityCritical,
+		func(ctx context.Context, check *core.ValidationCheck) {
+			check.Evidence["pool_name"] = name
+			pool, err := client.GetWorkloadIdentityPool(ctx, name)
+			if err != nil {
+				check.Fail(err, "Create the Workload Identity Pool or run setup again")
+				return
+			}
+			check.Status = core.CheckStatusPassed
+			check.Evidence["state"] = pool.State
+			check.Evidence["disabled"] = pool.Disabled
+		})
 }
 
-func (v *attributeConditionValidator) Validate(ctx context.Context, _ core.MechanismRef) core.ValidationCheck {
-	check := core.NewCheck(v, core.SeverityError)
-	check.Evidence["expected_attribute_condition"] = v.expected
-
-	live, err := v.client.GetWorkloadIdentityPoolProvider(ctx, v.name)
-	if err != nil || live == nil {
-		check.Status = core.CheckStatusSkipped
-		check.Message = fmt.Sprintf("could not read the provider: %v", err)
-		return check
-	}
-	check.Evidence["actual_attribute_condition"] = live.AttributeCondition
-	if live.AttributeCondition != v.expected {
-		check.Status = core.CheckStatusFailed
-		check.Message = "the provider's attribute condition has changed since setup"
-		check.Remediation = "Restore the recorded attribute condition, or re-run setup with the condition you intend"
-		return check
-	}
-	check.Status = core.CheckStatusPassed
-	return check
+func providerExists(client WorkloadIdentityClient, name string) core.Validator {
+	return core.NewCheckFunc("gcp_wif_provider_exists", "Workload Identity Provider Exists", "Checks if the Workload Identity Provider exists", core.SeverityCritical,
+		func(ctx context.Context, check *core.ValidationCheck) {
+			check.Evidence["provider_name"] = name
+			provider, err := client.GetWorkloadIdentityPoolProvider(ctx, name)
+			if err != nil {
+				check.Fail(err, "Create the Workload Identity Provider or run setup again")
+				return
+			}
+			check.Status = core.CheckStatusPassed
+			check.Evidence["state"] = provider.State
+		})
 }
 
-type poolExistsValidator struct {
-	client WorkloadIdentityClient
-	name   string
+func serviceAccountExists(client IAMClient, projectID, email string) core.Validator {
+	return core.NewCheckFunc("gcp_sa_exists", "Service Account Exists", "Checks if the Service Account exists", core.SeverityCritical,
+		func(ctx context.Context, check *core.ValidationCheck) {
+			check.Evidence["email"] = email
+			sa, err := client.GetServiceAccount(ctx, fmt.Sprintf("projects/%s/serviceAccounts/%s", projectID, email))
+			if err != nil {
+				check.Fail(err, "Create the Service Account or run setup again")
+				return
+			}
+			check.Status = core.CheckStatusPassed
+			check.Evidence["unique_id"] = sa.UniqueID
+		})
 }
 
-func (v *poolExistsValidator) ID() string   { return "gcp_wif_pool_exists" }
-func (v *poolExistsValidator) Name() string { return "Workload Identity Pool Exists" }
-func (v *poolExistsValidator) Description() string {
-	return "Checks if the Workload Identity Pool exists"
-}
-
-func (v *poolExistsValidator) Validate(ctx context.Context, ref core.MechanismRef) core.ValidationCheck {
-	check := core.NewCheck(v, core.SeverityCritical)
-	check.Evidence["pool_name"] = v.name
-
-	pool, err := v.client.GetWorkloadIdentityPool(ctx, v.name)
-	if err != nil {
-		check.Status = core.CheckStatusFailed
-		check.Evidence["error"] = err.Error()
-		check.Remediation = "Create the Workload Identity Pool or run setup again"
-		return check
-	}
-
-	check.Status = core.CheckStatusPassed
-	check.Evidence["state"] = pool.State
-	check.Evidence["disabled"] = pool.Disabled
-	return check
-}
-
-type providerExistsValidator struct {
-	client WorkloadIdentityClient
-	name   string
-}
-
-func (v *providerExistsValidator) ID() string   { return "gcp_wif_provider_exists" }
-func (v *providerExistsValidator) Name() string { return "Workload Identity Provider Exists" }
-func (v *providerExistsValidator) Description() string {
-	return "Checks if the Workload Identity Provider exists"
-}
-
-func (v *providerExistsValidator) Validate(ctx context.Context, ref core.MechanismRef) core.ValidationCheck {
-	check := core.NewCheck(v, core.SeverityCritical)
-	check.Evidence["provider_name"] = v.name
-
-	provider, err := v.client.GetWorkloadIdentityPoolProvider(ctx, v.name)
-	if err != nil {
-		check.Status = core.CheckStatusFailed
-		check.Evidence["error"] = err.Error()
-		check.Remediation = "Create the Workload Identity Provider or run setup again"
-		return check
-	}
-
-	check.Status = core.CheckStatusPassed
-	check.Evidence["state"] = provider.State
-	return check
-}
-
-type serviceAccountExistsValidator struct {
-	client    IAMClient
-	projectID string
-	email     string
-}
-
-func (v *serviceAccountExistsValidator) ID() string   { return "gcp_sa_exists" }
-func (v *serviceAccountExistsValidator) Name() string { return "Service Account Exists" }
-func (v *serviceAccountExistsValidator) Description() string {
-	return "Checks if the Service Account exists"
-}
-
-func (v *serviceAccountExistsValidator) Validate(ctx context.Context, ref core.MechanismRef) core.ValidationCheck {
-	check := core.NewCheck(v, core.SeverityCritical)
-	check.Evidence["email"] = v.email
-
-	saName := fmt.Sprintf("projects/%s/serviceAccounts/%s", v.projectID, v.email)
-	sa, err := v.client.GetServiceAccount(ctx, saName)
-	if err != nil {
-		check.Status = core.CheckStatusFailed
-		check.Evidence["error"] = err.Error()
-		check.Remediation = "Create the Service Account or run setup again"
-		return check
-	}
-
-	check.Status = core.CheckStatusPassed
-	check.Evidence["unique_id"] = sa.UniqueID
-	return check
-}
-
-func init() {
-	// Register with default registry Panic rather than discard: Register fails only on a duplicate name, which is a programming error, and the alternative is a provider that silently does not exist.
-	if err := core.Register(New()); err != nil {
-		panic("cloud-auth/provider/gcp: registering the GCP provider: " + err.Error())
-	}
-}
+func init() { core.MustRegister(New()) }
 
 // permErr is a permission failure from this provider, wrapping the API error that caused it.
 func permErr(msg string, err error) *core.CloudAuthError {

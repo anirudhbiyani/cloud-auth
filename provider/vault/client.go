@@ -1,12 +1,10 @@
 package vault
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -53,14 +51,6 @@ func (e *apiError) Error() string {
 // NotFound reports absence.
 func (e *apiError) NotFound() bool { return e.StatusCode == http.StatusNotFound }
 
-// Forbidden reports a permission failure — explicitly NOT absence.
-func (e *apiError) Forbidden() bool { return e.StatusCode == http.StatusForbidden }
-
-// Sealed reports that Vault is sealed or standby.
-func (e *apiError) Sealed() bool {
-	return e.StatusCode == http.StatusServiceUnavailable
-}
-
 // restClient implements VaultClient over Vault's HTTP API.
 type restClient struct {
 	http      *http.Client
@@ -91,14 +81,10 @@ func WithAddress(addr string) ClientOption {
 }
 
 // WithToken sets the Vault token, overriding VAULT_TOKEN.
-func WithToken(token string) ClientOption {
-	return func(r *restClient) { r.token = token }
-}
+func WithToken(token string) ClientOption { return func(r *restClient) { r.token = token } }
 
 // WithNamespace sets a Vault Enterprise namespace, overriding VAULT_NAMESPACE.
-func WithNamespace(ns string) ClientOption {
-	return func(r *restClient) { r.namespace = ns }
-}
+func WithNamespace(ns string) ClientOption { return func(r *restClient) { r.namespace = ns } }
 
 // NewClient builds a Vault client from the environment.
 func NewClient(opts ...ClientOption) (VaultClient, error) {
@@ -128,20 +114,9 @@ func NewClient(opts ...ClientOption) (VaultClient, error) {
 	return c, nil
 }
 
-// secret is Vault's response envelope.
+// secret is Vault's response envelope; only its data field is read.
 type secret struct {
-	RequestID     string          `json:"request_id"`
-	LeaseID       string          `json:"lease_id"`
-	LeaseDuration int             `json:"lease_duration"`
-	Renewable     bool            `json:"renewable"`
-	Data          json.RawMessage `json:"data"`
-	Auth          *struct {
-		ClientToken   string   `json:"client_token"`
-		Accessor      string   `json:"accessor"`
-		Policies      []string `json:"policies"`
-		LeaseDuration int      `json:"lease_duration"`
-		Renewable     bool     `json:"renewable"`
-	} `json:"auth"`
+	Data json.RawMessage `json:"data"`
 }
 
 // decodeData unmarshals the envelope's data field into out.
@@ -157,50 +132,31 @@ func (s *secret) decodeData(out any) error {
 
 // do performs one authenticated call against /v1/<path>.
 func (c *restClient) do(ctx context.Context, method, path string, body any, out *secret) error {
-	endpoint := c.address + "/v1/" + strings.TrimLeft(path, "/")
-
-	var reader io.Reader
-	if body != nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			return fmt.Errorf("vault: encoding request: %w", err)
+	// A nil *secret must reach the helper as a nil interface, not a typed nil to decode into.
+	var dst any
+	if out != nil {
+		dst = out
+	}
+	return httpx.DoJSON(ctx, c.http, "vault", method, c.address+"/v1/"+strings.TrimLeft(path, "/"), path, func(req *http.Request) error {
+		req.Header.Set(tokenHeader, c.token)
+		if c.namespace != "" {
+			req.Header.Set(namespaceHeader, c.namespace)
 		}
-		reader = bytes.NewReader(encoded)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
-	if err != nil {
-		return fmt.Errorf("vault: building request: %w", err)
-	}
-	req.Header.Set(tokenHeader, c.token)
-	if c.namespace != "" {
-		req.Header.Set(namespaceHeader, c.namespace)
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("vault: %s %s: %w", method, path, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return fmt.Errorf("vault: reading response: %w", err)
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return parseAPIError(resp.StatusCode, raw, path)
-	}
-	if out == nil || len(raw) == 0 {
 		return nil
+	}, body, dst, func(status int, raw []byte) error { return parseAPIError(status, raw, path) })
+}
+
+// read performs a GET and decodes the envelope's data into a T.
+func read[T any](ctx context.Context, c *restClient, path string) (*T, error) {
+	var resp secret
+	if err := c.do(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("vault: decoding response: %w", err)
+	var out T
+	if err := resp.decodeData(&out); err != nil {
+		return nil, err
 	}
-	return nil
+	return &out, nil
 }
 
 // parseAPIError decodes Vault's {"errors": [...]} envelope.
@@ -287,15 +243,7 @@ func (c *restClient) WriteJWTRole(ctx context.Context, path, roleName string, ro
 
 // ReadJWTRole reads a JWT auth role.
 func (c *restClient) ReadJWTRole(ctx context.Context, path, roleName string) (*JWTRole, error) {
-	var resp secret
-	if err := c.do(ctx, http.MethodGet, authRolePath(path, roleName), nil, &resp); err != nil {
-		return nil, err
-	}
-	var role JWTRole
-	if err := resp.decodeData(&role); err != nil {
-		return nil, err
-	}
-	return &role, nil
+	return read[JWTRole](ctx, c, authRolePath(path, roleName))
 }
 
 // DeleteJWTRole deletes a JWT auth role.
@@ -313,15 +261,7 @@ func (c *restClient) WriteJWTConfig(ctx context.Context, path string, config *JW
 
 // ReadJWTConfig reads the JWT auth method's configuration.
 func (c *restClient) ReadJWTConfig(ctx context.Context, path string) (*JWTAuthConfig, error) {
-	var resp secret
-	if err := c.do(ctx, http.MethodGet, "auth/"+mountPath(path)+"/config", nil, &resp); err != nil {
-		return nil, err
-	}
-	var config JWTAuthConfig
-	if err := resp.decodeData(&config); err != nil {
-		return nil, err
-	}
-	return &config, nil
+	return read[JWTAuthConfig](ctx, c, "auth/"+mountPath(path)+"/config")
 }
 
 // --- AWS auth ---
@@ -336,15 +276,7 @@ func (c *restClient) WriteAWSRole(ctx context.Context, path, roleName string, ro
 
 // ReadAWSRole reads an AWS auth role.
 func (c *restClient) ReadAWSRole(ctx context.Context, path, roleName string) (*AWSRole, error) {
-	var resp secret
-	if err := c.do(ctx, http.MethodGet, authRolePath(path, roleName), nil, &resp); err != nil {
-		return nil, err
-	}
-	var role AWSRole
-	if err := resp.decodeData(&role); err != nil {
-		return nil, err
-	}
-	return &role, nil
+	return read[AWSRole](ctx, c, authRolePath(path, roleName))
 }
 
 // DeleteAWSRole deletes an AWS auth role.

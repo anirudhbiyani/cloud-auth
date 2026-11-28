@@ -7,17 +7,16 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
-	"github.com/anirudhbiyani/cloud-auth/internal/cache"
 )
 
 // AzureProvider satisfies azcore.TokenCredential so it can be passed to any Azure SDK client.
 type AzureProvider struct {
-	cache *cache.Cache
+	cache *credCache
 }
 
 // NewAzure builds an AzureProvider.
 func NewAzure(src core.SourceProvider, ex core.Exchanger, target core.Target, opts ...Option) *AzureProvider {
-	return &AzureProvider{cache: newCache(src, ex, target, resolve(opts))}
+	return &AzureProvider{cache: newCache(src, ex, target, opts)}
 }
 
 // GetToken implements azcore.TokenCredential.

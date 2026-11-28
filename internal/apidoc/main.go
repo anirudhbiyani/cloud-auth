@@ -60,8 +60,8 @@ func main() {
 	}
 }
 
-// parseGoFiles parses the package's files (or its _test files) in one directory; build tags are irrelevant here because every public package of this module is tag-free.
-func parseGoFiles(fset *token.FileSet, dir string, tests bool) ([]*ast.File, error) {
+// parseGoFiles parses the package's files, _test files included (go/doc reads those for examples), in one directory; build tags are irrelevant here because every public package of this module is tag-free.
+func parseGoFiles(fset *token.FileSet, dir string) ([]*ast.File, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -69,7 +69,7 @@ func parseGoFiles(fset *token.FileSet, dir string, tests bool) ([]*ast.File, err
 	var files []*ast.File
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") != tests {
+		if e.IsDir() || !strings.HasSuffix(name, ".go") {
 			continue
 		}
 		f, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.ParseComments)
@@ -84,15 +84,11 @@ func parseGoFiles(fset *token.FileSet, dir string, tests bool) ([]*ast.File, err
 // render documents one package: overview, constants, variables, functions, then each type with its constructors and methods, then Example functions from _test files.
 func render(dir, importPath, examples string) ([]byte, int, error) {
 	fset := token.NewFileSet()
-	files, err := parseGoFiles(fset, dir, false)
+	files, err := parseGoFiles(fset, dir)
 	if err != nil {
 		return nil, 0, err
 	}
-	testFiles, err := parseGoFiles(fset, dir, true)
-	if err != nil {
-		return nil, 0, err
-	}
-	d, err := doc.NewFromFiles(fset, append(files, testFiles...), module+"/"+importPath)
+	d, err := doc.NewFromFiles(fset, files, module+"/"+importPath)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -111,10 +107,9 @@ func render(dir, importPath, examples string) ([]byte, int, error) {
 	fmt.Fprintf(&b, "**Examples:** see [%s](../%s). **Source:** [`%s/`](https://github.com/anirudhbiyani/cloud-auth/tree/main/%s).\n\n", strings.SplitN(examples, "#", 2)[0], examples, importPath, importPath)
 
 	values := func(title string, vs []*doc.Value) {
-		if len(vs) == 0 {
-			return
+		if title != "" && len(vs) > 0 {
+			fmt.Fprintf(&b, "## %s\n\n", title)
 		}
-		fmt.Fprintf(&b, "## %s\n\n", title)
 		for _, v := range vs {
 			count += len(v.Names)
 			fmt.Fprintf(&b, "```go\n%s\n```\n\n%s\n", sig(v.Decl), md(v.Doc))
@@ -123,12 +118,15 @@ func render(dir, importPath, examples string) ([]byte, int, error) {
 	values("Constants", d.Consts)
 	values("Variables", d.Vars)
 
+	fn := func(heading, name string, f *doc.Func) {
+		count++
+		f.Decl.Body = nil
+		fmt.Fprintf(&b, "%s `%s`\n\n```go\n%s\n```\n\n%s\n", heading, name, sig(f.Decl), md(f.Doc))
+	}
 	if len(d.Funcs) > 0 {
 		b.WriteString("## Functions\n\n")
 		for _, f := range d.Funcs {
-			count++
-			f.Decl.Body = nil
-			fmt.Fprintf(&b, "### `%s`\n\n```go\n%s\n```\n\n%s\n", f.Name, sig(f.Decl), md(f.Doc))
+			fn("###", f.Name, f)
 		}
 	}
 
@@ -137,22 +135,14 @@ func render(dir, importPath, examples string) ([]byte, int, error) {
 		for _, t := range d.Types {
 			count++
 			fmt.Fprintf(&b, "### `%s`\n\n```go\n%s\n```\n\n%s\n", t.Name, sig(t.Decl), md(t.Doc))
-			values("", nil)
-			for _, v := range append(t.Consts, t.Vars...) {
-				count += len(v.Names)
-				fmt.Fprintf(&b, "```go\n%s\n```\n\n%s\n", sig(v.Decl), md(v.Doc))
-			}
+			values("", append(t.Consts, t.Vars...))
 			for _, f := range t.Funcs { // constructors
-				count++
-				f.Decl.Body = nil
-				fmt.Fprintf(&b, "#### `%s`\n\n```go\n%s\n```\n\n%s\n", f.Name, sig(f.Decl), md(f.Doc))
+				fn("####", f.Name, f)
 			}
 			ms := append([]*doc.Func(nil), t.Methods...)
 			sort.Slice(ms, func(i, j int) bool { return ms[i].Name < ms[j].Name })
 			for _, m := range ms {
-				count++
-				m.Decl.Body = nil
-				fmt.Fprintf(&b, "#### `%s.%s`\n\n```go\n%s\n```\n\n%s\n", t.Name, m.Name, sig(m.Decl), md(m.Doc))
+				fn("####", t.Name+"."+m.Name, m)
 			}
 		}
 	}

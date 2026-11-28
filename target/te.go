@@ -3,6 +3,7 @@ package target
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -40,9 +41,6 @@ type httpError struct {
 func (e *httpError) Error() string {
 	return fmt.Sprintf("status %d: %s", e.status, redact.Body(string(e.body), maxErrorBody))
 }
-
-// asHTTPError unwraps err into an *httpError if present.
-func asHTTPError(err error, target **httpError) bool { return errors.As(err, target) }
 
 // throttleCodes are the error codes cloud STS endpoints use for rate limiting, which arrive with a 4xx status and are therefore invisible to a status-code-only rule.
 var throttleCodes = []string{"Throttling", "ThrottlingException", "SlowDown",
@@ -124,14 +122,7 @@ func backoffFor(base time.Duration, attempt int, he *httpError) time.Duration {
 		return 0
 	}
 	// Cap the exponent so a large maxRetries cannot produce an absurd delay.
-	shift := attempt - 1
-	if shift > 6 {
-		shift = 6
-	}
-	window := base << shift
-	if window > maxBackoff {
-		window = maxBackoff
-	}
+	window := min(base<<min(attempt-1, 6), maxBackoff)
 	// Full jitter: uniform in [0, window).
 	return time.Duration(rand.Int63n(int64(window) + 1)) // #nosec G404 -- load spreading, not a secret
 }
@@ -175,6 +166,60 @@ func doWithRetry(ctx context.Context, client *http.Client, maxRetries int, backo
 		status = he.status
 	}
 	return nil, status, fmt.Errorf("exhausted retries: %w", lastErr)
+}
+
+// postWithRetry POSTs body through doWithRetry; headers are extra name/value pairs.
+func postWithRetry(ctx context.Context, client *http.Client, maxRetries int, backoff time.Duration, url, contentType, body string, headers ...string) ([]byte, int, error) {
+	return doWithRetry(ctx, client, maxRetries, backoff, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", contentType)
+		for i := 0; i+1 < len(headers); i += 2 {
+			req.Header.Set(headers[i], headers[i+1])
+		}
+		return req, nil
+	})
+}
+
+// bearerCredentials decodes an RFC 6749 token response, refusing one with no token or no lifetime. who names the endpoint in errors ("gcp: STS"); parsing is the verb phrase of the decode error.
+func bearerCredentials(cloud core.Cloud, who, parsing string, status int, body []byte) (*core.Credentials, error) {
+	var out struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, fmt.Errorf("%s: %s: %w", cloud, parsing, err)
+	}
+	if out.AccessToken == "" {
+		return nil, fmt.Errorf("%s returned %d with no access_token in the body", who, status)
+	}
+	// expires_in is required for a token we are about to cache.
+	if out.ExpiresIn <= 0 {
+		return nil, fmt.Errorf("%s returned no usable expires_in (%d); refusing to cache "+
+			"a token of unknown lifetime", who, out.ExpiresIn)
+	}
+	return &core.Credentials{
+		Cloud:       cloud,
+		AccessToken: out.AccessToken,
+		Expiry:      time.Now().Add(time.Duration(out.ExpiresIn) * time.Second),
+	}, nil
+}
+
+// bindTarget asserts the target's concrete type (named by want in the error), validates it, and checks the proof was minted for its audience.
+func bindTarget[T core.Target](want string, tok *core.SourceToken, target core.Target) (T, error) {
+	t, ok := target.(T)
+	if !ok {
+		return t, fmt.Errorf("%s: expected %s, got %T", t.Cloud(), want, target)
+	}
+	if err := t.Validate(); err != nil {
+		return t, err
+	}
+	if err := checkAudienceBinding(tok, t.Audience()); err != nil {
+		return t, fmt.Errorf("%s: %w", t.Cloud(), err)
+	}
+	return t, nil
 }
 
 // checkAudienceBinding verifies the proof we are about to transmit was minted for the target we are about to transmit it to.

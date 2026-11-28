@@ -21,65 +21,34 @@ import (
 
 // targetFlags builds a core.Target from a flag set.
 func targetFlags(fs *flag.FlagSet) func() (core.Target, error) {
-	to := fs.String("to", "", "target: aws|gcp|azure|anthropic|openai")
-	role := fs.String("role", "", "AWS role ARN")
-	sessionName := fs.String("session-name", "", "AWS sts:RoleSessionName (default: the proof's subject)")
-	pool := fs.String("pool", "", "GCP workload identity pool provider resource name")
-	impersonate := fs.String("impersonate", "", "GCP service account to impersonate (optional)")
-	tenant := fs.String("tenant", "", "Azure tenant id (GUID or verified domain)")
-	clientID := fs.String("client-id", "", "Azure app/UAMI client id")
-	scope := fs.String("scope", "", "Azure resource scope (required for azure)")
-	audience := fs.String("audience", "", "token audience (defaults per cloud)")
+	var t config.Target
+	fs.StringVar(&t.Cloud, "to", "", "target: aws|gcp|azure|anthropic|openai")
+	fs.StringVar(&t.Role, "role", "", "AWS role ARN")
+	fs.StringVar(&t.SessionName, "session-name", "", "AWS sts:RoleSessionName (default: the proof's subject)")
+	fs.StringVar(&t.WorkloadIdentityPool, "pool", "", "GCP workload identity pool provider resource name")
+	fs.StringVar(&t.ImpersonateServiceAccount, "impersonate", "", "GCP service account to impersonate (optional)")
+	fs.StringVar(&t.Tenant, "tenant", "", "Azure tenant id (GUID or verified domain)")
+	fs.StringVar(&t.ClientID, "client-id", "", "Azure app/UAMI client id")
+	fs.StringVar(&t.Scope, "scope", "", "Azure resource scope (required for azure)")
+	fs.StringVar(&t.Audience, "audience", "", "token audience (defaults per cloud)")
 	// Anthropic: the federation rule holds the match conditions, so the request names the rule and the identity rather than what the token must contain.
-	federationRule := fs.String("federation-rule", "", "Anthropic federation rule id (fdrl_...)")
-	organizationID := fs.String("organization", "", "Anthropic organization id")
-	serviceAccount := fs.String("service-account-id", "", "Anthropic (svac_...) or OpenAI service account id")
-	workspaceID := fs.String("workspace", "", "Anthropic workspace id (wrkspc_...)")
-	identityProvider := fs.String("identity-provider", "", "OpenAI workload identity provider id")
+	fs.StringVar(&t.FederationRule, "federation-rule", "", "Anthropic federation rule id (fdrl_...)")
+	fs.StringVar(&t.Organization, "organization", "", "Anthropic organization id")
+	fs.StringVar(&t.ServiceAccountID, "service-account-id", "", "Anthropic (svac_...) or OpenAI service account id")
+	fs.StringVar(&t.Workspace, "workspace", "", "Anthropic workspace id (wrkspc_...)")
+	fs.StringVar(&t.IdentityProvider, "identity-provider", "", "OpenAI workload identity provider id")
 
 	return func() (core.Target, error) {
-		if strings.TrimSpace(*to) == "" {
+		if strings.TrimSpace(t.Cloud) == "" {
 			// A typed zero, not nil: core.Target is an interface, and every consumer calls a method on this before it can decide anything.
 			return core.NoTarget{}, nil // the caller may resolve a target from --config
 		}
-		cloud, err := core.ParseCloud(*to)
+		cloud, err := core.ParseCloud(t.Cloud)
 		if err != nil {
 			return nil, err
 		}
-		if cloud == core.OpenAI {
-			return core.OpenAITarget{
-				IdentityProviderID: *identityProvider,
-				ServiceAccountID:   *serviceAccount,
-				TokenAudience:      *audience,
-			}, nil
-		}
-		if cloud == core.Anthropic {
-			return core.AnthropicTarget{
-				FederationRuleID: *federationRule,
-				OrganizationID:   *organizationID,
-				ServiceAccountID: *serviceAccount,
-				WorkspaceID:      *workspaceID,
-				TokenAudience:    *audience,
-			}, nil
-		}
-		switch cloud {
-		case core.AWS:
-			return core.AWSTarget{
-				RoleARN: *role, TokenAudience: *audience, SessionName: *sessionName,
-			}, nil
-		case core.GCP:
-			return core.GCPTarget{
-				WorkloadIdentityPool:      *pool,
-				ImpersonateServiceAccount: *impersonate,
-				TokenAudience:             *audience,
-			}, nil
-		case core.Azure:
-			return core.AzureTarget{
-				Tenant: *tenant, ClientID: *clientID, TokenAudience: *audience, Scope: *scope,
-			}, nil
-		default:
-			return nil, fmt.Errorf("unsupported target cloud %q", cloud)
-		}
+		// Build, not the config path's resolve: flags are not validated here.
+		return t.Build(cloud)
 	}
 }
 
@@ -316,19 +285,9 @@ func cmdExchange(ctx context.Context, args []string, defaultFormat string) error
 		return err
 	}
 
-	flagTarget, err := getTarget()
+	target, sel, err := requiredTarget(getTarget, *configPath, *targetName)
 	if err != nil {
 		return err
-	}
-	target, sel, err := resolveRuntimeConfig(flagTarget, *configPath, *targetName)
-	if err != nil {
-		return err
-	}
-	if target.Cloud() == "" {
-		return fmt.Errorf("--to or --config/--target is required")
-	}
-	if target.Audience() == "" {
-		return fmt.Errorf("--audience is required (pinned per target)")
 	}
 
 	// Checked before anything is minted: a format that cannot carry the credential would otherwise print an empty one.
@@ -347,38 +306,61 @@ func cmdExchange(ctx context.Context, args []string, defaultFormat string) error
 	if *format == "credential-process" {
 		op = audit.OpCredentialProcess
 	}
+	creds, err := exchangeAudited(ctx, op, sel, target)
+	if err != nil {
+		return err
+	}
+
+	if *format == "env" {
+		fmt.Print(formatEnv(creds))
+		return nil
+	}
+	render := bearerTokenJSON
+	if creds.Cloud == core.AWS {
+		render = credentialProcessJSON
+	}
+	out, err := render(creds)
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(out))
+	return nil
+}
+
+// requiredTarget resolves the target from flags and config for the commands that cannot run without one.
+func requiredTarget(getTarget func() (core.Target, error), configPath, targetName string) (core.Target, core.Selector, error) {
+	flagTarget, err := getTarget()
+	if err != nil {
+		return nil, core.Selector{}, err
+	}
+	target, sel, err := resolveRuntimeConfig(flagTarget, configPath, targetName)
+	if err != nil {
+		return nil, sel, err
+	}
+	if target.Cloud() == "" {
+		return nil, sel, fmt.Errorf("--to or --config/--target is required")
+	}
+	if target.Audience() == "" {
+		return nil, sel, fmt.Errorf("--audience is required (pinned per target)")
+	}
+	return target, sel, nil
+}
+
+// exchangeAudited performs the exchange and emits its audit record before returning, whatever the outcome.
+func exchangeAudited(ctx context.Context, op audit.Operation, sel core.Selector, target core.Target) (*core.Credentials, error) {
 	aud := newAuditor(op).with(func(e *audit.Event) {
 		e.TargetCloud = string(target.Cloud())
 		e.Role = auditRole(target)
 	})
-
 	creds, rt, err := brokerFor(sel).Exchange(ctx, target)
 	if rt != nil {
 		aud.with(func(e *audit.Event) { e.SourceIdentity = rt.Subject })
 	}
 	if err != nil {
-		return aud.finish(err)
+		return nil, aud.finish(err)
 	}
 	aud.with(func(e *audit.Event) { e.STSRequestID = creds.STSRequestID })
-	_ = aud.finish(nil)
-
-	switch {
-	case *format == "env":
-		fmt.Print(formatEnv(creds))
-	case creds.Cloud == core.AWS:
-		out, err := credentialProcessJSON(creds)
-		if err != nil {
-			return err
-		}
-		fmt.Println(string(out))
-	default:
-		out, err := bearerTokenJSON(creds)
-		if err != nil {
-			return err
-		}
-		fmt.Println(string(out))
-	}
-	return nil
+	return creds, aud.finish(nil)
 }
 
 func cmdConfigValidate(args []string) error {

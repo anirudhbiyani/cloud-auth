@@ -37,7 +37,7 @@ collide in lockstep and keep colliding, so contention never decays — the
 conformance suite reproduced exactly that with four writers before the backoff
 existed.
 
-> Both stores run the **same** conformance suite (`internal/statetest`), rather
+> Both stores run the **same** conformance suite (`state/conformance_test.go`), rather
 > than parallel suites that would drift. The file store's own tests additionally
 > cover file-specific properties — temp files, permission bits, fsync — that have
 > no remote equivalent.

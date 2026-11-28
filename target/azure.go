@@ -2,7 +2,7 @@ package target
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -58,63 +58,30 @@ func (e *AzureExchanger) Exchange(ctx context.Context, tok *core.SourceToken, ta
 			"token via sts:GetWebIdentityToken; failing that, use an OIDC-native source such as EKS "+
 			"IRSA, or a self-hosted OIDC broker", core.ErrNoFirstClassPath, tok.Kind)
 	}
-	t, ok := target.(core.AzureTarget)
-	if !ok {
-		return nil, fmt.Errorf("azure: expected an AzureTarget, got %T", target)
-	}
-	if err := t.Validate(); err != nil {
+	// The default Azure audience, api://AzureADTokenExchange, is not bound to a tenant: any tenant holding a federated credential for this issuer and subject will accept the same assertion.
+	t, err := bindTarget[core.AzureTarget]("an AzureTarget", tok, target)
+	if err != nil {
 		return nil, err
 	}
-	// The default Azure audience, api://AzureADTokenExchange, is not bound to a tenant: any tenant holding a federated credential for this issuer and subject will accept the same assertion.
-	if err := checkAudienceBinding(tok, t.Audience()); err != nil {
-		return nil, fmt.Errorf("azure: %w", err)
-	}
 	endpoint := strings.TrimRight(e.endpoint, "/") + "/" + url.PathEscape(t.Tenant) + "/oauth2/v2.0/token"
-	// The scope comes from the target, which requires it.
-	scope := t.Scope
 	form := url.Values{
 		"grant_type":            {"client_credentials"},
 		"client_id":             {t.ClientID},
-		"scope":                 {scope},
+		"scope":                 {t.Scope}, // required by the target's Validate
 		"client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
 		"client_assertion":      {tok.Reveal()},
 	}
-	body, status, err := doWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		return req, nil
-	})
+	body, status, err := postWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff, endpoint,
+		"application/x-www-form-urlencoded", form.Encode())
 	if err != nil {
 		return nil, categorize(err, e.classify(status, err))
 	}
-	var out struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int    `json:"expires_in"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("azure: parsing token response: %w", err)
-	}
-	if out.AccessToken == "" {
-		return nil, fmt.Errorf("azure: token endpoint returned %d with no access_token in the body",
-			status)
-	}
-	if out.ExpiresIn <= 0 {
-		return nil, fmt.Errorf("azure: token endpoint returned no usable expires_in (%d); refusing "+
-			"to cache a token of unknown lifetime", out.ExpiresIn)
-	}
-	return &core.Credentials{
-		Cloud:       core.Azure,
-		AccessToken: out.AccessToken,
-		Expiry:      time.Now().Add(time.Duration(out.ExpiresIn) * time.Second),
-	}, nil
+	return bearerCredentials(core.Azure, "azure: token endpoint", "parsing token response", status, body)
 }
 
 func (e *AzureExchanger) classify(status int, err error) error {
 	var he *httpError
-	if !asHTTPError(err, &he) {
+	if !errors.As(err, &he) {
 		return fmt.Errorf("azure: exchange failed: %w", err)
 	}
 	if status == http.StatusBadRequest || status == http.StatusUnauthorized {

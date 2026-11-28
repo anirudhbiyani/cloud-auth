@@ -153,7 +153,7 @@ func TestProviderSatisfiesValidationSources(t *testing.T) {
 	v := core.NewTrustPolicyMatchValidator(
 		"https://token.actions.githubusercontent.com", "sts.amazonaws.com",
 		"repo:myorg/myrepo:*", // what ghPolicy grants: the match is strict, so the recorded subject is the pattern itself
-		core.WithTrustPolicySource(p))
+		p)
 	check := v.Validate(context.Background(), ref("r"))
 	if check.Status != core.CheckStatusPassed {
 		t.Errorf("trust check = %s, want passed (message=%q)", check.Status, check.Message)
@@ -161,7 +161,7 @@ func TestProviderSatisfiesValidationSources(t *testing.T) {
 
 	pv := core.NewPermissionsValidator(
 		[]string{"arn:aws:iam::aws:policy/ReadOnlyAccess"},
-		core.WithGrantedPolicySource(p))
+		p)
 	if got := pv.Validate(context.Background(), ref("r")); got.Status != core.CheckStatusPassed {
 		t.Errorf("permissions check = %s, want passed (message=%q)", got.Status, got.Message)
 	}

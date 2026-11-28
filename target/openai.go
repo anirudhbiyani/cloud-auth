@@ -19,10 +19,6 @@ import (
 const (
 	// DefaultOpenAIEndpoint is OpenAI's workload identity token endpoint (JWT mode; X.509 uses mtls.auth.openai.com).
 	DefaultOpenAIEndpoint = "https://auth.openai.com/oauth/token"
-
-	// tokenExchangeGrant is the RFC 8693 grant type.
-	tokenExchangeGrant = "urn:ietf:params:oauth:grant-type:token-exchange"
-	jwtTokenType       = "urn:ietf:params:oauth:token-type:jwt"
 )
 
 // OpenAIExchanger trades an OIDC proof for an OpenAI API access token.
@@ -72,21 +68,15 @@ func (e *OpenAIExchanger) Exchange(ctx context.Context, tok *core.SourceToken, t
 			"token; failing that, use an OIDC-native source such as EKS IRSA or GitHub Actions",
 			core.ErrNoFirstClassPath, tok.Kind)
 	}
-	t, ok := target.(core.OpenAITarget)
-	if !ok {
-		return nil, fmt.Errorf("openai: expected an OpenAITarget, got %T", target)
-	}
-	if err := t.Validate(); err != nil {
+	t, err := bindTarget[core.OpenAITarget]("an OpenAITarget", tok, target)
+	if err != nil {
 		return nil, err
-	}
-	if err := checkAudienceBinding(tok, t.Audience()); err != nil {
-		return nil, fmt.Errorf("openai: %w", err)
 	}
 
 	// JSON, not form-encoded. A scope in the request grants nothing: permissions come from the mapping.
 	encoded, err := json.Marshal(map[string]string{
-		"grant_type":           tokenExchangeGrant,
-		"subject_token_type":   jwtTokenType,
+		"grant_type":           grantTypeTokenExch, // RFC 8693
+		"subject_token_type":   subjectTypeJWT,
 		"subject_token":        tok.Reveal(),
 		"identity_provider_id": t.IdentityProviderID,
 		"service_account_id":   t.ServiceAccountID,
@@ -95,26 +85,16 @@ func (e *OpenAIExchanger) Exchange(ctx context.Context, tok *core.SourceToken, t
 		return nil, fmt.Errorf("openai: encoding the exchange request: %w", err)
 	}
 
-	raw, _, err := doWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff,
-		func() (*http.Request, error) {
-			req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, e.endpoint, strings.NewReader(string(encoded)))
-			if rerr != nil {
-				return nil, rerr
-			}
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Accept", "application/json")
-			return req, nil
-		})
+	raw, _, err := postWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff, e.endpoint,
+		"application/json", string(encoded), "Accept", "application/json")
 	if err != nil {
 		return nil, categorize(err, annotateOpenAIError(err))
 	}
 
 	var out struct {
 		AccessToken string `json:"access_token"`
-		TokenType   string `json:"token_type"`
 		ExpiresIn   int    `json:"expires_in"`
 		ExpiresAt   int64  `json:"expires_at"`
-		Scope       string `json:"scope"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, fmt.Errorf("openai: decoding the exchange response: %w", err)

@@ -152,47 +152,44 @@ func (c *Config) Target(name string) (core.Target, error) {
 	return core.NoTarget{}, fmt.Errorf("config: no target named %q", name)
 }
 
-// resolve builds the concrete per-cloud target.
-func (t Target) resolve(cloud core.Cloud) (core.Target, error) {
-	var out core.Target
+// Build returns the concrete per-cloud target from t's fields, without validating it.
+func (t Target) Build(cloud core.Cloud) (core.Target, error) {
 	switch cloud {
 	case core.AWS:
-		out = core.AWSTarget{
-			RoleARN:       t.Role,
-			TokenAudience: t.Audience,
-			SessionName:   t.SessionName,
-		}
+		return core.AWSTarget{RoleARN: t.Role, TokenAudience: t.Audience, SessionName: t.SessionName}, nil
 	case core.GCP:
-		out = core.GCPTarget{
+		return core.GCPTarget{
 			WorkloadIdentityPool:      t.WorkloadIdentityPool,
 			ImpersonateServiceAccount: t.ImpersonateServiceAccount,
 			TokenAudience:             t.Audience,
-		}
+		}, nil
 	case core.Azure:
-		out = core.AzureTarget{
-			Tenant:        t.Tenant,
-			ClientID:      t.ClientID,
-			TokenAudience: t.Audience,
-			Scope:         t.Scope,
-		}
+		return core.AzureTarget{Tenant: t.Tenant, ClientID: t.ClientID, TokenAudience: t.Audience, Scope: t.Scope}, nil
 	case core.Anthropic:
-		out = core.AnthropicTarget{
+		return core.AnthropicTarget{
 			FederationRuleID: t.FederationRule,
 			OrganizationID:   t.Organization,
 			ServiceAccountID: t.ServiceAccountID,
 			WorkspaceID:      t.Workspace,
 			TokenAudience:    t.Audience,
-		}
+		}, nil
 	case core.OpenAI:
-		out = core.OpenAITarget{
+		return core.OpenAITarget{
 			IdentityProviderID: t.IdentityProvider,
 			ServiceAccountID:   t.ServiceAccountID,
 			TokenAudience:      t.Audience,
-		}
+		}, nil
 	default:
 		return core.NoTarget{}, fmt.Errorf("unsupported target cloud %q", cloud)
 	}
+}
 
+// resolve builds and validates the concrete per-cloud target.
+func (t Target) resolve(cloud core.Cloud) (core.Target, error) {
+	out, err := t.Build(cloud)
+	if err != nil {
+		return core.NoTarget{}, err
+	}
 	// Reject fields that belong to another cloud rather than ignoring them: a tenant on an AWS target means the operator has the wrong block, and silently dropping it is how a target ends up pointing somewhere unintended.
 	if err := t.rejectForeignFields(cloud); err != nil {
 		return core.NoTarget{}, err

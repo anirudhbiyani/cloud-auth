@@ -160,7 +160,7 @@ that `OwnedOnly` means something. Three implementations ship:
 | Memory | `core.NewMemoryStateStore()` | tests and ephemeral jobs |
 | Object store | `state.New(objects)` with `state.S3Objects` | shared state across a team or CI, with retry and conflict handling |
 
-Anything implementing `core.StateStore` (six methods: `Save`, `Get`, `List`, `Delete`, `Exists`, `UpdateOwnership`) can be passed to
+Anything implementing `core.StateStore` (four methods: `Save`, `Get`, `List`, `Delete`) can be passed to
 `core.WithStateStore`.
 
 ## Listing and reading back

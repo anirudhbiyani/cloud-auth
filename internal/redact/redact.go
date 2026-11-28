@@ -3,6 +3,7 @@ package redact
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -67,10 +68,8 @@ func (s *Scrubber) AddSecret(v string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, existing := range s.literals {
-		if existing == v {
-			return
-		}
+	if slices.Contains(s.literals, v) {
+		return
 	}
 	s.literals = append(s.literals, v)
 	// Longest first, so a secret that contains another is redacted whole.
@@ -84,8 +83,7 @@ func (s *Scrubber) Scrub(in string) string {
 	}
 	// Copy the CONTENTS, not the slice header.
 	s.mu.RLock()
-	literals := make([]string, len(s.literals))
-	copy(literals, s.literals)
+	literals := slices.Clone(s.literals)
 	s.mu.RUnlock()
 
 	out := in

@@ -2,7 +2,6 @@
 package core
 
 import (
-	"context"
 	"encoding/json"
 	"time"
 )
@@ -73,23 +72,8 @@ type Outputs struct {
 	// Values contains non-secret output values.
 	Values map[string]string `json:"values,omitempty"`
 
-	// SecretRefs contains references to secrets (not the secrets themselves).
-	SecretRefs map[string]SecretRef `json:"secret_refs,omitempty"`
-
 	// Instructions contains human-readable setup instructions if manual steps needed.
 	Instructions []string `json:"instructions,omitempty"`
-}
-
-// SecretRef is a reference to a secret stored in an external secret manager.
-type SecretRef struct {
-	// Provider is the secret store provider (e.g., "aws_secrets_manager", "vault").
-	Provider string `json:"provider"`
-
-	// ID is the secret identifier in the provider.
-	ID string `json:"id"`
-
-	// Version is the secret version if applicable.
-	Version string `json:"version,omitempty"`
 }
 
 // Severity indicates the severity level of a validation check.
@@ -206,7 +190,6 @@ func (r *ValidationReport) IsComplete() bool {
 	return true
 }
 
-// HasChecks reports whether the report contains any check at all.
 func (r *ValidationReport) HasChecks() bool { return len(r.Checks) > 0 }
 
 // SkippedChecks returns the checks that did not run, so callers can report what was left unverified rather than silently treating it as fine.
@@ -220,7 +203,6 @@ func (r *ValidationReport) SkippedChecks() []ValidationCheck {
 	return skipped
 }
 
-// FailedChecks returns only the checks that failed.
 func (r *ValidationReport) FailedChecks() []ValidationCheck {
 	var failed []ValidationCheck
 	for _, check := range r.Checks {
@@ -238,11 +220,6 @@ type Plan struct {
 
 	// Summary provides a human-readable summary.
 	Summary string `json:"summary"`
-}
-
-// Add records one planned, reversible operation.
-func (p *Plan) Add(operation, resourceType string, details map[string]interface{}) {
-	p.Actions = append(p.Actions, PlannedAction{Operation: operation, ResourceType: resourceType, Details: details, Reversible: true})
 }
 
 // PlannedAction represents a single action that would be taken.
@@ -263,7 +240,6 @@ type PlannedAction struct {
 	Reversible bool `json:"reversible"`
 }
 
-// String implements fmt.Stringer for MechanismRef.
 func (r MechanismRef) String() string {
 	data, _ := json.Marshal(r)
 	return string(data)
@@ -279,9 +255,6 @@ type SetupOptions struct {
 
 	// Tags to apply to created resources.
 	Tags map[string]string
-
-	// SecretSink receives any generated secrets.
-	SecretSink SecretSink
 }
 
 // ValidateOptions configures a Validate operation.
@@ -309,18 +282,4 @@ type DeleteOptions struct {
 
 	// Confirm is a callback that must return true to proceed.
 	Confirm func(Plan) bool
-}
-
-// SecretSink is an interface for securely handling generated secrets.
-type SecretSink interface {
-	// StoreSecret stores a secret and returns a reference to it.
-	StoreSecret(ctx context.Context, name string, value []byte) (SecretRef, error)
-}
-
-// NullSecretSink is a SecretSink that discards secrets (for testing or when not needed).
-type NullSecretSink struct{}
-
-// StoreSecret implements SecretSink by discarding the secret.
-func (NullSecretSink) StoreSecret(ctx context.Context, name string, value []byte) (SecretRef, error) {
-	return SecretRef{Provider: "null", ID: name}, nil
 }

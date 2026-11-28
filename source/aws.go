@@ -1,9 +1,8 @@
 package source
 
 import (
+	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -18,7 +17,6 @@ import (
 
 	"github.com/anirudhbiyani/cloud-auth/core"
 	"github.com/anirudhbiyani/cloud-auth/internal/imds"
-	"github.com/anirudhbiyani/cloud-auth/internal/jwt"
 )
 
 // DefaultSTSEndpoint is the global AWS STS endpoint used to build the GetCallerIdentity proof.
@@ -31,10 +29,7 @@ const defaultSigningRegion = "us-east-1"
 const credentialResolveTimeout = 10 * time.Second
 
 // emptyPayloadHash is SHA-256 of the empty string (GetCallerIdentity has no body).
-var emptyPayloadHash = func() string {
-	sum := sha256.Sum256(nil)
-	return hex.EncodeToString(sum[:])
-}()
+const emptyPayloadHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 // AWS is the Source Identity Provider for EC2, ECS, Lambda, and EKS.
 type AWS struct {
@@ -158,40 +153,17 @@ func (a *AWS) Mint(ctx context.Context, audience string) (*core.SourceToken, err
 }
 
 func (a *AWS) mintIRSA(ctx context.Context, audience string) (*core.SourceToken, error) {
-	raw, err := a.readFile(a.getenv("AWS_WEB_IDENTITY_TOKEN_FILE"))
-	if err != nil {
-		return nil, fmt.Errorf("aws: reading projected web identity token: %w", err)
-	}
-	claims, err := jwt.ParseUnverified(string(raw))
-	if err != nil {
-		return nil, fmt.Errorf("aws: parsing web identity token: %w", err)
-	}
-	// Fast path: the on-disk projected token already carries the requested aud.
-	if claims.HasAudience(audience) {
-		return oidcToken(string(raw), claims, audience), nil
-	}
-	// The projected SA token's aud is fixed by the pod's projected volume.
-	if token, available, err := mintDynamicAudienceToken(ctx, a.k8sClient, a.getenv, a.readFile, claims, audience); available {
-		if err != nil {
-			return nil, fmt.Errorf("aws: %w", err)
-		}
-		minted, _ := jwt.ParseUnverified(token)
-		return oidcToken(token, minted, audience), nil
-	}
-	// Not in-cluster (or TokenRequest unavailable): fail closed with guidance.
-	return nil, fmt.Errorf(
+	return mintProjected(ctx, "aws", "web identity token", a.getenv("AWS_WEB_IDENTITY_TOKEN_FILE"), a.k8sClient, a.getenv, a.readFile, audience,
 		"aws: projected web identity token audience %v does not include the requested audience %q; "+
-			"set the projected service-account token's audience to match the target",
-		claims.Audiences, audience)
+			"set the projected service-account token's audience to match the target")
 }
 
 // mintSigV4 builds and SigV4-signs a GetCallerIdentity request, then serializes it into the GCP-expected token shape ({url, method, headers}).
 func (a *AWS) mintSigV4(ctx context.Context, audience string) (*core.SourceToken, error) {
-	creds, region, src, err := a.resolveCreds(ctx)
+	creds, region, err := a.resolveCreds(ctx)
 	if err != nil {
 		return nil, err
 	}
-	_ = src // recorded on the token below
 	// The credential scope's region must match the endpoint: the global endpoint only accepts us-east-1, so sign against the regional one.
 	// ponytail: commercial partition only; aws-cn/aws-us-gov need their own DNS suffix when someone asks.
 	endpoint := a.stsEndpoint
@@ -231,7 +203,7 @@ func (a *AWS) mintSigV4(ctx context.Context, audience string) (*core.SourceToken
 		Kind:  core.AWSSigV4,
 		Value: string(value),
 		// Best-effort: the real principal is resolved by STS from the signature.
-		Subject:  src.AccessKeyID,
+		Subject:  creds.AccessKeyID,
 		Audience: audience,
 	}, nil
 }
@@ -255,43 +227,19 @@ func (a *AWS) ambientConfig(ctx context.Context) (aws.Config, error) {
 	return a.cfg, a.cfgErr
 }
 
-// CredentialSource describes which identity resolveCreds used, for diagnostics.
-type CredentialSource struct {
-	// Injected is true when the caller supplied a credentials provider.
-	Injected bool
-	// Provider is the SDK's name for the resolved source, when it reports one.
-	Provider string
-	// AccessKeyID is the resolved key id.
-	AccessKeyID string
-}
-
-// resolveCreds returns the credentials and region for SigV4 signing, plus which identity they came from.
-func (a *AWS) resolveCreds(ctx context.Context) (aws.Credentials, string, CredentialSource, error) {
-	region := a.region
-	if a.creds != nil {
-		c, err := a.creds.Retrieve(ctx)
+// resolveCreds returns the credentials and region for SigV4 signing, from the injected provider or else the ambient chain.
+func (a *AWS) resolveCreds(ctx context.Context) (aws.Credentials, string, error) {
+	provider, cfgRegion := a.creds, ""
+	if provider == nil {
+		cfg, err := a.ambientConfig(ctx)
 		if err != nil {
-			return aws.Credentials{}, "", CredentialSource{}, fmt.Errorf("aws: retrieving credentials: %w", err)
+			return aws.Credentials{}, "", fmt.Errorf("aws: loading config: %w", err)
 		}
-		if region == "" {
-			region = defaultSigningRegion
-		}
-		return c, region, CredentialSource{Injected: true, Provider: c.Source, AccessKeyID: c.AccessKeyID}, nil
+		provider, cfgRegion = cfg.Credentials, cfg.Region
 	}
-
-	cfg, err := a.ambientConfig(ctx)
+	c, err := provider.Retrieve(ctx)
 	if err != nil {
-		return aws.Credentials{}, "", CredentialSource{}, fmt.Errorf("aws: loading config: %w", err)
+		return aws.Credentials{}, "", fmt.Errorf("aws: retrieving credentials: %w", err)
 	}
-	c, err := cfg.Credentials.Retrieve(ctx)
-	if err != nil {
-		return aws.Credentials{}, "", CredentialSource{}, fmt.Errorf("aws: retrieving credentials: %w", err)
-	}
-	if region == "" {
-		region = cfg.Region
-	}
-	if region == "" {
-		region = defaultSigningRegion
-	}
-	return c, region, CredentialSource{Provider: c.Source, AccessKeyID: c.AccessKeyID}, nil
+	return c, cmp.Or(a.region, cfgRegion, defaultSigningRegion), nil
 }

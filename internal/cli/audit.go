@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"io"
 	"os"
 	"time"
 
@@ -9,9 +8,6 @@ import (
 )
 
 // Audit wiring for the CLI.
-
-// auditDest is where audit records go.
-func auditDest() io.Writer { return os.Stderr }
 
 // auditor accumulates one event and emits it exactly once.
 type auditor struct {
@@ -25,7 +21,7 @@ type auditor struct {
 func newAuditor(op audit.Operation) *auditor {
 	start := time.Now()
 	return &auditor{
-		log:   audit.New(auditDest()),
+		log:   audit.New(os.Stderr), // audit records go to stderr,
 		start: start,
 		event: audit.Event{
 			Timestamp: start.UTC(),

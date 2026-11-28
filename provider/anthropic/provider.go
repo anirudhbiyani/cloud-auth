@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/broker"
@@ -41,9 +40,7 @@ func New(opts ...ProviderOption) *Provider {
 func (p *Provider) Name() core.Cloud { return core.Anthropic }
 
 // Capabilities implements core.Provider.
-func (p *Provider) Capabilities() []core.Capability {
-	return []core.Capability{core.CapabilitySetup, core.CapabilityValidate, core.CapabilityDelete, core.CapabilityDryRun, core.CapabilityFederationOIDC}
-}
+func (p *Provider) Capabilities() []core.Capability { return core.LifecycleCapabilities() }
 
 func (p *Provider) requireClient() error {
 	if p.client == nil || !p.client.HasToken() {
@@ -78,13 +75,10 @@ func (p *Provider) Setup(ctx context.Context, in core.MechanismSpec, opts core.S
 		return nil, core.ErrValidation("anthropic: spec is nil").WithProvider(core.Anthropic)
 	}
 	if opts.DryRun {
-		// The CLI prints Values["plan"] for a dry run, as the cloud providers do.
-		return &core.Outputs{
-			Ref: core.MechanismRef{Type: spec.Type(), Provider: core.Anthropic, ResourceIDs: map[string]string{}},
-			Values: map[string]string{"plan": fmt.Sprintf(
-				"Would reuse or create service account %q, register issuer %s, and create rule %q (scope %s) in organization %s",
-				spec.ServiceAccountName, spec.IssuerURL, spec.RuleName, scopeOf(spec), spec.OrganizationID)},
-		}, nil
+		ref := core.MechanismRef{Type: spec.Type(), Provider: core.Anthropic, ResourceIDs: map[string]string{}}
+		return core.DryRunOutputs(ref, fmt.Sprintf(
+			"Would reuse or create service account %q, register issuer %s, and create rule %q (scope %s) in organization %s",
+			spec.ServiceAccountName, spec.IssuerURL, spec.RuleName, scopeOf(spec), spec.OrganizationID)), nil
 	}
 	if err := p.requireClient(); err != nil {
 		return nil, err
@@ -235,16 +229,7 @@ func issuerSlug(issuerURL string) string {
 	if err == nil && u.Host != "" {
 		host = u.Host + u.Path
 	}
-	var b strings.Builder
-	for _, r := range strings.ToLower(host) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-			b.WriteRune(r)
-		default:
-			b.WriteRune('-')
-		}
-	}
-	s := strings.Trim(b.String(), "-")
+	s := core.Slug(host)
 	if len(s) > 255 {
 		s = s[:255]
 	}
@@ -386,11 +371,7 @@ func stillReferenced(err error) bool {
 	return errors.As(err, &ae) && ae.Status == http.StatusBadRequest
 }
 
-func init() {
-	if err := core.Register(New()); err != nil {
-		panic(err)
-	}
-}
+func init() { core.MustRegister(New()) }
 
 // ruleMismatch describes how a live rule differs from what the spec would create, or returns "" when reusing it is safe.
 func ruleMismatch(live *Rule, spec *core.AnthropicFederationSpec) string {

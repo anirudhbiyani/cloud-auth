@@ -241,9 +241,7 @@ type ProviderOption func(*Provider)
 
 // WithVaultClient sets the Vault client.
 func WithVaultClient(client VaultClient) ProviderOption {
-	return func(p *Provider) {
-		p.client = client
-	}
+	return func(p *Provider) { p.client = client }
 }
 
 // New creates a new Vault provider.
@@ -256,20 +254,10 @@ func New(opts ...ProviderOption) *Provider {
 }
 
 // Name implements core.Provider.
-func (p *Provider) Name() core.Cloud {
-	return core.Vault
-}
+func (p *Provider) Name() core.Cloud { return core.Vault }
 
 // Capabilities implements core.Provider.
-func (p *Provider) Capabilities() []core.Capability {
-	return []core.Capability{
-		core.CapabilitySetup,
-		core.CapabilityValidate,
-		core.CapabilityDelete,
-		core.CapabilityDryRun,
-		core.CapabilityFederationOIDC,
-	}
-}
+func (p *Provider) Capabilities() []core.Capability { return core.LifecycleCapabilities() }
 
 // requireClient reports whether this provider can reach Vault.
 func (p *Provider) requireClient() error {
@@ -307,7 +295,7 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 		}
 	}
 
-	var plan core.Plan
+	planned := 0 // resources a dry run reports it would create or update
 	resourceIDs := make(map[string]string)
 
 	resourceIDs["vault_address"] = vaultSpec.VaultAddress
@@ -365,10 +353,7 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 	}
 
 	if !authExists {
-		plan.Add("create", "auth-method", map[string]interface{}{
-			"path": vaultSpec.AuthMethodPath,
-			"type": vaultSpec.AuthMethodType,
-		})
+		planned++
 
 		if !opts.DryRun {
 			err := p.client.EnableAuthMethod(ctx, vaultSpec.AuthMethodPath, vaultSpec.AuthMethodType, nil)
@@ -381,7 +366,7 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 
 	// Step 2: Configure auth method
 	if vaultSpec.JWTConfig != nil {
-		plan.Add("update", "jwt-config", map[string]interface{}{"path": vaultSpec.AuthMethodPath})
+		planned++
 
 		if !opts.DryRun {
 			if err := p.client.WriteJWTConfig(ctx, vaultSpec.AuthMethodPath, vaultSpec.JWTConfig); err != nil {
@@ -392,7 +377,7 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 	}
 
 	if vaultSpec.AWSConfig != nil {
-		plan.Add("update", "aws-config", map[string]interface{}{"path": vaultSpec.AuthMethodPath})
+		planned++
 
 		if !opts.DryRun {
 			if err := p.client.WriteAWSConfig(ctx, vaultSpec.AuthMethodPath, vaultSpec.AWSConfig); err != nil {
@@ -403,10 +388,7 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 	}
 
 	// Step 3: Create role
-	plan.Add("create", "auth-role", map[string]interface{}{
-		"path": vaultSpec.AuthMethodPath,
-		"name": vaultSpec.RoleName,
-	})
+	planned++
 
 	if !opts.DryRun {
 		switch vaultSpec.AuthMethodType {
@@ -457,7 +439,7 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 	// Step 4: Create policy if specified
 	if vaultSpec.PolicyDocument != "" {
 		policyName := "cloud-auth-" + vaultSpec.RoleName
-		plan.Add("create", "policy", map[string]interface{}{"name": policyName})
+		planned++
 
 		if !opts.DryRun {
 			if err := p.client.WritePolicy(ctx, policyName, vaultSpec.PolicyDocument); err != nil {
@@ -471,13 +453,7 @@ func (p *Provider) Setup(ctx context.Context, spec core.MechanismSpec, opts core
 	ref.Owned = !authExists // Only own if we created the auth method
 
 	if opts.DryRun {
-		plan.Summary = fmt.Sprintf("Would create/update %d Vault resources", len(plan.Actions))
-		return &core.Outputs{
-			Ref: ref,
-			Values: map[string]string{
-				"plan": plan.Summary,
-			},
-		}, nil
+		return core.DryRunOutputs(ref, fmt.Sprintf("Would create/update %d Vault resources", planned)), nil
 	}
 
 	return &core.Outputs{
@@ -497,33 +473,17 @@ func (p *Provider) Validate(ctx context.Context, ref core.MechanismRef, opts cor
 	if err := p.requireClient(); err != nil {
 		return nil, err
 	}
-	var validators []core.Validator
-
 	authPath := ref.ResourceIDs["auth_path"]
-	roleName := ref.ResourceIDs["role_name"]
 	// With no mount recorded there is nothing to check, and an empty report would read as valid.
 	if authPath == "" {
 		return nil, core.ErrValidation(fmt.Sprintf("mechanism %s records no auth_path; it cannot be validated", ref.ID)).
 			WithProvider(core.Vault)
 	}
-
-	if authPath != "" {
-		validators = append(validators, &authMethodExistsValidator{
-			client: p.client,
-			path:   authPath,
-		})
+	validators := []core.Validator{authMethodExists(p.client, authPath)}
+	if roleName := ref.ResourceIDs["role_name"]; roleName != "" {
+		validators = append(validators, roleExists(p.client, authPath, roleName))
 	}
-
-	if authPath != "" && roleName != "" {
-		validators = append(validators, &roleExistsValidator{
-			client:   p.client,
-			authPath: authPath,
-			roleName: roleName,
-		})
-	}
-
-	report := core.RunValidation(ctx, ref, validators)
-	return report, nil
+	return core.RunValidation(ctx, ref, validators), nil
 }
 
 // Delete implements core.LifecycleProvider.
@@ -603,76 +563,42 @@ func isNotFoundError(err error) bool {
 
 // Validators
 
-type authMethodExistsValidator struct {
-	client VaultClient
-	path   string
+func authMethodExists(client VaultClient, path string) core.Validator {
+	return core.NewCheckFunc("vault_auth_exists", "Auth Method Exists", "Checks if the Vault auth method is enabled", core.SeverityCritical,
+		func(ctx context.Context, check *core.ValidationCheck) {
+			check.Evidence["path"] = path
+			authMethod, err := client.ReadAuthMethod(ctx, path)
+			if err != nil {
+				check.Fail(err, "Enable the auth method or run setup again")
+				return
+			}
+			check.Status = core.CheckStatusPassed
+			check.Evidence["type"] = authMethod.Type
+		})
 }
 
-func (v *authMethodExistsValidator) ID() string   { return "vault_auth_exists" }
-func (v *authMethodExistsValidator) Name() string { return "Auth Method Exists" }
-func (v *authMethodExistsValidator) Description() string {
-	return "Checks if the Vault auth method is enabled"
+func roleExists(client VaultClient, authPath, roleName string) core.Validator {
+	return core.NewCheckFunc("vault_role_exists", "Auth Role Exists", "Checks if the Vault auth role exists", core.SeverityCritical,
+		func(ctx context.Context, check *core.ValidationCheck) {
+			check.Evidence["auth_path"] = authPath
+			check.Evidence["role_name"] = roleName
+			// Try the JWT role first, then the AWS one.
+			if jwtRole, err := client.ReadJWTRole(ctx, authPath, roleName); err == nil && jwtRole != nil {
+				check.Status = core.CheckStatusPassed
+				check.Evidence["role_type"] = "jwt"
+				return
+			}
+			if awsRole, err := client.ReadAWSRole(ctx, authPath, roleName); err == nil && awsRole != nil {
+				check.Status = core.CheckStatusPassed
+				check.Evidence["role_type"] = "aws"
+				return
+			}
+			check.Status = core.CheckStatusFailed
+			check.Remediation = "Create the auth role or run setup again"
+		})
 }
 
-func (v *authMethodExistsValidator) Validate(ctx context.Context, ref core.MechanismRef) core.ValidationCheck {
-	check := core.NewCheck(v, core.SeverityCritical)
-	check.Evidence["path"] = v.path
-
-	authMethod, err := v.client.ReadAuthMethod(ctx, v.path)
-	if err != nil {
-		check.Status = core.CheckStatusFailed
-		check.Evidence["error"] = err.Error()
-		check.Remediation = "Enable the auth method or run setup again"
-		return check
-	}
-
-	check.Status = core.CheckStatusPassed
-	check.Evidence["type"] = authMethod.Type
-	return check
-}
-
-type roleExistsValidator struct {
-	client   VaultClient
-	authPath string
-	roleName string
-}
-
-func (v *roleExistsValidator) ID() string          { return "vault_role_exists" }
-func (v *roleExistsValidator) Name() string        { return "Auth Role Exists" }
-func (v *roleExistsValidator) Description() string { return "Checks if the Vault auth role exists" }
-
-func (v *roleExistsValidator) Validate(ctx context.Context, ref core.MechanismRef) core.ValidationCheck {
-	check := core.NewCheck(v, core.SeverityCritical)
-	check.Evidence["auth_path"] = v.authPath
-	check.Evidence["role_name"] = v.roleName
-
-	// Try JWT role first
-	jwtRole, err := v.client.ReadJWTRole(ctx, v.authPath, v.roleName)
-	if err == nil && jwtRole != nil {
-		check.Status = core.CheckStatusPassed
-		check.Evidence["role_type"] = "jwt"
-		return check
-	}
-
-	// Try AWS role
-	awsRole, err := v.client.ReadAWSRole(ctx, v.authPath, v.roleName)
-	if err == nil && awsRole != nil {
-		check.Status = core.CheckStatusPassed
-		check.Evidence["role_type"] = "aws"
-		return check
-	}
-
-	check.Status = core.CheckStatusFailed
-	check.Remediation = "Create the auth role or run setup again"
-	return check
-}
-
-func init() {
-	// Panic rather than discard: Register fails only on a duplicate name, which is a programming error, and the alternative is a provider that silently does not exist.
-	if err := core.Register(New()); err != nil {
-		panic("cloud-auth/provider/vault: registering the Vault provider: " + err.Error())
-	}
-}
+func init() { core.MustRegister(New()) }
 
 // permErr is a permission failure from this provider, wrapping the API error that caused it.
 func permErr(msg string, err error) *core.CloudAuthError {

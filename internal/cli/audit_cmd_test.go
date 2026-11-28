@@ -188,7 +188,9 @@ func TestAuditCountsLegacySigV4Trusts(t *testing.T) {
 		{Cloud: core.GCP, Resource: "p/providers/aws", Issuer: "aws:123456789012", LegacyProof: true},
 		{Cloud: core.GCP, Resource: "p/providers/github", Issuer: "https://token.actions.githubusercontent.com"},
 	}
-	if got := countLegacyProof(records); got != 1 {
-		t.Fatalf("countLegacyProof = %d, want 1", got)
+	var out strings.Builder
+	writeAuditTable(&out, records, nil)
+	if want := "\n1 trust(s) accept the legacy SigV4 GetCallerIdentity proof"; !strings.Contains(out.String(), want) {
+		t.Fatalf("table does not count exactly one legacy trust (%q):\n%s", want, out.String())
 	}
 }

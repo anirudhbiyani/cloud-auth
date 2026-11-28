@@ -3,6 +3,7 @@ package target
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -96,15 +97,8 @@ func (e *AWSExchanger) Exchange(ctx context.Context, tok *core.SourceToken, targ
 		form.Set("DurationSeconds", strconv.Itoa(int(t.DurationSeconds)))
 	}
 
-	body, status, err := doWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.endpoint, strings.NewReader(form.Encode()))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("Accept", "application/xml")
-		return req, nil
-	})
+	body, status, err := postWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff, e.endpoint,
+		"application/x-www-form-urlencoded", form.Encode(), "Accept", "application/xml")
 	if err != nil {
 		return nil, categorize(err, e.classify(status, err))
 	}
@@ -172,7 +166,7 @@ func sanitizeSessionName(name string) string {
 // classify maps STS error responses to the shared error taxonomy.
 func (e *AWSExchanger) classify(status int, err error) error {
 	var he *httpError
-	if !asHTTPError(err, &he) {
+	if !errors.As(err, &he) {
 		return fmt.Errorf("aws: exchange failed: %w", err)
 	}
 	var se stsErrorXML

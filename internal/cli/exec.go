@@ -26,7 +26,7 @@ func splitExecArgs(args []string) (flags []string, command []string, err error) 
 	return nil, nil, errors.New("exec: missing '--' separator before the command")
 }
 
-// credentialEnv returns the environment-variable assignments (KEY=VALUE) that inject the given credentials, consistent with formatEnv's variable choices.
+// credentialEnv returns the environment-variable assignments (KEY=VALUE) that inject the given credentials; formatEnv renders the same list.
 func credentialEnv(c *core.Credentials) []string {
 	// Injecting plaintext into a child process is this function's whole job.
 	plain := c.Reveal()
@@ -38,10 +38,13 @@ func credentialEnv(c *core.Credentials) []string {
 			"AWS_SESSION_TOKEN=" + plain.SessionToken,
 		}
 	case core.Anthropic:
+		// The variable every Anthropic SDK reads as a bearer token.
 		return []string{"ANTHROPIC_AUTH_TOKEN=" + plain.AccessToken}
 	case core.OpenAI:
+		// OpenAI SDKs send OPENAI_API_KEY as a bearer token, and a federated access token is exactly that.
 		return []string{"OPENAI_API_KEY=" + plain.AccessToken}
 	default:
+		// GCP/Azure bearer token: no universal env var, expose a generic one.
 		return []string{"CLOUD_AUTH_ACCESS_TOKEN=" + plain.AccessToken}
 	}
 }
@@ -67,38 +70,16 @@ func cmdExec(ctx context.Context, args []string) error {
 		return err
 	}
 
-	flagTarget, err := getTarget()
+	target, sel, err := requiredTarget(getTarget, *configPath, *targetName)
 	if err != nil {
 		return err
 	}
-	target, sel, err := resolveRuntimeConfig(flagTarget, *configPath, *targetName)
+
+	// exec injects live credentials into a child process. The audit record is emitted BEFORE the child runs, not after.
+	creds, err := exchangeAudited(ctx, audit.OpExec, sel, target)
 	if err != nil {
 		return err
 	}
-	if target.Cloud() == "" {
-		return fmt.Errorf("--to or --config/--target is required")
-	}
-	if target.Audience() == "" {
-		return fmt.Errorf("--audience is required (pinned per target)")
-	}
-
-	// exec injects live credentials into a child process.
-	aud := newAuditor(audit.OpExec).with(func(e *audit.Event) {
-		e.TargetCloud = string(target.Cloud())
-		e.Role = auditRole(target)
-	})
-
-	creds, rt, err := brokerFor(sel).Exchange(ctx, target)
-	if rt != nil {
-		aud.with(func(e *audit.Event) { e.SourceIdentity = rt.Subject })
-	}
-	if err != nil {
-		return aud.finish(err)
-	}
-	aud.with(func(e *audit.Event) { e.STSRequestID = creds.STSRequestID })
-
-	// Emitted BEFORE the child runs, not after.
-	_ = aud.finish(nil)
 
 	// Running an operator-supplied command IS this subcommand's purpose — the
 	// same contract as `env`, `aws-vault exec`, or `kubectl exec`. The argv comes

@@ -25,12 +25,6 @@ type StateStore interface {
 
 	// Delete removes a mechanism reference from the store.
 	Delete(ctx context.Context, id string) error
-
-	// Exists checks if a mechanism reference exists.
-	Exists(ctx context.Context, id string) (bool, error)
-
-	// UpdateOwnership updates the ownership status of a mechanism.
-	UpdateOwnership(ctx context.Context, id string, owned bool) error
 }
 
 // stateStoreVersion is the current schema version for state storage.
@@ -49,28 +43,18 @@ type MemoryStateStore struct {
 	state stateData
 }
 
-// NewMemoryStateStore creates a new in-memory state store.
 func NewMemoryStateStore() *MemoryStateStore {
-	return &MemoryStateStore{
-		state: stateData{
-			Version:    stateStoreVersion,
-			Mechanisms: make(map[string]MechanismRef),
-			UpdatedAt:  time.Now(),
-		},
-	}
+	return &MemoryStateStore{state: stateData{Version: stateStoreVersion, Mechanisms: make(map[string]MechanismRef)}}
 }
 
-// Save implements StateStore.
 func (s *MemoryStateStore) Save(ctx context.Context, ref MechanismRef) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	s.state.Mechanisms[ref.ID] = ref
-	s.state.UpdatedAt = time.Now()
 	return nil
 }
 
-// Get implements StateStore.
 func (s *MemoryStateStore) Get(ctx context.Context, id string) (*MechanismRef, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -98,7 +82,6 @@ func (f ListFilter) Apply(mechanisms map[string]MechanismRef) []MechanismRef {
 	return refs
 }
 
-// List implements StateStore.
 func (s *MemoryStateStore) List(ctx context.Context, filter ListFilter) ([]MechanismRef, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -106,43 +89,11 @@ func (s *MemoryStateStore) List(ctx context.Context, filter ListFilter) ([]Mecha
 	return filter.Apply(s.state.Mechanisms), nil
 }
 
-// Delete implements StateStore.
 func (s *MemoryStateStore) Delete(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if _, exists := s.state.Mechanisms[id]; !exists {
-		// Idempotent: deleting non-existent is not an error
-		return nil
-	}
-
 	delete(s.state.Mechanisms, id)
-	s.state.UpdatedAt = time.Now()
-	return nil
-}
-
-// Exists implements StateStore.
-func (s *MemoryStateStore) Exists(ctx context.Context, id string) (bool, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	_, exists := s.state.Mechanisms[id]
-	return exists, nil
-}
-
-// UpdateOwnership implements StateStore.
-func (s *MemoryStateStore) UpdateOwnership(ctx context.Context, id string, owned bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	ref, exists := s.state.Mechanisms[id]
-	if !exists {
-		return ErrNotFound("mechanism", id)
-	}
-
-	ref.Owned = owned
-	s.state.Mechanisms[id] = ref
-	s.state.UpdatedAt = time.Now()
 	return nil
 }
 
@@ -153,7 +104,6 @@ type FileStateStore struct {
 	state    stateData
 }
 
-// NewFileStateStore creates a new file-based state store.
 func NewFileStateStore(filePath string) (*FileStateStore, error) {
 	s := &FileStateStore{
 		filePath: filePath,
@@ -171,7 +121,6 @@ func NewFileStateStore(filePath string) (*FileStateStore, error) {
 	return s, nil
 }
 
-// load reads state from file.
 func (s *FileStateStore) load() error {
 	data, err := os.ReadFile(s.filePath)
 	if os.IsNotExist(err) {
@@ -257,19 +206,17 @@ func (s *FileStateStore) save() error {
 	tmpName = "" // renamed; nothing to clean up
 
 	// Persist the directory entry itself, or the rename can be lost on crash.
-	if err := syncDir(dir); err != nil {
+	if err := syncDirectory(dir); err != nil {
 		return fmt.Errorf("failed to flush state directory: %w", err)
 	}
 	return nil
 }
 
-// syncDir fsyncs a directory so a rename within it survives a crash.
-func syncDir(dir string) error {
-	return syncDirectory(dir)
-}
+// update runs fn on a fresh copy of the state and saves it if fn reports a change, holding an exclusive advisory lock on the state file's lock sibling throughout, so two cloud-auth processes cannot interleave a read-modify-write and lose each other's ownership records.
+func (s *FileStateStore) update(ctx context.Context, op string, fn func() bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-// withLock runs fn holding an exclusive advisory lock on the state file's lock sibling, so two cloud-auth processes cannot interleave a read-modify-write and lose each other's ownership records.
-func (s *FileStateStore) withLock(ctx context.Context, fn func() error) error {
 	dir := filepath.Dir(s.filePath)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("failed to create state directory: %w", err)
@@ -287,21 +234,20 @@ func (s *FileStateStore) withLock(ctx context.Context, fn func() error) error {
 	}
 	defer func() { _ = unlockFile(f) }()
 
-	return fn()
+	// Re-read inside the lock: our in-memory copy may predate another process's writes, and saving over them would lose its records — which makes the resources they describe undeletable.
+	if err := s.load(); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to re-read state before %s: %w", op, err)
+	}
+	if !fn() {
+		return nil
+	}
+	return s.save()
 }
 
-// Save implements StateStore.
 func (s *FileStateStore) Save(ctx context.Context, ref MechanismRef) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return s.withLock(ctx, func() error {
-		// Re-read inside the lock: our in-memory copy may predate another process's writes, and saving over them would lose its records — which makes the resources they describe undeletable.
-		if err := s.load(); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("failed to re-read state before save: %w", err)
-		}
+	return s.update(ctx, "save", func() bool {
 		s.state.Mechanisms[ref.ID] = ref
-		return s.save()
+		return true
 	})
 }
 
@@ -315,7 +261,6 @@ func (s *FileStateStore) refreshForRead() error {
 	return nil
 }
 
-// Get implements StateStore.
 func (s *FileStateStore) Get(ctx context.Context, id string) (*MechanismRef, error) {
 	if err := s.refreshForRead(); err != nil {
 		return nil, err
@@ -330,7 +275,6 @@ func (s *FileStateStore) Get(ctx context.Context, id string) (*MechanismRef, err
 	return &ref, nil
 }
 
-// List implements StateStore.
 func (s *FileStateStore) List(ctx context.Context, filter ListFilter) ([]MechanismRef, error) {
 	if err := s.refreshForRead(); err != nil {
 		return nil, err
@@ -341,55 +285,15 @@ func (s *FileStateStore) List(ctx context.Context, filter ListFilter) ([]Mechani
 	return filter.Apply(s.state.Mechanisms), nil
 }
 
-// Delete implements StateStore.
+// Delete is idempotent: a record that is not there leaves the file untouched.
 func (s *FileStateStore) Delete(ctx context.Context, id string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return s.withLock(ctx, func() error {
-		if err := s.load(); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("failed to re-read state before delete: %w", err)
-		}
-		if _, exists := s.state.Mechanisms[id]; !exists {
-			return nil // Idempotent
-		}
+	return s.update(ctx, "delete", func() bool {
+		_, exists := s.state.Mechanisms[id]
 		delete(s.state.Mechanisms, id)
-		return s.save()
+		return exists
 	})
 }
 
-// Exists implements StateStore.
-func (s *FileStateStore) Exists(ctx context.Context, id string) (bool, error) {
-	if err := s.refreshForRead(); err != nil {
-		return false, err
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	_, exists := s.state.Mechanisms[id]
-	return exists, nil
-}
-
-// UpdateOwnership implements StateStore.
-func (s *FileStateStore) UpdateOwnership(ctx context.Context, id string, owned bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return s.withLock(ctx, func() error {
-		if err := s.load(); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("failed to re-read state before update: %w", err)
-		}
-		ref, exists := s.state.Mechanisms[id]
-		if !exists {
-			return ErrNotFound("mechanism", id)
-		}
-		ref.Owned = owned
-		s.state.Mechanisms[id] = ref
-		return s.save()
-	})
-}
-
-// DefaultStateStorePath returns the default path for the state store file.
 func DefaultStateStorePath() string {
 	home, err := os.UserHomeDir()
 	if err != nil {

@@ -57,55 +57,50 @@ type BreadthAssessment struct {
 // NeedsJustification reports whether a subject is broad enough that creating it should be a deliberate, recorded act rather than a default.
 func (a BreadthAssessment) NeedsJustification() bool { return a.Breadth >= BreadthCritical }
 
+func assess(subject string, b Breadth, admits, advice string) BreadthAssessment {
+	return BreadthAssessment{Subject: subject, Breadth: b, BreadthText: b.String(), Admits: admits, Advice: advice}
+}
+
 // ScoreSubject grades how much a subject pattern admits.
 func ScoreSubject(subject string) BreadthAssessment {
 	trimmed := strings.TrimSpace(subject)
 
 	if trimmed == "" {
-		return BreadthAssessment{
-			Subject: subject, Breadth: BreadthCritical, BreadthText: BreadthCritical.String(),
-			Admits: "every workload this issuer will ever mint a token for — there is no subject " +
+		return assess(subject, BreadthCritical,
+			"every workload this issuer will ever mint a token for — there is no subject "+
 				"condition at all",
-			Advice: "add a subject condition. The audience does not narrow anything: it is chosen " +
-				"by the token requester, and for the common issuers it is a well-known constant",
-		}
+			"add a subject condition. The audience does not narrow anything: it is chosen "+
+				"by the token requester, and for the common issuers it is a well-known constant")
 	}
 
 	// Pins nothing at all.
 	if isUnscoped(trimmed) {
-		return BreadthAssessment{
-			Subject: subject, Breadth: BreadthCritical, BreadthText: BreadthCritical.String(),
-			Admits: "every workload this issuer will ever mint a token for",
-			Advice: "pin the subject to the workload you mean",
-		}
+		return assess(subject, BreadthCritical,
+			"every workload this issuer will ever mint a token for",
+			"pin the subject to the workload you mean")
 	}
 
 	if !strings.ContainsAny(trimmed, "*?") {
-		return BreadthAssessment{
-			Subject: subject, Breadth: BreadthExact, BreadthText: BreadthExact.String(),
-			Admits: "exactly one workload",
-		}
+		return assess(subject, BreadthExact,
+			"exactly one workload",
+			"")
 	}
 
 	segments := strings.Split(trimmed, ":")
 
 	// A wildcard in the FIRST segment of a namespaced subject leaves the tenant unpinned.
 	if len(segments) > 1 && strings.ContainsAny(segments[0], "*?") {
-		return BreadthAssessment{
-			Subject: subject, Breadth: BreadthCritical, BreadthText: BreadthCritical.String(),
-			Admits: "any tenant of this issuer — the leading segment is a wildcard, and the common " +
+		return assess(subject, BreadthCritical,
+			"any tenant of this issuer — the leading segment is a wildcard, and the common "+
 				"issuers run ONE issuer across every tenant on the platform",
-			Advice: "pin the leading segment to your own tenant",
-		}
+			"pin the leading segment to your own tenant")
 	}
 
 	// "repo:*" — one segment pinned, the rest wide. Same conclusion.
 	if len(segments) == 2 && strings.Trim(segments[1], "*?") == "" {
-		return BreadthAssessment{
-			Subject: subject, Breadth: BreadthCritical, BreadthText: BreadthCritical.String(),
-			Admits: "every repository of every organisation on this issuer",
-			Advice: "pin the organisation and repository: repo:<org>/<repo>:ref:refs/heads/<branch>",
-		}
+		return assess(subject, BreadthCritical,
+			"every repository of every organisation on this issuer",
+			"pin the organisation and repository: repo:<org>/<repo>:ref:refs/heads/<branch>")
 	}
 
 	if a, ok := scoreNamespaceWildcard(subject, segments); ok {
@@ -114,20 +109,16 @@ func ScoreSubject(subject string) BreadthAssessment {
 
 	// A trailing ":*" on an otherwise-pinned subject.
 	if strings.HasSuffix(trimmed, ":*") {
-		return BreadthAssessment{
-			Subject: subject, Breadth: BreadthMedium, BreadthText: BreadthMedium.String(),
-			Admits: "every branch, tag and event of this workload, including pull_request — which a " +
+		return assess(subject, BreadthMedium,
+			"every branch, tag and event of this workload, including pull_request — which a "+
 				"pull request from a FORK reaches",
-			Advice: "pin the final segment: :ref:refs/heads/main for a branch, or " +
-				":environment:production for an environment",
-		}
+			"pin the final segment: :ref:refs/heads/main for a branch, or "+
+				":environment:production for an environment")
 	}
 
-	return BreadthAssessment{
-		Subject: subject, Breadth: BreadthInfo, BreadthText: BreadthInfo.String(),
-		Admits: "more than one workload, through an interior wildcard",
-		Advice: "confirm the wildcard admits only what you intend",
-	}
+	return assess(subject, BreadthInfo,
+		"more than one workload, through an interior wildcard",
+		"confirm the wildcard admits only what you intend")
 }
 
 // scoreNamespaceWildcard handles a wildcard in a middle segment, which is where "every repo in the org" and "every ServiceAccount in the cluster" live.
@@ -138,25 +129,19 @@ func scoreNamespaceWildcard(subject string, segments []string) (BreadthAssessmen
 		nameWild := strings.ContainsAny(segments[3], "*?")
 		switch {
 		case nsWild && nameWild:
-			return BreadthAssessment{
-				Subject: subject, Breadth: BreadthHigh, BreadthText: BreadthHigh.String(),
-				Admits: "every ServiceAccount in every namespace of this cluster, including ones " +
+			return assess(subject, BreadthHigh,
+				"every ServiceAccount in every namespace of this cluster, including ones "+
 					"created later",
-				Advice: "pin the namespace and the ServiceAccount name",
-			}, true
+				"pin the namespace and the ServiceAccount name"), true
 		case nsWild:
-			return BreadthAssessment{
-				Subject: subject, Breadth: BreadthHigh, BreadthText: BreadthHigh.String(),
-				Admits: "a ServiceAccount of that name in EVERY namespace, including namespaces " +
+			return assess(subject, BreadthHigh,
+				"a ServiceAccount of that name in EVERY namespace, including namespaces "+
 					"created later",
-				Advice: "pin the namespace",
-			}, true
+				"pin the namespace"), true
 		case nameWild:
-			return BreadthAssessment{
-				Subject: subject, Breadth: BreadthHigh, BreadthText: BreadthHigh.String(),
-				Admits: "every ServiceAccount in that namespace, including ones created later",
-				Advice: "pin the ServiceAccount name",
-			}, true
+			return assess(subject, BreadthHigh,
+				"every ServiceAccount in that namespace, including ones created later",
+				"pin the ServiceAccount name"), true
 		}
 		return BreadthAssessment{}, false
 	}
@@ -165,20 +150,16 @@ func scoreNamespaceWildcard(subject string, segments []string) (BreadthAssessmen
 	if len(segments) >= 2 && strings.ContainsAny(segments[1], "*?") {
 		owner, _, hasSlash := strings.Cut(segments[1], "/")
 		if strings.ContainsAny(owner, "*?") {
-			return BreadthAssessment{
-				Subject: subject, Breadth: BreadthCritical, BreadthText: BreadthCritical.String(),
-				Admits: "organisations other than yours — the owner segment is a wildcard, and the " +
+			return assess(subject, BreadthCritical,
+				"organisations other than yours — the owner segment is a wildcard, and the "+
 					"common issuers run ONE issuer across every tenant on the platform",
-				Advice: "pin the owner exactly: repo:<org>/<repo>:ref:refs/heads/<branch>",
-			}, true
+				"pin the owner exactly: repo:<org>/<repo>:ref:refs/heads/<branch>"), true
 		}
 		if segments[0] == "repo" && hasSlash {
-			return BreadthAssessment{
-				Subject: subject, Breadth: BreadthHigh, BreadthText: BreadthHigh.String(),
-				Admits: fmt.Sprintf("every repository in the %q organisation, including repositories "+
+			return assess(subject, BreadthHigh,
+				fmt.Sprintf("every repository in the %q organisation, including repositories "+
 					"created later and repositories transferred in", owner),
-				Advice: "pin the repository, or create one role per repository",
-			}, true
+				"pin the repository, or create one role per repository"), true
 		}
 	}
 	return BreadthAssessment{}, false
@@ -193,7 +174,6 @@ type SubjectBreadthValidator struct {
 	source TrustPolicySource
 }
 
-// NewSubjectBreadthValidator builds the validator.
 func NewSubjectBreadthValidator(source TrustPolicySource) *SubjectBreadthValidator {
 	return &SubjectBreadthValidator{source: source}
 }
@@ -210,35 +190,25 @@ func (v *SubjectBreadthValidator) Validate(ctx context.Context, ref MechanismRef
 	check := NewCheck(v, SeverityWarning)
 
 	if v.source == nil {
-		check.Status = CheckStatusSkipped
-		check.Message = "subject breadth was NOT scored: no trust policy source is configured"
-		check.Remediation = "Inspect the trust policy's subject conditions by hand."
-		check.Duration = time.Since(start)
-		return check
+		return check.done(start, CheckStatusSkipped, "subject breadth was NOT scored: no trust policy source is configured",
+			"Inspect the trust policy's subject conditions by hand.")
 	}
 
 	live, err := v.source.TrustPolicy(ctx, ref)
 	if err != nil || live == nil {
-		check.Status = CheckStatusSkipped
-		check.Message = "subject breadth was NOT scored: the live trust policy could not be read"
 		if err != nil {
 			check.Evidence["error"] = err.Error()
 		}
-		check.Remediation = "Inspect the trust policy's subject conditions by hand."
-		check.Duration = time.Since(start)
-		return check
+		return check.done(start, CheckStatusSkipped, "subject breadth was NOT scored: the live trust policy could not be read",
+			"Inspect the trust policy's subject conditions by hand.")
 	}
 
 	if len(live.Subjects) == 0 {
 		// No condition at all is the widest possible subject, and TrustPolicyMatchValidator already fails on it — so this reports the breadth without also failing, rather than double-counting one problem as two failures.
 		a := ScoreSubject("")
 		check.Severity = SeverityCritical
-		check.Status = CheckStatusFailed
-		check.Message = "no subject condition: " + a.Admits
-		check.Remediation = a.Advice
 		check.Evidence["breadth"] = a.BreadthText
-		check.Duration = time.Since(start)
-		return check
+		return check.done(start, CheckStatusFailed, "no subject condition: "+a.Admits, a.Advice)
 	}
 
 	var worst BreadthAssessment
@@ -257,19 +227,12 @@ func (v *SubjectBreadthValidator) Validate(ctx context.Context, ref MechanismRef
 	check.Evidence["subjects"] = assessments
 
 	if worst.Breadth == BreadthExact {
-		check.Status = CheckStatusPassed
-		check.Message = "every trusted subject names exactly one workload"
-		check.Duration = time.Since(start)
-		return check
+		return check.done(start, CheckStatusPassed, "every trusted subject names exactly one workload", "")
 	}
 
 	// The severity, not the status, is what grades this.
 	check.Severity = severityForBreadth(worst.Breadth)
-	check.Status = CheckStatusFailed
-	check.Message = strings.Join(messages, "; ")
-	check.Remediation = worst.Advice + ". " + SharedIssuerNote
-	check.Duration = time.Since(start)
-	return check
+	return check.done(start, CheckStatusFailed, strings.Join(messages, "; "), worst.Advice+". "+SharedIssuerNote)
 }
 
 // severityForBreadth maps a breadth score onto the validation severity scale.
