@@ -28,16 +28,17 @@ var sourceRuntimes = map[string]bool{
 // matrixRow matches a table row in the Runtime Federation Matrix.
 var matrixRow = regexp.MustCompile(`(?m)^\|\s+\*\*(AWS|GCP|Azure|GitHub Actions)\*\*[^|]*\|([^|]*)\|(.*)$`)
 
-func readmeSection(t *testing.T, heading string) string {
+// docSection reads one "### " section from a docs page.
+func docSection(t *testing.T, file, heading string) string {
 	t.Helper()
-	raw, err := os.ReadFile("README.md")
+	raw, err := os.ReadFile(file)
 	if err != nil {
-		t.Fatalf("read README.md: %v", err)
+		t.Fatalf("read %s: %v", file, err)
 	}
 	body := string(raw)
 	start := strings.Index(body, heading)
 	if start < 0 {
-		t.Fatalf("README.md has no %q section", heading)
+		t.Fatalf("%s has no %q section", file, heading)
 	}
 	rest := body[start+len(heading):]
 	if end := strings.Index(rest, "\n### "); end >= 0 {
@@ -47,7 +48,7 @@ func readmeSection(t *testing.T, heading string) string {
 }
 
 func TestREADMERuntimeMatrixMatchesTheCode(t *testing.T) {
-	section := readmeSection(t, "### 🔀 Runtime Federation Matrix")
+	section := docSection(t, "docs/runtime/matrix.md", "### 🔀 Runtime Federation Matrix")
 
 	rows := matrixRow.FindAllStringSubmatch(section, -1)
 	if len(rows) == 0 {
@@ -89,7 +90,7 @@ func TestREADMERuntimeMatrixMatchesTheCode(t *testing.T) {
 
 // Only AWS has a client that reaches its cloud.
 func TestREADMEControlPlaneMatrixDoesNotOverstate(t *testing.T) {
-	section := readmeSection(t, "### 🌐 Multi-Cloud Support")
+	section := docSection(t, "docs/index.md", "### 🌐 Multi-Cloud Support")
 
 	// Providers that still have no concrete client.
 	for _, provider := range []string{} {
@@ -119,7 +120,7 @@ func TestREADMEControlPlaneMatrixDoesNotOverstate(t *testing.T) {
 
 // The converse: a provider that HAS a client must not still be marked plan-only, or the README understates what works and nobody uses it.
 func TestREADMEControlPlaneMatrixCreditsWiredProviders(t *testing.T) {
-	section := readmeSection(t, "### 🌐 Multi-Cloud Support")
+	section := docSection(t, "docs/index.md", "### 🌐 Multi-Cloud Support")
 
 	for _, provider := range []string{"AWS", "GCP", "Azure", "Vault"} {
 		t.Run(provider, func(t *testing.T) {
@@ -142,26 +143,28 @@ func TestREADMEControlPlaneMatrixCreditsWiredProviders(t *testing.T) {
 
 // A wildcard subject in the headline examples is the first thing a new user copies, and nothing at setup warns about it today.
 func TestREADMEExamplesPinTheSubject(t *testing.T) {
-	raw, err := os.ReadFile("README.md")
-	if err != nil {
-		t.Fatalf("read README.md: %v", err)
-	}
-	inFence := false
-	checked := 0
-	for i, line := range strings.Split(string(raw), "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "```") {
-			inFence = !inFence
-			continue
+	for _, file := range []string{"README.md", "docs/getting-started/quickstart.md"} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
 		}
-		if !inFence {
-			continue
+		inFence := false
+		checked := 0
+		for i, line := range strings.Split(string(raw), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "```") {
+				inFence = !inFence
+				continue
+			}
+			if !inFence {
+				continue
+			}
+			checked++
+			if strings.Contains(line, "repo:myorg/myrepo:*") {
+				t.Errorf("%s:%d uses a wildcard subject in an example: %s", file, i+1, strings.TrimSpace(line))
+			}
 		}
-		checked++
-		if strings.Contains(line, "repo:myorg/myrepo:*") {
-			t.Errorf("README.md:%d uses a wildcard subject in an example: %s", i+1, strings.TrimSpace(line))
+		if checked == 0 {
+			t.Fatalf("scanned no fenced code blocks in %s; the test is not looking at anything", file)
 		}
-	}
-	if checked == 0 {
-		t.Fatal("scanned no fenced code blocks; the test is not looking at anything")
 	}
 }
