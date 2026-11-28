@@ -34,7 +34,6 @@ const (
 	operationTimeout = 2 * time.Minute
 	// operationPollInterval is how often a pending operation is re-read.
 	operationPollInterval = time.Second
-
 )
 
 // GCP's documented limits on a workload identity pool provider.
