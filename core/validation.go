@@ -25,20 +25,6 @@ type TrustCondition struct {
 	Value string
 }
 
-// IsPattern reports whether Value contains wildcard characters.
-func (c TrustCondition) IsPattern() bool {
-	return strings.ContainsAny(c.Value, "*?")
-}
-
-// HonoursWildcards reports whether Operator actually expands a wildcard.
-func (c TrustCondition) HonoursWildcards() bool {
-	op := c.Operator
-	if i := strings.LastIndex(op, ":"); i >= 0 {
-		op = op[i+1:] // strip a ForAllValues:/ForAnyValue: qualifier
-	}
-	return strings.HasSuffix(op, "Like") || strings.HasSuffix(op, "LikeIfExists")
-}
-
 // TrustPolicy is the live, provider-neutral trust configuration of a mechanism: who is trusted to assume it, for which audience, and scoped to which subjects.
 type TrustPolicy struct {
 	// Issuer is the trusted OIDC issuer (or federated principal).
@@ -51,29 +37,6 @@ type TrustPolicy struct {
 	Conditions []TrustCondition
 	// Raw is the provider's original policy document, for evidence.
 	Raw string
-}
-
-// SubjectConditions returns the conditions constraining the `sub` claim.
-func (p *TrustPolicy) SubjectConditions() []TrustCondition {
-	return p.conditionsFor("sub")
-}
-
-// AudienceConditions returns the conditions constraining `aud` or `oaud`.
-func (p *TrustPolicy) AudienceConditions() []TrustCondition {
-	return append(p.conditionsFor("aud"), p.conditionsFor("oaud")...)
-}
-
-func (p *TrustPolicy) conditionsFor(claim string) []TrustCondition {
-	if p == nil {
-		return nil
-	}
-	var out []TrustCondition
-	for _, c := range p.Conditions {
-		if c.Claim == claim {
-			out = append(out, c)
-		}
-	}
-	return out
 }
 
 // TrustPolicySource supplies the live trust policy for a mechanism.

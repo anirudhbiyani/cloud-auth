@@ -453,18 +453,15 @@ func TestTrustPolicyRetainsTheConditionOperator(t *testing.T) {
 
 	tp := readPolicy(t, doc)
 
-	subs := tp.SubjectConditions()
+	subs := conditionsFor(tp, "sub")
 	if len(subs) != 1 {
 		t.Fatalf("got %d subject conditions, want 1", len(subs))
 	}
 	if subs[0].Operator != "StringLike" {
 		t.Errorf("subject operator = %q, want StringLike", subs[0].Operator)
 	}
-	if !subs[0].HonoursWildcards() {
-		t.Error("StringLike should honour wildcards")
-	}
 
-	auds := tp.AudienceConditions()
+	auds := conditionsFor(tp, "aud", "oaud")
 	if len(auds) != 1 || auds[0].Operator != "StringEquals" {
 		t.Errorf("audience conditions = %+v, want one StringEquals", auds)
 	}
@@ -494,7 +491,7 @@ func TestOppositePoliciesAreDistinguishable(t *testing.T) {
 
 	subject := func(tp *core.TrustPolicy) core.TrustCondition {
 		t.Helper()
-		subs := tp.SubjectConditions()
+		subs := conditionsFor(tp, "sub")
 		if len(subs) != 1 {
 			t.Fatalf("got %d subject conditions, want 1: %+v", len(subs), subs)
 		}
@@ -503,16 +500,16 @@ func TestOppositePoliciesAreDistinguishable(t *testing.T) {
 	open, dead := subject(wideOpen), subject(silentlyDead)
 
 	// Both carry the same pattern; only the operator says whether it is expanded.
-	if !open.IsPattern() || !dead.IsPattern() {
+	if !strings.ContainsAny(open.Value, "*?") || !strings.ContainsAny(dead.Value, "*?") {
 		t.Errorf("both conditions hold a wildcard: StringLike %+v, StringEquals %+v", open, dead)
 	}
 	// StringLike + trailing wildcard: too wide.
-	if !open.HonoursWildcards() {
-		t.Error("StringLike honours wildcards; it must not read as matching nothing")
+	if open.Operator != "StringLike" {
+		t.Errorf("operator = %q; StringLike must survive parsing, or the pattern reads as matching nothing", open.Operator)
 	}
 	// StringEquals + the same value: matches nothing at all.
-	if dead.HonoursWildcards() {
-		t.Error("StringEquals compares literally; a wildcard under it must not read as a pattern that matches")
+	if dead.Operator != "StringEquals" {
+		t.Errorf("operator = %q; StringEquals compares literally and must not read as a pattern that matches", dead.Operator)
 	}
 }
 
@@ -563,8 +560,8 @@ func TestDenyStatementsAreIgnored(t *testing.T) {
 			t.Error("a Deny condition was collected as though it granted trust")
 		}
 	}
-	if len(tp.SubjectConditions()) != 1 {
-		t.Errorf("got %d subject conditions, want 1", len(tp.SubjectConditions()))
+	if len(conditionsFor(tp, "sub")) != 1 {
+		t.Errorf("got %d subject conditions, want 1", len(conditionsFor(tp, "sub")))
 	}
 }
 
@@ -598,4 +595,15 @@ func TestTrustPolicyDoesNotReadANegationAsAGrant(t *testing.T) {
 	if len(tp.Subjects) != 1 || tp.Subjects[0] != "*" {
 		t.Errorf("subjects = %v, want [*]: a negated subject admits everything else", tp.Subjects)
 	}
+}
+
+// conditionsFor returns the parsed conditions on the named claims.
+func conditionsFor(tp *core.TrustPolicy, claims ...string) []core.TrustCondition {
+	var out []core.TrustCondition
+	for _, c := range tp.Conditions {
+		if slices.Contains(claims, c.Claim) {
+			out = append(out, c)
+		}
+	}
+	return out
 }

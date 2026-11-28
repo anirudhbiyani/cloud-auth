@@ -6,7 +6,6 @@ import (
 	"crypto/sha1"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,7 +19,6 @@ import (
 	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
-	"github.com/anirudhbiyani/cloud-auth/internal/jwt"
 )
 
 // deleteIAM is an in-memory IAM that records every mutation, so a test can assert what Delete did and did not touch.
@@ -333,53 +331,6 @@ func TestIdPAuthorizedRoleRoundTrip(t *testing.T) {
 	if !found {
 		t.Fatalf("the parser dropped the condition it just generated: %+v", tp.Conditions)
 	}
-}
-
-// The claim is a string OR an array of role ARNs, and both shapes must read.
-func TestIdPRoleClaimShapes(t *testing.T) {
-	enc := func(v any) string {
-		b, _ := json.Marshal(v)
-		return base64.RawURLEncoding.EncodeToString(b)
-	}
-	mk := func(claim any) string {
-		return enc(map[string]any{"alg": "RS256"}) + "." +
-			enc(map[string]any{
-				"iss": "https://token.actions.githubusercontent.com",
-				"sub": "repo:o/r:ref:refs/heads/main", "aud": "sts.amazonaws.com",
-				core.IdPAuthorizedRoleClaim: claim,
-			}) + ".sig"
-	}
-
-	for _, tc := range []struct {
-		name  string
-		claim any
-		want  int
-	}{
-		{"single string", "arn:aws:iam::1:role/a", 1},
-		{"array", []string{"arn:aws:iam::1:role/a", "arn:aws:iam::1:role/b"}, 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := jwt.StringOrSliceClaim(mk(tc.claim), core.IdPAuthorizedRoleClaim)
-			if err != nil {
-				t.Fatalf("reading the claim: %v", err)
-			}
-			if len(got) != tc.want {
-				t.Errorf("got %d roles, want %d: %v", len(got), tc.want, got)
-			}
-		})
-	}
-
-	t.Run("absent is not an error", func(t *testing.T) {
-		token := enc(map[string]any{"alg": "RS256"}) + "." +
-			enc(map[string]any{"iss": "https://x", "sub": "s", "aud": "a"}) + ".sig"
-		got, err := jwt.StringOrSliceClaim(token, core.IdPAuthorizedRoleClaim)
-		if err != nil {
-			t.Fatalf("an absent claim should not be an error: %v", err)
-		}
-		if len(got) != 0 {
-			t.Errorf("got %v, want nothing", got)
-		}
-	})
 }
 
 // The thumbprint must be computed from the certificate the issuer actually presents.

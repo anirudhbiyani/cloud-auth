@@ -80,16 +80,3 @@ func stringOrSlice(raw json.RawMessage) (values []string, ok bool) {
 	}
 	return many, true
 }
-
-// StringOrSliceClaim reads a claim that a JWT may encode as either a string or an array of strings, and returns nothing when it is absent.
-func StringOrSliceClaim(token, name string) ([]string, error) {
-	var all map[string]json.RawMessage
-	if err := payload(token, &all); err != nil {
-		return nil, err
-	}
-	values, ok := stringOrSlice(all[name])
-	if !ok {
-		return nil, fmt.Errorf("jwt: claim %q is neither a string nor an array of strings", name)
-	}
-	return values, nil
-}

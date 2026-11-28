@@ -27,6 +27,7 @@ Breaking changes are called out explicitly.
 
 ### Changed
 
+- `doctor --format json` no longer emits the constant `findings` and `complete` fields. **Breaking (Go API):** removed `core.IdPAuthorizedRoleClaim`, `TrustCondition.IsPattern` and `HonoursWildcards`, `TrustPolicy.SubjectConditions` and `AudienceConditions` (used only by the removed `--explain`).
 - The CLI now prints an error's details (the remediation `hint`, `note` and the like) under the `Error:` line, one `  key: value` per line in key order; exit codes and the error line itself are unchanged. Added `core.DetailsOf` to collect them from an error chain. **Breaking (Go API):** removed `CloudAuthError.WithResource` and `CloudAuthError.WithOperation` and the `Operation`, `ResourceType` and `ResourceID` fields, which nothing read.
 - The integration harness verifier and the runtime matrix test are now a separate Go module at `test/harness` (with a `replace` to this repository), so they no longer count as part of the SDK module. Build it with `go build -C test/harness ./verifier`.
 - **Breaking:** removed the HashiCorp Vault provider: the `provider/vault` package, the `vault_broker` spec type, the `vault` value of `setup --source`, `examples/vault-jwt-auth.json`, and the `core.Vault` cloud constant (so `core.ParseCloud("vault")` is now an error). `cloud-auth version` and `providers` list four providers: aws, gcp, azure, anthropic.

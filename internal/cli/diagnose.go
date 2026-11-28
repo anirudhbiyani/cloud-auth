@@ -253,9 +253,6 @@ type doctorReport struct {
 	Runtime *runtimeReport `json:"runtime"`
 	Target  *targetReport  `json:"target,omitempty"`
 	Checks  []diagnosis    `json:"checks"`
-	// Findings and Complete are constant: they are kept so the document a script parses did not change shape when the checks that filled them were removed.
-	Findings []struct{} `json:"findings"`
-	Complete bool       `json:"complete"`
 }
 
 type runtimeReport struct {
@@ -275,9 +272,7 @@ type targetReport struct {
 // writeDoctorJSON renders the report as a single JSON document.
 func writeDoctorJSON(w io.Writer, p preflight, diagnoses []diagnosis) error {
 	report := doctorReport{
-		Checks:   append([]diagnosis{}, diagnoses...), // [] rather than null
-		Findings: []struct{}{},
-		Complete: true,
+		Checks: append([]diagnosis{}, diagnoses...), // [] rather than null
 	}
 
 	report.Runtime = &runtimeReport{}

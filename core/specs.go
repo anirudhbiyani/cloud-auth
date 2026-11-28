@@ -60,9 +60,6 @@ type AWSRoleTrustOIDCSpec struct {
 	Source Cloud `json:"source" yaml:"source"`
 }
 
-// IdPAuthorizedRoleClaim is the claim STS reads for sts:RoleAuthorizedByIdp.
-const IdPAuthorizedRoleClaim = "https://aws.amazon.com/roles"
-
 // IdPAuthorizedRoleConditionKey is the IAM condition key STS evaluates.
 const IdPAuthorizedRoleConditionKey = "sts:RoleAuthorizedByIdp"
 
