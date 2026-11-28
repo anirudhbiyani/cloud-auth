@@ -24,8 +24,8 @@
 
 **cloud-auth** is a Go library and CLI for workload identity federation. It sets up, validates and uses the trust that lets a workload in one place (AWS, GCP, Azure, Kubernetes, GitHub Actions) reach another (AWS, GCP, Azure, Anthropic, OpenAI) with no long-lived credentials.
 
-- **Control plane**: `setup`, `validate` and `delete` create and manage the trust, with `--dry-run`, ownership tracking and rollback on failure.
-- **Runtime**: `exchange` and `exec` detect where the workload runs, mint its native proof and swap it for short-lived target credentials. `doctor` explains why an exchange would be refused.
+- **Control plane**: `setup`, `validate` and `delete` create and manage the trust on AWS, GCP, Azure and Anthropic, with `--dry-run`, ownership tracking and rollback on failure.
+- **Runtime**: `exchange` and `exec` detect where the workload runs, mint its native proof and swap it for short-lived credentials at AWS, GCP, Azure, Anthropic or OpenAI. `doctor` explains why an exchange would be refused.
 
 ## Install
 
@@ -50,7 +50,7 @@ cloud-auth setup --type aws-oidc \
   --policy-arns arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess
 ```
 
-Add `--dry-run` to preview the plan; it needs no cloud credentials. Then, from the workload:
+Add `--dry-run` to preview the plan. It changes nothing and needs no cloud credentials; if credentials are available it reads live state (existing roles and OIDC providers) to make the plan accurate. Then, from the workload:
 
 ```bash
 # Check the exchange would work, and see why if not
@@ -73,8 +73,9 @@ More examples (AWS → GCP, Kubernetes → AWS) are in the [quick start](https:/
 | `credential-process` | Emit AWS `credential_process` JSON for zero-code SDK use |
 | `init` | Print the target-side trust as Terraform and CLI; applies nothing |
 | `config-validate` | Lint a federation config file |
+| `providers` / `version` | List the control-plane providers and build information |
 
-Run `cloud-auth <command> --help` for flags. Full reference: [CLI](https://anirudhbiyani.com/cloud-auth/getting-started/cli/).
+Run `cloud-auth <command> --help` for flags. Errors print a remediation hint underneath when one is known. Full reference: [CLI](https://anirudhbiyani.com/cloud-auth/getting-started/cli/).
 
 ## Go library
 
@@ -110,7 +111,7 @@ cloud-auth is pre-1.0: the Go API may change in a minor release, and every break
 
 ## Contributing
 
-Contributions are welcome; read [CONTRIBUTING.md](CONTRIBUTING.md) first (DCO sign-off; tests and lint must pass). Report security issues privately, per [SECURITY.md](SECURITY.md).
+Contributions are welcome; read [CONTRIBUTING.md](CONTRIBUTING.md) first (DCO sign-off; tests and lint must pass). The integration harness under `test/harness` is a separate Go module, so run its tests with `go test -C test/harness ./...`. Report security issues privately, per [SECURITY.md](SECURITY.md).
 
 ## License
 
