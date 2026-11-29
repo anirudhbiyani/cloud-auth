@@ -4,6 +4,17 @@
 
 **cloud-auth** is a Go library and CLI tool that simplifies the setup, validation, and lifecycle management of cross-cloud authentication mechanisms. It enables workloads running in one cloud provider (or CI/CD platform) to securely access resources in another cloud without managing long-lived credentials.
 
+A workload can be the caller from any of these, and the exchange is one call (`broker.New().Exchange(ctx, target)`) or one command (`cloud-auth exec`):
+
+| Caller | Runtimes |
+|---|---|
+| AWS | EC2, ECS, Lambda, EKS (IRSA and Pod Identity) |
+| GCP | Compute Engine, GKE, Cloud Run, Cloud Functions |
+| Azure | VMs and scale sets, App Service, Functions, Container Apps (managed identity, with a [dedicated audience](runtime/matrix.md#azure-managed-identity)); AKS Workload Identity |
+| GitHub Actions | Any job with `id-token: write` |
+
+The targets are AWS, GCP, Azure, Anthropic and OpenAI. See the [federation matrix](runtime/matrix.md).
+
 ```bash
 # Setup GitHub Actions → AWS authentication in one command
 cloud-auth setup --type aws-oidc \

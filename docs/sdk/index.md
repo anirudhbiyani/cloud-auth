@@ -29,9 +29,9 @@ Module path `github.com/anirudhbiyani/cloud-auth`, Go 1.27.4 or newer. API refer
 |---|---|
 | `core` | Types shared by everything: `Target`, `Credentials`, `MechanismSpec`, `Manager`, errors, validation. No cloud SDK imports. |
 | `broker` | One call that detects the runtime, mints a proof, and exchanges it. |
-| `source` | Source runtimes: AWS (EC2, ECS, Lambda, EKS IRSA; EKS Pod Identity is detected but refused as non-federatable), GCP (GCE, GKE, Cloud Run, Cloud Functions), Azure (AKS workload identity; VM, App Service and Container Apps are detected but refused), GitHub Actions. `source.Default()` is the detection registry. |
+| `source` | Source runtimes: AWS (EC2, ECS, Lambda, EKS IRSA and Pod Identity), GCP (GCE, GKE, Cloud Run, Cloud Functions), Azure (AKS workload identity; VM, App Service, Functions and Container Apps through managed identity, for a dedicated audience only), GitHub Actions. `source.Default()` is the detection registry. |
 | `target` | Exchangers for AWS STS, GCP STS, Entra, Anthropic, OpenAI. `target.For(cloud)` picks one. |
-| `adapters` | The exchange wrapped as `aws.CredentialsProvider`, `oauth2.TokenSource`, `azcore.TokenCredential`. |
+| `adapters` | The exchange wrapped as `aws.CredentialsProvider`, `oauth2.TokenSource`, `azcore.TokenCredential`, and for Anthropic and OpenAI a cached bearer token with an SDK middleware and an `http.RoundTripper`. |
 | `provider/{aws,gcp,azure,anthropic}` | Control-plane providers. Blank-import the ones you use; each registers itself. |
 | `config` | The YAML federation config the CLI reads, as a library: named targets, source selector, refresh buffer. |
 | `state` | A retrying mechanism-state store over any object store; S3 ships. `core` has file and in-memory stores. |

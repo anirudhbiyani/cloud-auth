@@ -45,13 +45,15 @@ func mintProjected(ctx context.Context, prefix, what, path string, minter k8sTok
 	if err != nil {
 		return nil, fmt.Errorf("%s: reading projected %s: %w", prefix, what, err)
 	}
-	claims, err := jwt.ParseUnverified(string(raw))
+	// A token written by hand or by a sidecar may end in a newline, which is not part of the JWT.
+	onDisk := strings.TrimSpace(string(raw))
+	claims, err := jwt.ParseUnverified(onDisk)
 	if err != nil {
 		return nil, fmt.Errorf("%s: parsing projected %s: %w", prefix, what, err)
 	}
 	// Fast path: the on-disk projected token already carries the requested aud.
 	if claims.HasAudience(audience) {
-		return oidcToken(string(raw), claims, audience), nil
+		return oidcToken(onDisk, claims, audience), nil
 	}
 	// The projected token's aud is fixed by the pod's projected volume (or the AKS Workload Identity webhook), so re-mint.
 	if minter == nil {
@@ -212,6 +214,14 @@ func (c *tokenRequestClient) Mint(ctx context.Context, audience string) (string,
 	if err != nil {
 		var status apierrors.APIStatus
 		if errors.As(err, &status) {
+			if status.Status().Code == http.StatusForbidden {
+				// Nothing grants a service account the right to request tokens for itself by default.
+				return "", fmt.Errorf("k8stoken: TokenRequest returned status %d: %w. The pod's service account needs RBAC "+
+					"permission to create serviceaccounts/token for itself (a Role with verb create on resource "+
+					"serviceaccounts/token, resourceNames [%s], bound to it in namespace %s); or mount a projected "+
+					"serviceAccountToken volume that already carries this audience",
+					status.Status().Code, err, c.serviceAcct, c.namespace)
+			}
 			return "", fmt.Errorf("k8stoken: TokenRequest returned status %d: %w", status.Status().Code, err)
 		}
 		return "", fmt.Errorf("k8stoken: calling TokenRequest API: %w", err)

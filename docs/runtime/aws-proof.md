@@ -38,6 +38,6 @@ the library:
 > begin refusing the exchange.
 
 EKS IRSA is unaffected: it already carries a projected OIDC token and never asks
-STS to vend one. EKS Pod Identity is unaffected too, but only because it is
-refused outright (`ErrNonFederatableSource`): it vends AWS-internal credentials
-with no externally verifiable token.
+STS to vend one. EKS Pod Identity follows this page exactly as EC2, ECS and
+Lambda do: the pod has its role's credentials and no token of its own, so its
+proof is the STS-vended JWT, or the SigV4 fallback under `auto`.

@@ -63,7 +63,7 @@ type SourceProvider interface {
 // Runtime describes the detected execution environment.
 type Runtime struct {
 	Cloud       Cloud
-	SubRuntime  string // "ec2", "ecs", "eks-irsa", "eks-pod-identity", "gke", "aks", ...
+	SubRuntime  string // "ec2", "ecs", "eks-irsa", "eks-pod-identity", "gke", "aks-workload-identity", "vm", ...
 	Federatable bool   // false => cannot mint a portable token; Mint will error
 	Issuer      string // resolved without any credential input
 	Subject     string
@@ -82,7 +82,7 @@ var (
 	ErrRuntimeNotConfigured = fmt.Errorf("%w: recognised, but not configured to federate",
 		ErrNotThisRuntime)
 
-	// ErrNonFederatableSource means the runtime cannot mint a portable token (e.g. EKS Pod Identity); the caller must use an OIDC-native source.
+	// ErrNonFederatableSource means the source refuses to mint a proof for this request: the runtime has no portable token, or the audience asked for would turn the proof into a credential for a real service (an Azure managed identity asked for a Microsoft resource).
 	ErrNonFederatableSource = errors.New("cloud-auth: source runtime cannot produce a federatable token")
 
 	// ErrNoFirstClassPath means the source proof kind is not natively accepted by the target (e.g. AWS SigV4 -> Azure, which accepts only RS256 OIDC).

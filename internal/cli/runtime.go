@@ -222,6 +222,25 @@ func printRuntime(w io.Writer, rt *core.Runtime, detectErr error) {
 	if !rt.Federatable {
 		fmt.Fprintln(w, "\n⚠  This runtime cannot produce a federatable token. Use an OIDC-native source (e.g. EKS IRSA).")
 	}
+	if note := runtimeNote(rt); note != "" {
+		fmt.Fprintf(w, "\n  note: %s\n", note)
+	}
+}
+
+// runtimeNote says what a detected runtime needs before its proof is accepted, where that is not obvious from the runtime's name.
+func runtimeNote(rt *core.Runtime) string {
+	switch {
+	case rt.Cloud == core.Azure && rt.SubRuntime != "aks-workload-identity":
+		return "Azure managed identity mints a proof only for a dedicated audience: the application ID URI of an app\n" +
+			"        registration that exposes no API (api://<application-id>), or api://AzureADTokenExchange for an Azure\n" +
+			"        target. An audience naming a Microsoft resource is refused. The issuer and the subject (the identity's\n" +
+			"        principal id) are in the token: preflight a target to see them."
+	case rt.Cloud == core.AWS && rt.SubRuntime == "eks-pod-identity":
+		return "EKS Pod Identity mints an OIDC proof through sts:GetWebIdentityToken, which needs outbound identity\n" +
+			"        federation enabled on the account and that permission on the pod's role."
+	default:
+		return ""
+	}
 }
 
 func cmdExchange(ctx context.Context, args []string, defaultFormat string) error {

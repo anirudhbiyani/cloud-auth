@@ -74,7 +74,7 @@ var knownSubRuntimes = map[Cloud]map[string]bool{
 	},
 	Azure: {
 		"vm": true, "aks-workload-identity": true,
-		"app-service": true, "container-apps": true,
+		"app-service": true, "functions": true, "container-apps": true,
 	},
 	GitHubOIDC: {
 		"actions": true,

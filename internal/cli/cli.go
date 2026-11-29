@@ -24,9 +24,8 @@ type validationFailure struct{ error }
 
 func errValidationFailed(err error) error { return validationFailure{err} }
 
-// Main runs the CLI with os.Args and exits. The arguments are the build metadata the binary was linked with.
-func Main(v, c, d string) {
-	version, commit, buildDate = v, c, d
+// Main runs the CLI with os.Args and exits.
+func Main() {
 	if err := run(os.Args[1:]); err != nil {
 		printError(os.Stderr, err)
 

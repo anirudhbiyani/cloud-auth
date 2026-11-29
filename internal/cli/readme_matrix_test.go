@@ -1,28 +1,33 @@
 package cli
 
 import (
+	"context"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/source"
 )
 
-// The Runtime Federation Matrix in the README claimed three federation paths the code deliberately refuses on security grounds — including Azure managed identity, where the refusal exists because forwarding an Entra access token to a third-party STS discloses a working Azure credential and still fails.
+// The Runtime Federation Matrix once claimed federation paths the code refused. This test keeps the two in step in both directions: a row may show ✅ only for a sub-runtime the source mints a proof for, and a refused one must say 🚫.
 
-// sourceRuntimes is the federatable/non-federatable split, read from the source providers.
+// sourceRuntimes is every sub-runtime the source providers can report, and whether it is federatable.
 var sourceRuntimes = map[string]bool{
-	// AWS — source/aws.go:134,139
+	// AWS — source/aws.go. eks-pod-identity mints through sts:GetWebIdentityToken, like ec2/ecs/lambda.
 	"ec2": true, "ecs": true, "lambda": true, "eks-irsa": true,
-	"eks-pod-identity": false,
-	// GCP — source/gcp.go:97
+	"eks-pod-identity": true,
+	// GCP — source/gcp.go
 	"gce": true, "gke": true, "cloud-run": true, "cloud-functions": true,
 	// GitHub Actions — source/github.go
 	"actions": true,
-	// Azure — source/azure.go:152,165,175
+	// Azure — source/azure.go. The managed-identity runtimes mint for a dedicated audience only; an audience naming a Microsoft resource is still refused, which the matrix states in prose and source/azure_test.go asserts.
 	"aks-workload-identity": true,
-	"vm":                    false,
-	"app-service":           false,
-	"container-apps":        false,
+	"vm":                    true,
+	"app-service":           true,
+	"functions":             true,
+	"container-apps":        true,
 }
 
 // matrixRow matches a table row in the Runtime Federation Matrix.
@@ -84,6 +89,50 @@ func TestREADMERuntimeMatrixMatchesTheCode(t *testing.T) {
 	for name := range sourceRuntimes {
 		if !seen[name] {
 			t.Errorf("sub-runtime %q is detectable in code but absent from the README matrix", name)
+		}
+	}
+}
+
+// The map above is written by hand, so it is checked against the detectors: every sub-runtime a selector accepts must be in it, and each must be federatable exactly as the map says.
+func TestMatrixSubRuntimesMatchTheSelectors(t *testing.T) {
+	for cloud, subs := range map[string][]string{
+		"aws":    {"ec2", "ecs", "lambda", "eks-irsa", "eks-pod-identity"},
+		"gcp":    {"gce", "gke", "cloud-run", "cloud-functions"},
+		"azure":  {"vm", "aks-workload-identity", "app-service", "functions", "container-apps"},
+		"github": {"actions"},
+	} {
+		for _, sub := range subs {
+			if _, err := core.ParseSelector(cloud + "/" + sub); err != nil {
+				t.Errorf("the matrix names %s/%s, which is not a selectable sub-runtime: %v", cloud, sub, err)
+			}
+			if _, ok := sourceRuntimes[sub]; !ok {
+				t.Errorf("%s/%s is selectable but missing from sourceRuntimes", cloud, sub)
+			}
+		}
+	}
+
+	// The three refusals this file used to record are lifted in the detectors themselves.
+	azureEnv := func(vars map[string]string) source.AzureOption {
+		return source.WithAzureEnv(func(k string) string { return vars[k] })
+	}
+	for name, p := range map[string]core.SourceProvider{
+		"eks-pod-identity": source.NewAWS(source.WithAWSEnv(func(k string) string {
+			if k == "AWS_CONTAINER_CREDENTIALS_FULL_URI" {
+				return "http://169.254.170.23/v1/credentials"
+			}
+			return ""
+		})),
+		"app-service":    source.NewAzure(azureEnv(map[string]string{"IDENTITY_ENDPOINT": "http://127.0.0.1/t", "IDENTITY_HEADER": "h", "WEBSITE_SITE_NAME": "s"})),
+		"functions":      source.NewAzure(azureEnv(map[string]string{"IDENTITY_ENDPOINT": "http://127.0.0.1/t", "IDENTITY_HEADER": "h", "WEBSITE_SITE_NAME": "s", "FUNCTIONS_WORKER_RUNTIME": "node"})),
+		"container-apps": source.NewAzure(azureEnv(map[string]string{"IDENTITY_ENDPOINT": "http://127.0.0.1/t", "IDENTITY_HEADER": "h", "CONTAINER_APP_NAME": "a"})),
+	} {
+		rt, err := p.Detect(context.Background())
+		if err != nil {
+			t.Errorf("%s: Detect: %v", name, err)
+			continue
+		}
+		if rt.SubRuntime != name || rt.Federatable != sourceRuntimes[name] {
+			t.Errorf("detected %s federatable=%v; sourceRuntimes says %s federatable=%v", rt.SubRuntime, rt.Federatable, name, sourceRuntimes[name])
 		}
 	}
 }

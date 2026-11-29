@@ -38,6 +38,10 @@ const (
 	RuntimeGCPCloudRun       = "gcp-cloud-run"
 	RuntimeAzureAKSWI        = "azure-aks-workload-identity"
 	RuntimeAzureVM           = "azure-vm"
+	// Azure managed identity outside a VM; like azure-vm, a case here needs a dedicated audience (api://<application-id>).
+	RuntimeAzureAppService    = "azure-app-service"
+	RuntimeAzureFunctions     = "azure-functions"
+	RuntimeAzureContainerApps = "azure-container-apps"
 )
 
 // runtimeAliases maps every spelling the harness may use (contract prose says "AKS-WI", stage-1 outputs say "aks-workload-identity", cloud-auth's own detector says "aks-workload-identity") onto one canonical key.
@@ -58,6 +62,9 @@ var runtimeAliases = map[string]string{
 	"azure-aks-wi": RuntimeAzureAKSWI, "aks-wi": RuntimeAzureAKSWI,
 	"azure-aks": RuntimeAzureAKSWI, "aks": RuntimeAzureAKSWI,
 	"azure-vm": RuntimeAzureVM, "azure-vmss": RuntimeAzureVM,
+	"azure-app-service": RuntimeAzureAppService, "app-service": RuntimeAzureAppService,
+	"azure-functions": RuntimeAzureFunctions, "azure-function": RuntimeAzureFunctions,
+	"azure-container-apps": RuntimeAzureContainerApps, "container-apps": RuntimeAzureContainerApps,
 }
 
 // sentinels maps the names the contract uses in expect_error onto the real sentinel errors.

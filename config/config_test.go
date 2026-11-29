@@ -479,7 +479,7 @@ func TestLoadRejectsAnUnusableSourceDetect(t *testing.T) {
 			t.Errorf("Load accepted source.detect %q", bad)
 		}
 	}
-	for _, good := range []string{"auto", "aws", "aws-ec2", "gcp-gke"} {
+	for _, good := range []string{"auto", "aws", "aws-ec2", "gcp-gke", "azure-functions"} {
 		if _, err := Load(write(good)); err != nil {
 			t.Errorf("Load rejected valid source.detect %q: %v", good, err)
 		}

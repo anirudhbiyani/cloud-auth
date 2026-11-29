@@ -73,9 +73,10 @@ func TestAdaptersExposeInvalidate(t *testing.T) {
 	target := core.AWSTarget{RoleARN: "arn:aws:iam::123456789012:role/r"}
 	type invalidator interface{ Invalidate() }
 	for name, p := range map[string]invalidator{
-		"aws":   NewAWS(src, ex, target),
-		"gcp":   NewGCP(src, ex, target),
-		"azure": NewAzure(src, ex, target),
+		"aws":    NewAWS(src, ex, target),
+		"gcp":    NewGCP(src, ex, target),
+		"azure":  NewAzure(src, ex, target),
+		"bearer": NewBearer(src, ex, target),
 	} {
 		if p == nil {
 			t.Errorf("%s adapter does not expose Invalidate", name)

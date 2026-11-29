@@ -162,8 +162,8 @@ next call re-exchanges, for example after a 401.
 
 ## Anthropic and OpenAI
 
-Both platforms return a bearer token. There is no SDK adapter because their SDKs take
-the token as a plain string: put `Reveal().AccessToken` where the API key would go.
+Both platforms return a bearer token. For one call, put `Reveal().AccessToken` where
+the API key would go.
 
 ```go
 package main
@@ -197,6 +197,165 @@ func main() {
 Mint a fresh exchange per token lifetime rather than caching the source proof: GitHub
 Actions and some Kubernetes issuers put a `jti` on their tokens, and Anthropic accepts
 each one exactly once. The broker already mints a new proof on every `Exchange`.
+
+### Keep the token fresh
+
+A long-running program should not re-exchange by hand. `adapters.NewBearer` is the same
+cache the cloud adapters use: it exchanges on first use, serves the cached token, and
+re-exchanges before it expires, minting a fresh proof each time. Its `Middleware` method
+is the middleware type of both SDKs, so the SDK asks for the token on every request.
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+
+	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/option"
+
+	"github.com/anirudhbiyani/cloud-auth/adapters"
+	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/source"
+	"github.com/anirudhbiyani/cloud-auth/target"
+)
+
+func main() {
+	ctx := context.Background()
+	src, _, err := source.Default().Detect(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	ex, err := target.For(core.Anthropic)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	bearer := adapters.NewBearer(src, ex, core.AnthropicTarget{
+		FederationRuleID: "fdrl_01ABCDEFabcdef0123456789XY",
+		OrganizationID:   "00000000-0000-0000-0000-000000000000",
+		ServiceAccountID: "svac_01ABCDEFabcdef0123456789XY",
+		TokenAudience:    "https://api.anthropic.com",
+	})
+
+	// Every request carries the current token; an ANTHROPIC_API_KEY in the environment is not sent.
+	client := anthropic.NewClient(option.WithMiddleware(bearer.Middleware))
+
+	msg, err := client.Messages.New(ctx, anthropic.MessageNewParams{
+		Model:     anthropic.ModelClaudeSonnet5_5,
+		MaxTokens: 256,
+		Messages:  []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock("Hello"))},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	_ = msg
+}
+```
+
+OpenAI is the same shape, and `Transport` and `Token` cover a client that is not one of
+the SDKs:
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"net/http"
+
+	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/option"
+
+	"github.com/anirudhbiyani/cloud-auth/adapters"
+	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/source"
+	"github.com/anirudhbiyani/cloud-auth/target"
+)
+
+func main() {
+	ctx := context.Background()
+	src, _, err := source.Default().Detect(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	ex, err := target.For(core.OpenAI)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	bearer := adapters.NewBearer(src, ex, core.OpenAITarget{
+		IdentityProviderID: "idp_abc123",
+		ServiceAccountID:   "svc_abc123",
+	})
+
+	// The OpenAI SDK.
+	client := openai.NewClient(option.WithMiddleware(bearer.Middleware))
+	_ = client
+
+	// Any other HTTP client: a RoundTripper that sets the Authorization header.
+	httpClient := &http.Client{Transport: bearer.Transport(nil)}
+	_ = httpClient
+
+	// Or the token itself.
+	token, err := bearer.Token(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	_ = token
+}
+```
+
+The token is attached only to requests for the platform's own API host
+(`api.anthropic.com`, `api.openai.com`) over https; a request to any other host, a
+redirect included, is sent without it. `bearer.ForHosts("llm-gateway.internal.example")`
+replaces that host for a gateway in front of the API. The options and `Invalidate()`
+are the cloud adapters': `adapters.WithBuffer(d)`, `adapters.WithClock`. A transient
+failure of an Anthropic exchange is retried twice, each time with a newly minted proof.
+
+Both SDKs can also exchange for themselves (`option.WithFederationTokenProvider` in
+anthropic-sdk-go, `option.WithWorkloadIdentity` in openai-go) given a function that
+returns the identity token. `NewBearer` keeps the exchange in cloud-auth instead, so
+the audience binding, error categories and redaction are the ones described here.
+
+## Azure managed identity as the caller
+
+On an Azure VM, App Service, Functions or Container Apps, the proof is a managed-identity
+token, and the target's audience must be a dedicated application ID URI: an app
+registration that exposes no API. An audience that names a Microsoft resource is refused
+with `core.ErrNonFederatableSource` before anything is requested. See
+[Azure managed identity](../runtime/matrix.md#azure-managed-identity).
+
+```go
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+
+	"github.com/anirudhbiyani/cloud-auth/broker"
+	"github.com/anirudhbiyani/cloud-auth/core"
+)
+
+func main() {
+	creds, runtime, err := broker.New().Exchange(context.Background(), core.AWSTarget{
+		RoleARN: "arn:aws:iam::123456789012:role/from-azure",
+		// The application ID URI of an app registration that exposes no API. The role's OIDC
+		// provider trusts https://sts.windows.net/<tenant-id>/ with this as its client id, and
+		// the role's trust policy pins sub to the managed identity's principal (object) id.
+		TokenAudience: "api://33333333-3333-3333-3333-333333333333",
+	})
+	if errors.Is(err, core.ErrNonFederatableSource) {
+		log.Fatalf("the audience is not one a managed identity may mint a proof for: %v", err)
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("as %s/%s -> %s", runtime.Cloud, runtime.SubRuntime, creds.Cloud)
+}
+```
 
 ## Restrict which runtime may be detected
 

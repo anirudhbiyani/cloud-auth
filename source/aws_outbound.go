@@ -28,7 +28,7 @@ const outboundTokenDuration = 15 * time.Minute
 // outboundSigningAlgorithm is the JWT signing algorithm requested from STS.
 const outboundSigningAlgorithm = "RS256"
 
-// AWSProof selects which proof of identity the AWS source mints on a runtime that has no OIDC token of its own (EC2, ECS, Lambda).
+// AWSProof selects which proof of identity the AWS source mints on a runtime that has no OIDC token of its own (EC2, ECS, Lambda, EKS Pod Identity).
 type AWSProof string
 
 const (
@@ -81,7 +81,7 @@ type webIdentityTokenAPI interface {
 	GetWebIdentityToken(context.Context, *sts.GetWebIdentityTokenInput, ...func(*sts.Options)) (*sts.GetWebIdentityTokenOutput, error)
 }
 
-// WithAWSProof selects which proof the source mints on EC2, ECS and Lambda.
+// WithAWSProof selects which proof the source mints on EC2, ECS, Lambda and EKS Pod Identity.
 func WithAWSProof(p AWSProof) AWSOption { return func(a *AWS) { a.proof = p } }
 
 // WithAWSWebIdentityTokenAPI injects the STS client used to vend the outbound OIDC JWT.
@@ -99,7 +99,9 @@ type outboundState struct {
 	err  error
 }
 
-// mintPrincipalProof mints a proof of the ambient IAM principal for a runtime that has no OIDC token of its own: EC2, ECS and Lambda.
+// mintPrincipalProof mints a proof of the ambient IAM principal for a runtime that has no OIDC token of its own: EC2, ECS, Lambda and EKS Pod Identity.
+//
+// On EKS Pod Identity the principal is the role the pod's association names: the SDK's default chain reads its credentials from the agent (AWS_CONTAINER_CREDENTIALS_FULL_URI, authorised by the token at AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE). That STS accepts sts:GetWebIdentityToken from such a session, and what the token's sub and session-tag claims then are, is read from AWS's documentation and not verified against a live cluster here.
 func (a *AWS) mintPrincipalProof(ctx context.Context, audience string) (*core.SourceToken, error) {
 	if a.proofErr != nil {
 		return nil, a.proofErr

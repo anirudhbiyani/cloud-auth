@@ -1,12 +1,16 @@
 package cli
 
 import (
+	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/source"
 )
 
 var refNow = time.Date(2026, 7, 5, 12, 0, 0, 0, time.UTC)
@@ -300,4 +304,64 @@ func TestDoctorNamesTheLegacyPathWhenGCPAcceptsSigV4(t *testing.T) {
 		}
 	}
 	t.Fatal("doctor did not name the legacy SigV4 path for a GCP target")
+}
+
+// A managed identity asked for a Microsoft resource is refused by the source, and doctor must pass on the source's reason: the fix is the audience, not a different runtime.
+func TestDiagnoseAzureManagedIdentityAudienceRefusal(t *testing.T) {
+	azure := source.NewAzure(source.WithAzureEnv(func(k string) string {
+		return map[string]string{"IDENTITY_ENDPOINT": "http://127.0.0.1/t", "IDENTITY_HEADER": "h", "WEBSITE_SITE_NAME": "s"}[k]
+	}))
+	rt, err := azure.Detect(context.Background())
+	if err != nil || !rt.Federatable {
+		t.Fatalf("Detect = %+v, %v; want a federatable app-service runtime", rt, err)
+	}
+	const audience = "https://management.azure.com/"
+	_, mintErr := azure.Mint(context.Background(), audience)
+	if !errors.Is(mintErr, core.ErrNonFederatableSource) {
+		t.Fatalf("mint err = %v, want ErrNonFederatableSource", mintErr)
+	}
+
+	out := joinFindings(diagnose(preflight{
+		runtime: rt,
+		mintErr: mintErr,
+		target:  core.AWSTarget{RoleARN: "arn:aws:iam::123456789012:role/x", TokenAudience: audience},
+		now:     refNow,
+	}))
+	for _, want := range []string{"azure/app-service", "management.azure.com", "api://<application-id>"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the finding should mention %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Switch to an OIDC-native source") {
+		t.Errorf("the finding still tells a managed-identity user to change runtime:\n%s", out)
+	}
+}
+
+// What doctor prints about a detected runtime, where the name alone does not say what it needs.
+func TestRuntimeNotes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rt   core.Runtime
+		want string
+	}{
+		"azure vm":            {core.Runtime{Cloud: core.Azure, SubRuntime: "vm", Federatable: true}, "dedicated audience"},
+		"azure functions":     {core.Runtime{Cloud: core.Azure, SubRuntime: "functions", Federatable: true}, "dedicated audience"},
+		"aks":                 {core.Runtime{Cloud: core.Azure, SubRuntime: "aks-workload-identity", Federatable: true}, ""},
+		"eks pod identity":    {core.Runtime{Cloud: core.AWS, SubRuntime: "eks-pod-identity", Federatable: true}, "sts:GetWebIdentityToken"},
+		"eks irsa":            {core.Runtime{Cloud: core.AWS, SubRuntime: "eks-irsa", Federatable: true}, ""},
+		"gcp":                 {core.Runtime{Cloud: core.GCP, SubRuntime: "gke", Federatable: true}, ""},
+		"github actions":      {core.Runtime{Cloud: core.GitHubOIDC, SubRuntime: "actions", Federatable: true}, ""},
+		"azure container app": {core.Runtime{Cloud: core.Azure, SubRuntime: "container-apps", Federatable: true}, "Microsoft resource is refused"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := runtimeNote(&tc.rt)
+			if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+				t.Errorf("note = %q, want it to contain %q", got, tc.want)
+			}
+			var buf bytes.Buffer
+			printRuntime(&buf, &tc.rt, nil)
+			if tc.want != "" && !strings.Contains(buf.String(), tc.want) {
+				t.Errorf("printRuntime does not carry the note:\n%s", buf.String())
+			}
+		})
+	}
 }

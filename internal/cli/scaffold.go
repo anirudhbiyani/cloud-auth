@@ -20,6 +20,8 @@ type scaffoldInput struct {
 	subject string
 	// sourceCloud is the detected source cloud, used only to make the issuer placeholder actionable when the issuer itself could not be resolved.
 	sourceCloud core.Cloud
+	// managedIdentity marks an Azure managed-identity source, whose issuer and subject are only in the token it mints.
+	managedIdentity bool
 }
 
 // scaffoldTrust returns the print-only, target-side trust setup (Terraform and native CLI) needed for the exchange to succeed.
@@ -29,6 +31,11 @@ func scaffoldTrust(in scaffoldInput) (string, error) {
 		issuer = issuerPlaceholder(in.sourceCloud)
 	}
 	subject := cmp.Or(in.subject, "<SOURCE_SUBJECT>")
+	if in.managedIdentity {
+		// The tenant issues the token and its sub is the identity's principal (object) id, neither of which detection can see.
+		issuer = cmp.Or(in.issuer, "<https://sts.windows.net/TENANT_ID/ — the iss of the managed identity's token; run: cloud-auth doctor --to … --audience api://APP_ID>")
+		subject = "<MANAGED_IDENTITY_PRINCIPAL_ID — the object id, not the client id>"
+	}
 	switch t := in.target.(type) {
 	case core.AWSTarget:
 		return scaffoldAWS(t, issuer, subject), nil
@@ -186,6 +193,7 @@ func cmdInit(ctx context.Context, args []string, w io.Writer) error {
 		in.issuer = rt.Issuer
 		in.subject = rt.Subject
 		in.sourceCloud = rt.Cloud
+		in.managedIdentity = rt.Cloud == core.Azure && rt.SubRuntime != "aks-workload-identity"
 	}
 
 	out, err := scaffoldTrust(in)
@@ -193,6 +201,11 @@ func cmdInit(ctx context.Context, args []string, w io.Writer) error {
 		return err
 	}
 	fmt.Fprintln(w, "# cloud-auth init — print-only trust scaffold. Review and apply manually.")
+	if in.managedIdentity {
+		fmt.Fprintln(w, "# Source: Azure managed identity. The audience below must be the application ID URI of an app registration")
+		fmt.Fprintln(w, "# that exposes no API (api://<application-id>), or api://AzureADTokenExchange for an Azure target; an")
+		fmt.Fprintln(w, "# audience naming a Microsoft resource is refused. Pass it with --audience.")
+	}
 	fmt.Fprint(w, out)
 	return nil
 }

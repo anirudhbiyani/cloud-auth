@@ -98,3 +98,24 @@ type unsupportedTarget struct{}
 func (unsupportedTarget) Cloud() core.Cloud { return core.Okta }
 func (unsupportedTarget) Audience() string  { return "aud" }
 func (unsupportedTarget) Validate() error   { return nil }
+
+// An Azure managed-identity source: detection knows neither the issuer nor the subject (the client id it does know is not the token's sub), so the scaffold must not present either as fact.
+func TestScaffoldForAManagedIdentitySource(t *testing.T) {
+	out, err := scaffoldTrust(scaffoldInput{
+		target:          core.AWSTarget{RoleARN: "arn:aws:iam::123456789012:role/x", TokenAudience: "api://33333333-3333-3333-3333-333333333333"},
+		subject:         "55555555-5555-5555-5555-555555555555", // AZURE_CLIENT_ID, as detected
+		sourceCloud:     core.Azure,
+		managedIdentity: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"sts.windows.net/TENANT_ID", "MANAGED_IDENTITY_PRINCIPAL_ID", "api://33333333-3333-3333-3333-333333333333"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("scaffold missing %q\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "55555555-5555-5555-5555-555555555555") {
+		t.Errorf("the scaffold uses the client id as the trust subject; the token's sub is the principal id\n%s", out)
+	}
+}

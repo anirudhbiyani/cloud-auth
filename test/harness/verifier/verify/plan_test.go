@@ -112,6 +112,11 @@ func TestCanonicalRuntime(t *testing.T) {
 		{"azure-aks-wi", RuntimeAzureAKSWI},
 		{"aks-wi", RuntimeAzureAKSWI},
 		{"azure-aks", RuntimeAzureAKSWI},
+		{"aws-eks-pod-identity", RuntimeAWSEKSPodIdentity},
+		{"azure-vm", RuntimeAzureVM},
+		{"azure-app-service", RuntimeAzureAppService},
+		{"azure_functions", RuntimeAzureFunctions},
+		{"container-apps", RuntimeAzureContainerApps},
 		{"ibm-cloud", ""},
 		{"", ""},
 	}
@@ -132,6 +137,12 @@ func TestRuntimeKeyFromDetection(t *testing.T) {
 		{"ec2", &core.Runtime{Cloud: core.AWS, SubRuntime: "ec2"}, RuntimeAWSEC2},
 		{"gce", &core.Runtime{Cloud: core.GCP, SubRuntime: "gce"}, RuntimeGCPGCE},
 		{"aks wi", &core.Runtime{Cloud: core.Azure, SubRuntime: "aks-workload-identity"}, RuntimeAzureAKSWI},
+		// What cloud-auth's detectors report for the callers added with managed identity and Pod Identity.
+		{"eks pod identity", &core.Runtime{Cloud: core.AWS, SubRuntime: "eks-pod-identity"}, RuntimeAWSEKSPodIdentity},
+		{"azure vm", &core.Runtime{Cloud: core.Azure, SubRuntime: "vm"}, RuntimeAzureVM},
+		{"azure app service", &core.Runtime{Cloud: core.Azure, SubRuntime: "app-service"}, RuntimeAzureAppService},
+		{"azure functions", &core.Runtime{Cloud: core.Azure, SubRuntime: "functions"}, RuntimeAzureFunctions},
+		{"azure container apps", &core.Runtime{Cloud: core.Azure, SubRuntime: "container-apps"}, RuntimeAzureContainerApps},
 		{"nil", nil, ""},
 		{"unknown sub", &core.Runtime{Cloud: core.AWS, SubRuntime: "outposts"}, ""},
 	}

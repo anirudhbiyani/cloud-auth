@@ -13,6 +13,7 @@ import (
 	"github.com/anirudhbiyani/cloud-auth/core"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	ststypes "github.com/aws/aws-sdk-go-v2/service/sts/types"
 )
 
 func TestAWSDetectEC2ViaIMDS(t *testing.T) {
@@ -58,33 +59,96 @@ func TestAWSDetectIRSA(t *testing.T) {
 	}
 }
 
-func TestAWSDetectPodIdentityNonFederatable(t *testing.T) {
-	a := NewAWS(WithAWSEnv(envFunc(map[string]string{
-		"AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://169.254.170.23/v1/credentials",
-	})))
-	rt, err := a.Detect(context.Background())
+// podIdentityEnv is what the EKS Pod Identity agent's webhook sets on a pod.
+func podIdentityEnv() AWSOption {
+	return WithAWSEnv(envFunc(map[string]string{
+		"AWS_CONTAINER_CREDENTIALS_FULL_URI":     "http://169.254.170.23/v1/credentials",
+		"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": "/var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token",
+	}))
+}
+
+// EKS Pod Identity gives the pod role credentials, and a principal with credentials can ask STS for an OIDC token: it is federatable through outbound identity federation, like EC2.
+func TestAWSDetectPodIdentityFederatable(t *testing.T) {
+	rt, err := NewAWS(podIdentityEnv()).Detect(context.Background())
 	if err != nil {
 		t.Fatalf("Detect: %v", err)
 	}
 	if rt.SubRuntime != "eks-pod-identity" {
 		t.Errorf("subruntime = %q, want eks-pod-identity", rt.SubRuntime)
 	}
-	if rt.Federatable {
-		t.Error("EKS Pod Identity must be flagged NON-federatable")
+	if !rt.Federatable {
+		t.Error("EKS Pod Identity mints through sts:GetWebIdentityToken and must be flagged federatable")
 	}
 }
 
-func TestAWSMintPodIdentityRejectedWithGuidance(t *testing.T) {
+func TestAWSMintPodIdentityUsesOutboundFederation(t *testing.T) {
+	f := &fakeSTS{token: stsJWT("api://AzureADTokenExchange")}
+	a := NewAWS(podIdentityEnv(), WithAWSWebIdentityTokenAPI(f))
+
+	tok, err := a.Mint(context.Background(), "api://AzureADTokenExchange")
+	if err != nil {
+		t.Fatalf("Mint: %v", err)
+	}
+	if tok.Kind != core.OIDC {
+		t.Errorf("kind = %v, want OIDC", tok.Kind)
+	}
+	if want := "arn:aws:iam::123456789012:role/DataProcessingRole"; tok.Subject != want {
+		t.Errorf("subject = %q, want the token's own sub %q", tok.Subject, want)
+	}
+	if f.calls != 1 || len(f.got.Audience) != 1 || f.got.Audience[0] != "api://AzureADTokenExchange" {
+		t.Errorf("STS was asked %d time(s) for %v, want once for the one audience", f.calls, f.got)
+	}
+}
+
+// The proof selection is the one EC2, ECS and Lambda have: auto falls back to SigV4 when the account has the feature off, oidc refuses instead, sigv4 never asks STS.
+func TestAWSMintPodIdentityFollowsTheProofSelection(t *testing.T) {
+	static := WithAWSCredentials(credentials.NewStaticCredentialsProvider("AKIAEXAMPLE", "secret", "session"))
+
+	t.Run("auto falls back with the account prerequisite unmet", func(t *testing.T) {
+		f := &fakeSTS{err: &ststypes.OutboundWebIdentityFederationDisabledException{}}
+		tok, err := NewAWS(podIdentityEnv(), WithAWSWebIdentityTokenAPI(f), static).Mint(context.Background(), "sts.googleapis.com")
+		if err != nil {
+			t.Fatalf("Mint: %v", err)
+		}
+		if tok.Kind != core.AWSSigV4 {
+			t.Errorf("kind = %v, want the SigV4 fallback", tok.Kind)
+		}
+	})
+	t.Run("oidc refuses rather than fall back", func(t *testing.T) {
+		disabled := &ststypes.OutboundWebIdentityFederationDisabledException{}
+		f := &fakeSTS{err: disabled}
+		_, err := NewAWS(podIdentityEnv(), WithAWSWebIdentityTokenAPI(f), static, WithAWSProof(AWSProofOIDC)).
+			Mint(context.Background(), "api://AzureADTokenExchange")
+		if !errors.As(err, &disabled) {
+			t.Fatalf("err = %v, want the STS refusal surfaced", err)
+		}
+	})
+	t.Run("sigv4 never asks STS", func(t *testing.T) {
+		f := &fakeSTS{token: stsJWT("sts.googleapis.com")}
+		tok, err := NewAWS(podIdentityEnv(), WithAWSWebIdentityTokenAPI(f), static, WithAWSProof(AWSProofSigV4)).
+			Mint(context.Background(), "sts.googleapis.com")
+		if err != nil {
+			t.Fatalf("Mint: %v", err)
+		}
+		if tok.Kind != core.AWSSigV4 || f.calls != 0 {
+			t.Errorf("kind = %v with %d STS call(s), want SigV4 and none", tok.Kind, f.calls)
+		}
+	})
+}
+
+// A pod with both IRSA and Pod Identity configured keeps presenting its projected token, as before.
+func TestAWSIRSAStillWinsOverPodIdentity(t *testing.T) {
 	a := NewAWS(WithAWSEnv(envFunc(map[string]string{
+		"AWS_WEB_IDENTITY_TOKEN_FILE":        "/var/run/secrets/eks.amazonaws.com/serviceaccount/token",
+		"AWS_ROLE_ARN":                       "arn:aws:iam::123:role/pod",
 		"AWS_CONTAINER_CREDENTIALS_FULL_URI": "http://169.254.170.23/v1/credentials",
 	})))
-	_, err := a.Mint(context.Background(), "sts.amazonaws.com")
-	if !errors.Is(err, core.ErrNonFederatableSource) {
-		t.Fatalf("err = %v, want ErrNonFederatableSource", err)
+	rt, err := a.Detect(context.Background())
+	if err != nil {
+		t.Fatalf("Detect: %v", err)
 	}
-	// The message must point the user at an OIDC-native source.
-	if !strings.Contains(strings.ToLower(err.Error()), "irsa") {
-		t.Errorf("error should guide user to IRSA/OIDC; got %q", err.Error())
+	if rt.SubRuntime != "eks-irsa" {
+		t.Errorf("subruntime = %q, want eks-irsa", rt.SubRuntime)
 	}
 }
 

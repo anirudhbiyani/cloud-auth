@@ -221,6 +221,12 @@ Each case's `source_runtime` tells the driver **where** to run it; the verifier
 process only executes the cases matching the runtime it finds itself on
 (it calls cloud-auth's own detection to decide).
 
+Runtime keys the verifier accepts beyond the ones the matrix above provisions,
+so cases can be added for them: `aws-eks-pod-identity`, `azure-vm`,
+`azure-app-service`, `azure-functions` and `azure-container-apps` (managed
+identity; the case's `audience` must be a dedicated application ID URI such as
+`api://<application-id>`).
+
 ## Non-negotiable safety rules
 
 1. **Destroy must always be possible.** `down.sh` tears down stage2 then stage1 and

@@ -62,7 +62,7 @@ const credentialResolveTimeout = 10 * time.Second
 // emptyPayloadHash is SHA-256 of the empty string (GetCallerIdentity has no body).
 const emptyPayloadHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
-// AWS is the Source Identity Provider for EC2, ECS, Lambda, and EKS.
+// AWS is the Source Identity Provider for EC2, ECS, Lambda, and EKS (IRSA and Pod Identity).
 type AWS struct {
 	getenv      func(string) string
 	readFile    func(string) ([]byte, error)
@@ -122,7 +122,7 @@ func (a *AWS) subRuntime() string {
 		// Lambda vends task-role credentials in-process; it mints the SigV4 GetCallerIdentity proof, same as EC2/ECS.
 		return "lambda"
 	case a.getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI") != "":
-		// EKS Pod Identity agent vends creds over the full URI; not OIDC.
+		// The EKS Pod Identity agent vends the pod's role credentials over the full URI. There is no OIDC token on disk, so the proof comes from STS, as on EC2.
 		return "eks-pod-identity"
 	case a.getenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") != "",
 		a.getenv("ECS_CONTAINER_METADATA_URI_V4") != "",
@@ -140,8 +140,6 @@ func (a *AWS) Detect(ctx context.Context) (*core.Runtime, error) {
 	switch sub {
 	case "eks-irsa":
 		rt.Subject = a.getenv("AWS_ROLE_ARN")
-	case "eks-pod-identity":
-		rt.Federatable = false // deliberately not externally federatable
 	case "ec2":
 		arn, err := a.imdsGet(ctx, "iam/info")
 		if err != nil {
@@ -168,11 +166,7 @@ func (a *AWS) Mint(ctx context.Context, audience string) (*core.SourceToken, err
 	switch a.subRuntime() {
 	case "eks-irsa":
 		return a.mintIRSA(ctx, audience)
-	case "eks-pod-identity":
-		return nil, fmt.Errorf("%w: EKS Pod Identity vends AWS-internal credentials that are not an "+
-			"externally-verifiable token; use an OIDC-native source such as EKS IRSA for cross-cloud federation",
-			core.ErrNonFederatableSource)
-	default: // ec2, ecs, lambda
+	default: // ec2, ecs, lambda, eks-pod-identity
 		return a.mintPrincipalProof(ctx, audience)
 	}
 }

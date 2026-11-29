@@ -20,6 +20,7 @@ func TestParseSelector(t *testing.T) {
 		"gcp:gke":              {Cloud: GCP, SubRuntime: "gke"},
 		"azure/container-apps": {Cloud: Azure, SubRuntime: "container-apps"},
 		"AWS-EC2":              {Cloud: AWS, SubRuntime: "ec2"},
+		"azure-functions":      {Cloud: Azure, SubRuntime: "functions"},
 	}
 	for in, want := range valid {
 		got, err := ParseSelector(in)

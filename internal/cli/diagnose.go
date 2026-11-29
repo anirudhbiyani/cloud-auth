@@ -91,9 +91,10 @@ func diagnose(p preflight) []diagnosis {
 func diagnoseMintError(p preflight) []diagnosis {
 	switch {
 	case errors.Is(p.mintErr, core.ErrNonFederatableSource):
+		// The source's own message says what to change: for Azure managed identity that is the audience, not the runtime.
 		return []diagnosis{{false, fmt.Sprintf(
-			"source cannot produce a federatable token (%s/%s).\n    Switch to an OIDC-native source such as EKS IRSA or GKE Workload Identity.",
-			p.runtime.Cloud, p.runtime.SubRuntime)}}
+			"source refused to mint a proof for this target (%s/%s).\n    %v",
+			p.runtime.Cloud, p.runtime.SubRuntime, p.mintErr)}}
 	case errors.Is(p.mintErr, core.ErrNoFirstClassPath):
 		return []diagnosis{{false, fmt.Sprintf(
 			"no first-class keyless path from %s (%s) to %s.\n    %s",

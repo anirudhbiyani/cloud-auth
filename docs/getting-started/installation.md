@@ -7,8 +7,10 @@
 go install github.com/anirudhbiyani/cloud-auth@latest
 ```
 
-**Pre-built binaries** for linux, darwin and windows on amd64 and arm64, with
-checksums, are attached to each [release](https://github.com/anirudhbiyani/cloud-auth/releases).
+This needs Go 1.27.4 or newer. No pre-built binaries are published: the CLI links
+the cloud vendors' SDKs, so it is built on your machine, and the Go checksum
+database verifies the module it is built from. Pin a release with `@v<version>`
+in place of `@latest`. The first build takes a minute or so.
 
 **From Source:**
 ```bash

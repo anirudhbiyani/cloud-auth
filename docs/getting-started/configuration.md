@@ -101,7 +101,7 @@ credentials, but nothing obtains "GitHub credentials".
 | `github` | `actions` |
 | `aws` | `ec2`, `ecs`, `lambda`, `eks-irsa`, `eks-pod-identity` |
 | `gcp` | `gce`, `gke`, `cloud-run`, `cloud-functions` |
-| `azure` | `vm`, `aks-workload-identity`, `app-service`, `container-apps` |
+| `azure` | `vm`, `aks-workload-identity`, `app-service`, `functions`, `container-apps` |
 
 An unrecognised value is rejected rather than silently defaulted — including a
 malformed `aws-`, which is an error and not a synonym for `aws`.

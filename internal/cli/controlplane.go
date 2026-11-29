@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"syscall"
@@ -980,13 +981,32 @@ func cmdProviders(_ context.Context, _ []string) error {
 	return nil
 }
 
-// Build metadata, passed in by Main.
-var version, commit, buildDate = "dev", "none", "unknown"
+// buildVersion reads what the Go toolchain recorded at build time: the module version for `go install …@vX.Y.Z`, and the VCS revision and time for a build from a checkout.
+func buildVersion() (version, commit, built string) {
+	version, commit, built = "dev", "none", "unknown"
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return
+	}
+	if v := info.Main.Version; v != "" && v != "(devel)" {
+		version = v
+	}
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			commit = s.Value
+		case "vcs.time":
+			built = s.Value
+		}
+	}
+	return
+}
 
 func cmdVersion() error {
+	version, commit, built := buildVersion()
 	fmt.Printf("cloud-auth version %s\n", version)
 	fmt.Printf("  Commit: %s\n", commit)
-	fmt.Printf("  Built:  %s\n", buildDate)
+	fmt.Printf("  Built:  %s\n", built)
 	fmt.Println("  Core: lifecycle management support")
 	fmt.Println("  Providers: aws, gcp, azure, anthropic")
 	return nil
