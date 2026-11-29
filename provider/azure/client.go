@@ -217,7 +217,7 @@ func (t *pinnedTransport) Do(req *http.Request) (*http.Response, error) {
 		return nil, &foreignHostError{host: t.host}
 	}
 
-	resp, err := t.c.http.Do(req)
+	resp, err := t.c.http.Do(req) // #nosec G704 -- the scheme and host were pinned to the configured endpoint just above
 	if err != nil {
 		// net/http reports the full URL; the query carries operator-supplied resource ids.
 		var urlErr *url.Error
