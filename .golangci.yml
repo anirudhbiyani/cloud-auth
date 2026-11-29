@@ -17,19 +17,6 @@ linters:
       - linters: [errcheck]
         source: '^\s*fmt\.(Fprint|Fprintf|Fprintln|Print|Printf|Println)\('
 
-      # doctor, exchange, config-validate, init and exec build their FlagSet with
-      # flag.ExitOnError, so Parse does not return on a bad flag — it exits.
-      # The pattern matches only a bare call: setup/validate/delete/list use
-      # ContinueOnError and DO check the error, and are not excluded here.
-      - linters: [errcheck]
-        source: '^\s*fs\.Parse\('
-
-      # The delete confirmation prompt. A failed read leaves the answer empty,
-      # which is not "y", which cancels — the safe direction, and the one an
-      # error branch would have to choose anyway.
-      - linters: [errcheck]
-        source: 'fmt\.Scanln\('
-
       # In tests, an unchecked write to a test buffer or temp file fails the
       # assertion that follows it. Requiring a check there adds noise to the
       # files people read most.

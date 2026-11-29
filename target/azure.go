@@ -2,12 +2,14 @@ package target
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
-	"strings"
-	"time"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
 	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
@@ -17,17 +19,15 @@ import (
 // DefaultAzureEndpoint is the Entra (Azure AD) login authority base.
 const DefaultAzureEndpoint = "https://login.microsoftonline.com"
 
-// AzureExchanger exchanges an OIDC JWT for an Entra access token via the client-credentials grant with a federated client assertion.
+// AzureExchanger exchanges an OIDC JWT for an Entra access token via the client-credentials grant with a federated client assertion, through azidentity.ClientAssertionCredential.
 type AzureExchanger struct {
 	endpoint   string
 	httpClient *http.Client
-	maxRetries int
-	backoff    time.Duration
 }
 
-// AzureExchangerOption configures an AzureExchanger.
 type AzureExchangerOption func(*AzureExchanger)
 
+// WithAzureEndpoint sets the Entra authority host. It must be https: azidentity refuses any other scheme.
 func WithAzureEndpoint(u string) AzureExchangerOption {
 	return func(e *AzureExchanger) { e.endpoint = u }
 }
@@ -35,13 +35,10 @@ func WithAzureHTTPClient(h *http.Client) AzureExchangerOption {
 	return func(e *AzureExchanger) { e.httpClient = h }
 }
 
-// NewAzureExchanger builds an AzureExchanger with defaults.
 func NewAzureExchanger(opts ...AzureExchangerOption) *AzureExchanger {
 	e := &AzureExchanger{
 		endpoint:   DefaultAzureEndpoint,
 		httpClient: httpx.NewSTSClient(defaultExchangeTimeout),
-		maxRetries: defaultMaxRetries,
-		backoff:    defaultBackoff,
 	}
 	for _, o := range opts {
 		o(e)
@@ -58,63 +55,47 @@ func (e *AzureExchanger) Exchange(ctx context.Context, tok *core.SourceToken, ta
 			"token via sts:GetWebIdentityToken; failing that, use an OIDC-native source such as EKS "+
 			"IRSA, or a self-hosted OIDC broker", core.ErrNoFirstClassPath, tok.Kind)
 	}
-	t, ok := target.(core.AzureTarget)
-	if !ok {
-		return nil, fmt.Errorf("azure: expected an AzureTarget, got %T", target)
-	}
-	if err := t.Validate(); err != nil {
+	// The default Azure audience, api://AzureADTokenExchange, is not bound to a tenant: any tenant holding a federated credential for this issuer and subject will accept the same assertion.
+	t, err := bindTarget[core.AzureTarget]("an AzureTarget", tok, target)
+	if err != nil {
 		return nil, err
 	}
-	// The default Azure audience, api://AzureADTokenExchange, is not bound to a tenant: any tenant holding a federated credential for this issuer and subject will accept the same assertion.
-	if err := checkAudienceBinding(tok, t.Audience()); err != nil {
+
+	// azidentity fetches the tenant's OpenID configuration from the authority, then presents the assertion at the token endpoint that document names. Its own retries are off: every request goes through retryTransport, which applies this package's.
+	transport := newRetryTransport(e.httpClient, defaultMaxRetries)
+	cred, err := azidentity.NewClientAssertionCredential(t.Tenant, t.ClientID,
+		func(context.Context) (string, error) { return tok.Reveal(), nil },
+		&azidentity.ClientAssertionCredentialOptions{
+			ClientOptions: azcore.ClientOptions{
+				Cloud:     cloud.Configuration{ActiveDirectoryAuthorityHost: e.endpoint},
+				Transport: transport,
+				Retry:     policy.RetryOptions{MaxRetries: -1},
+			},
+			// Instance discovery asks the public cloud whether the authority is known; an endpoint the caller chose is not looked up there.
+			DisableInstanceDiscovery: e.endpoint != DefaultAzureEndpoint,
+		})
+	if err != nil {
 		return nil, fmt.Errorf("azure: %w", err)
 	}
-	endpoint := strings.TrimRight(e.endpoint, "/") + "/" + url.PathEscape(t.Tenant) + "/oauth2/v2.0/token"
-	// The scope comes from the target, which requires it.
-	scope := t.Scope
-	form := url.Values{
-		"grant_type":            {"client_credentials"},
-		"client_id":             {t.ClientID},
-		"scope":                 {scope},
-		"client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
-		"client_assertion":      {tok.Reveal()},
+	token, err := cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{t.Scope}}) // the scope is required by the target's Validate
+	switch {
+	case transport.err != nil:
+		// An HTTP or transport failure, reported from the response itself.
+		return nil, categorize(transport.err, e.classify(transport.status, transport.err))
+	case err != nil:
+		// Every request was answered 2xx and the library refused a body. Its message can quote that body, access token included, so it is not repeated.
+		return nil, fmt.Errorf("azure: Entra answered 2xx with a body the Azure SDK refused: an OpenID " +
+			"configuration without endpoints, or a token response with no access_token or no usable expires_in")
+	case token.Token == "" || token.ExpiresOn.IsZero():
+		return nil, fmt.Errorf("azure: token endpoint returned no access_token or no usable expires_in; " +
+			"refusing to cache a token of unknown lifetime")
 	}
-	body, status, err := doWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		return req, nil
-	})
-	if err != nil {
-		return nil, categorize(err, e.classify(status, err))
-	}
-	var out struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int    `json:"expires_in"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("azure: parsing token response: %w", err)
-	}
-	if out.AccessToken == "" {
-		return nil, fmt.Errorf("azure: token endpoint returned %d with no access_token in the body",
-			status)
-	}
-	if out.ExpiresIn <= 0 {
-		return nil, fmt.Errorf("azure: token endpoint returned no usable expires_in (%d); refusing "+
-			"to cache a token of unknown lifetime", out.ExpiresIn)
-	}
-	return &core.Credentials{
-		Cloud:       core.Azure,
-		AccessToken: out.AccessToken,
-		Expiry:      time.Now().Add(time.Duration(out.ExpiresIn) * time.Second),
-	}, nil
+	return &core.Credentials{Cloud: core.Azure, AccessToken: token.Token, Expiry: token.ExpiresOn}, nil
 }
 
 func (e *AzureExchanger) classify(status int, err error) error {
 	var he *httpError
-	if !asHTTPError(err, &he) {
+	if !errors.As(err, &he) {
 		return fmt.Errorf("azure: exchange failed: %w", err)
 	}
 	if status == http.StatusBadRequest || status == http.StatusUnauthorized {

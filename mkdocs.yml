@@ -4,7 +4,7 @@ site_url: https://anirudhbiyani.com/cloud-auth/
 repo_url: https://github.com/anirudhbiyani/cloud-auth
 repo_name: anirudhbiyani/cloud-auth
 edit_uri: edit/main/docs/
-copyright: AGPL-3.0 · Anirudh Biyani
+copyright: Apache-2.0 · Anirudh Biyani
 
 docs_dir: docs
 exclude_docs: |
@@ -82,19 +82,16 @@ nav:
       - Configuration: getting-started/configuration.md
   - Runtime federation:
       - Federation matrix: runtime/matrix.md
-      - doctor --explain: runtime/doctor.md
       - AWS proof selection: runtime/aws-proof.md
       - Anthropic and OpenAI: runtime/ai-platforms.md
   - Control plane:
       - Mechanism types: control-plane/mechanisms.md
       - Validation: control-plane/validation.md
-      - Audit: control-plane/audit.md
       - State management: control-plane/state.md
   - SDK:
       - Overview: sdk/index.md
       - Runtime exchange: sdk/runtime.md
       - Control plane: sdk/control-plane.md
-      - Audit inventory: sdk/audit.md
       - Errors and redaction: sdk/errors.md
       - Extending: sdk/extending.md
       - API reference:
@@ -109,7 +106,6 @@ nav:
           - provider/aws: sdk/reference/provider-aws.md
           - provider/gcp: sdk/reference/provider-gcp.md
           - provider/azure: sdk/reference/provider-azure.md
-          - provider/vault: sdk/reference/provider-vault.md
           - provider/anthropic: sdk/reference/provider-anthropic.md
   - Testing:
       - Integration harness: testing/harness.md

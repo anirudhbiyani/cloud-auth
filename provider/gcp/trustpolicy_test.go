@@ -19,16 +19,6 @@ func (s *stubWIF) GetWorkloadIdentityPoolProvider(context.Context, string) (*Wor
 	return s.provider, s.err
 }
 
-type stubIAM struct {
-	IAMClient
-	policy *IAMPolicy
-	err    error
-}
-
-func (s *stubIAM) GetIAMPolicy(context.Context, string) (*IAMPolicy, error) {
-	return s.policy, s.err
-}
-
 const (
 	providerName = "projects/1/locations/global/workloadIdentityPools/p/providers/eks"
 	saEmail      = "sa@proj.iam.gserviceaccount.com"
@@ -87,7 +77,7 @@ func TestGCPMissingAttributeConditionIsUnscoped(t *testing.T) {
 	}
 	// ...and the core validator must therefore fail it outright.
 	v := core.NewTrustPolicyMatchValidator("https://issuer.example", "", "anything",
-		core.WithTrustPolicySource(p))
+		p)
 	got := v.Validate(context.Background(), gcpRef())
 	if got.Status != core.CheckStatusFailed {
 		t.Errorf("status = %s, want failed for an unscoped pool provider", got.Status)
@@ -151,21 +141,6 @@ func TestGCPTrustPolicyErrors(t *testing.T) {
 	})
 }
 
-func TestGCPGrantedPoliciesReturnsBoundRoles(t *testing.T) {
-	p := &Provider{iamClient: &stubIAM{policy: &IAMPolicy{Bindings: []*IAMBinding{
-		{Role: "roles/storage.objectViewer", Members: []string{"serviceAccount:" + saEmail}},
-		{Role: "roles/iam.workloadIdentityUser", Members: []string{"principalSet://x"}},
-	}}}}
-	got, err := p.GrantedPolicies(context.Background(), gcpRef())
-	if err != nil {
-		t.Fatalf("GrantedPolicies: %v", err)
-	}
-	if len(got) != 2 {
-		t.Errorf("got %v, want both bound roles", got)
-	}
-}
-
 func TestGCPProviderSatisfiesInterfaces(t *testing.T) {
 	var _ core.TrustPolicySource = (*Provider)(nil)
-	var _ core.GrantedPolicySource = (*Provider)(nil)
 }

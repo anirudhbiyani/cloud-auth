@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -49,10 +50,10 @@ func NewS3ObjectsWithAPI(api s3API, bucket, key string) *S3Objects {
 
 // ParseS3URL splits an s3://bucket/key location.
 func ParseS3URL(raw string) (bucket, key string, ok bool) {
-	if !strings.HasPrefix(raw, "s3://") {
+	rest, ok := strings.CutPrefix(raw, "s3://")
+	if !ok {
 		return "", "", false
 	}
-	rest := strings.TrimPrefix(raw, "s3://")
 	bucket, key, found := strings.Cut(rest, "/")
 	if !found || bucket == "" || key == "" {
 		return "", "", false
@@ -60,7 +61,6 @@ func ParseS3URL(raw string) (bucket, key string, ok bool) {
 	return bucket, key, true
 }
 
-// Describe names the object.
 func (o *S3Objects) Describe() string { return "s3://" + o.bucket + "/" + o.key }
 
 // Get reads the document and its ETag.
@@ -89,7 +89,7 @@ func (o *S3Objects) Put(ctx context.Context, data []byte, expectedVersion string
 	in := &s3.PutObjectInput{
 		Bucket:      aws.String(o.bucket),
 		Key:         aws.String(o.key),
-		Body:        strings.NewReader(string(data)),
+		Body:        bytes.NewReader(data),
 		ContentType: aws.String("application/json"),
 	}
 	if expectedVersion == "" {
@@ -109,6 +109,11 @@ func (o *S3Objects) Put(ctx context.Context, data []byte, expectedVersion string
 
 // isS3NotFound reports whether err means the object is absent.
 func isS3NotFound(err error) bool {
+	// A missing BUCKET is a misconfiguration, not an empty store: reading it as empty would report "no mechanisms" for a typo.
+	var apiErr smithy.APIError
+	if errors.As(err, &apiErr) && apiErr.ErrorCode() == "NoSuchBucket" {
+		return false
+	}
 	var nsk *s3types.NoSuchKey
 	if errors.As(err, &nsk) {
 		return true
@@ -118,11 +123,8 @@ func isS3NotFound(err error) bool {
 
 // isS3PreconditionFailed reports whether a conditional write lost.
 func isS3PreconditionFailed(err error) bool {
-	switch s3StatusCode(err) {
-	case http.StatusPreconditionFailed, http.StatusConflict:
-		return true
-	}
-	return false
+	status := s3StatusCode(err)
+	return status == http.StatusPreconditionFailed || status == http.StatusConflict
 }
 
 // s3StatusCode digs the HTTP status out of a smithy error.

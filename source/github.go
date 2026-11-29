@@ -33,20 +33,16 @@ type GitHub struct {
 	getenv     func(string) string
 }
 
-// GitHubOption configures a GitHub provider.
 type GitHubOption func(*GitHub)
 
-// WithGitHubHTTPClient overrides the HTTP client.
 func WithGitHubHTTPClient(c *http.Client) GitHubOption {
 	return func(g *GitHub) { g.httpClient = c }
 }
 
-// WithGitHubEnv overrides environment lookup.
 func WithGitHubEnv(f func(string) string) GitHubOption {
 	return func(g *GitHub) { g.getenv = f }
 }
 
-// NewGitHub builds the GitHub Actions source provider.
 func NewGitHub(opts ...GitHubOption) *GitHub {
 	g := &GitHub{
 		// The STS client, NOT the metadata client.
@@ -59,7 +55,6 @@ func NewGitHub(opts ...GitHubOption) *GitHub {
 	return g
 }
 
-// Name identifies the provider.
 func (g *GitHub) Name() string { return "github-actions" }
 
 // Detect reports whether this process is a GitHub Actions job that may request an OIDC token.

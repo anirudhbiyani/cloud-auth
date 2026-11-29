@@ -14,7 +14,7 @@ func syncDirectory(dir string) error {
 	return d.Sync()
 }
 
-// lockingIsReal reports whether lockFile actually serializes across processes.
+// lockingIsReal reports whether the state lock actually serializes across processes.
 const lockingIsReal = true
 
 // posixFileModes reports whether this platform honours POSIX permission bits.

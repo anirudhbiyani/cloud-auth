@@ -15,7 +15,7 @@ import (
 	"github.com/anirudhbiyani/cloud-auth/core"
 )
 
-// SPIFFE, Vault identity tokens, a cloud not yet covered: anything that can prove who it is with an audience-pinned JWT.
+// SPIFFE, a cloud not yet covered: anything that can prove who it is with an audience-pinned JWT.
 type spiffeSource struct{}
 
 // Detect must answer from the environment alone, with no credential input, and return core.ErrNotThisRuntime when this is not where we are.
@@ -90,14 +90,6 @@ func (myProvider) Name() core.Cloud { return "mycloud" }
 func (myProvider) Capabilities() []core.Capability {
 	return []core.Capability{core.CapabilitySetup, core.CapabilityValidate, core.CapabilityDelete, core.CapabilityDryRun}
 }
-func (p myProvider) HasCapability(c core.Capability) bool {
-	for _, have := range p.Capabilities() {
-		if have == c {
-			return true
-		}
-	}
-	return false
-}
 
 // Setup must be idempotent (a re-run lands on the same resources), honour DryRun without credentials, and roll back what it created when a later step fails (return *core.RollbackError).
 func (myProvider) Setup(ctx context.Context, spec core.MechanismSpec, opts core.SetupOptions) (*core.Outputs, error) {
@@ -125,9 +117,6 @@ func init() {
 func main() {}
 ```
 
-A provider that can also enumerate its trusts implements `core.InventorySource`
-(`InventoryCloud`, `ListTrustRecords`) and plugs into `core.BuildInventory` unchanged.
-
 ## Where the design constraints are written down
 
 The non-obvious rules an extension must respect are enforced in code, and each has a
@@ -138,9 +127,10 @@ test that pins it:
 | A proof is checked against the target's audience before it is transmitted | `target/te.go` `checkAudienceBinding` |
 | Every `Exchange` mints a fresh proof; the source proof is never cached | `broker/broker.go`, pinned by `TestEveryExchangeMintsAFreshProof` |
 | Azure targets have no default scope | `core/target.go` `AzureTarget.Validate` |
-| Non-federatable runtimes are refused with `ErrNonFederatableSource`, never attempted | `core/federation_interfaces.go`, `source/aws.go`, `source/azure.go` |
+| An Azure managed identity is never asked for a token a Microsoft service would accept: such an audience is refused with `ErrNonFederatableSource` before any request, and the token returned must carry the requested audience alone | `source/azure_audience.go`, `source/azure.go` `mintManagedIdentity` |
+| A bearer token from `adapters.NewBearer` is attached only to requests for the platform's own API host over https | `adapters/bearer.go` `sendsTo` |
 | A trust on a shared issuer must scope its subject | `core/specs.go` `validateSubjectScope` |
 
 [Decisions](../design/decisions.md) records the product-level choices (which systems
 are deliberately not sources or targets); the [federation matrix](../runtime/matrix.md)
-explains the refused runtimes.
+explains what each runtime presents and what is refused.

@@ -1,12 +1,10 @@
 package gcp
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,20 +13,18 @@ import (
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
+	"google.golang.org/api/googleapi"
+	"google.golang.org/api/iam/v1"
+	"google.golang.org/api/option"
 
 	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
-	"github.com/anirudhbiyani/cloud-auth/internal/redact"
 )
 
-// This file is the concrete client behind provider/gcp's three interfaces.
+// This file is the concrete client behind provider/gcp's two interfaces: Google's generated IAM client, plus what it leaves to the caller (write pacing, waiting on operations, error classification).
 
 const (
 	// iamEndpoint serves workload identity pools, providers and service accounts.
-	iamEndpoint = "https://iam.googleapis.com/v1"
-	// stsEndpoint exchanges an external token for a federated access token.
-	stsEndpoint = "https://sts.googleapis.com/v1"
-	// credentialsEndpoint mints tokens as a service account.
-	credentialsEndpoint = "https://iamcredentials.googleapis.com/v1"
+	iamEndpoint = "https://iam.googleapis.com/"
 
 	// cloudPlatformScope is the scope the admin calls need.
 	cloudPlatformScope = "https://www.googleapis.com/auth/cloud-platform"
@@ -40,8 +36,8 @@ const (
 	// operationPollInterval is how often a pending operation is re-read.
 	operationPollInterval = time.Second
 
-	// errorBodyLimit caps an upstream error body kept for diagnostics.
-	errorBodyLimit = 512
+	// maxResponseBytes caps a response body: an error body is diagnostics, not a payload, and a misdirected endpoint should not be able to stream into memory.
+	maxResponseBytes = 1 << 20
 )
 
 // GCP's documented limits on a workload identity pool provider.
@@ -52,8 +48,6 @@ const (
 	maxAttributeMappingBytes = 8192
 	// GCP's per-project, per-minute rate quotas.
 	wifWritesPerMinute = 60
-	// stsExchangesPerMinute governs token exchanges.
-	stsExchangesPerMinute = 6000
 
 	// maxMappedSubjectBytes is the ceiling on the resolved google.subject.
 	maxMappedSubjectBytes = 127
@@ -81,7 +75,6 @@ func (e *apiError) statusName() string {
 	return http.StatusText(e.StatusCode)
 }
 
-// NotFound reports absence.
 func (e *apiError) NotFound() bool {
 	return e.StatusCode == http.StatusNotFound || e.Status == "NOT_FOUND"
 }
@@ -91,27 +84,19 @@ func (e *apiError) RateLimited() bool {
 	return e.StatusCode == http.StatusTooManyRequests || e.Status == "RESOURCE_EXHAUSTED"
 }
 
-// AlreadyExists reports that the resource is already there, which Setup treats as success rather than failure when it was creating idempotently.
-func (e *apiError) AlreadyExists() bool {
-	return e.StatusCode == http.StatusConflict || e.Status == "ALREADY_EXISTS"
-}
-
-// Clients bundles the three interfaces a fully wired GCP provider needs.
+// Clients bundles the interfaces a fully wired GCP provider needs.
 type Clients struct {
 	IAM      IAMClient
 	Workload WorkloadIdentityClient
-	STS      STSClient
 }
 
-// restClient implements all three interfaces over the REST APIs.
+// restClient implements both interfaces over Google's generated IAM client.
 type restClient struct {
-	http   *http.Client
+	svc    *iam.Service
 	tokens oauth2.TokenSource
 
-	// Endpoints are fields rather than constants so tests can point them at an httptest server.
-	iamURL         string
-	stsURL         string
-	credentialsURL string
+	// The endpoint is a field rather than a constant so tests can point it at an httptest server.
+	iamURL string
 
 	// pollInterval is the LRO poll cadence, shortened by tests.
 	pollInterval time.Duration
@@ -119,185 +104,112 @@ type restClient struct {
 	// writeMu and lastWrite pace workload-identity mutations against the 60-per-minute project quota.
 	writeMu   sync.Mutex
 	lastWrite time.Time
-	// writeInterval is the minimum gap between mutations.
-	writeInterval time.Duration
 
-	// now and sleep are injectable so pacing can be tested without spending real seconds.
-	now   func() time.Time
+	// sleep is injectable so pacing can be tested without spending real seconds.
 	sleep func(context.Context, time.Duration) error
 }
 
-// ClientOption configures the REST client.
 type ClientOption func(*restClient)
-
-// WithHTTPClient overrides the HTTP client.
-func WithHTTPClient(c *http.Client) ClientOption {
-	return func(r *restClient) { r.http = c }
-}
 
 // WithTokenSource overrides credential resolution, skipping ADC.
 func WithTokenSource(ts oauth2.TokenSource) ClientOption {
 	return func(r *restClient) { r.tokens = ts }
 }
 
-// WithEndpoints points the client at alternative bases. For tests.
-func WithEndpoints(iam, sts, credentials string) ClientOption {
+// WithEndpoints points the client at an alternative base, given with or without the API's "/v1" suffix. For tests.
+func WithEndpoints(iam string) ClientOption {
 	return func(r *restClient) {
-		r.iamURL, r.stsURL, r.credentialsURL = iam, sts, credentials
+		r.iamURL = strings.TrimSuffix(strings.TrimSuffix(iam, "/"), "/v1") + "/"
 	}
 }
 
-// NewClients resolves Application Default Credentials and returns clients for the IAM, Workload Identity and STS surfaces.
+// NewClients resolves Application Default Credentials and returns clients for the IAM and Workload Identity surfaces.
 func NewClients(ctx context.Context, opts ...ClientOption) (*Clients, error) {
 	c := &restClient{
-		// Proxy-respecting and redirect-refusing: these are ordinary internet calls a corporate egress proxy legitimately handles, but a redirect from an admin endpoint carrying a bearer token is not something to follow.
-		http:           httpx.NewSTSClient(requestTimeout),
-		iamURL:         iamEndpoint,
-		stsURL:         stsEndpoint,
-		credentialsURL: credentialsEndpoint,
-		pollInterval:   operationPollInterval,
-		writeInterval:  time.Minute / wifWritesPerMinute,
-		now:            time.Now,
-		sleep:          sleepCtx,
+		iamURL:       iamEndpoint,
+		pollInterval: operationPollInterval,
+		sleep:        httpx.Sleep,
 	}
 	for _, o := range opts {
 		o(c)
 	}
 
 	if c.tokens == nil {
-		creds, err := google.FindDefaultCredentials(ctx, cloudPlatformScope)
+		creds, err := google.FindDefaultCredentials(context.WithoutCancel(ctx), cloudPlatformScope) // the token source outlives this call; it must not die with the first caller's context
 		if err != nil {
 			return nil, fmt.Errorf("gcp: resolving application default credentials: %w", err)
 		}
 		c.tokens = creds.TokenSource
 	}
-	return &Clients{IAM: c, Workload: c, STS: c}, nil
+
+	// Proxy-respecting and redirect-refusing: these are ordinary internet calls a corporate egress proxy legitimately handles, but a redirect from an admin endpoint carrying a bearer token is not something to follow.
+	hc := httpx.LimitResponses(httpx.NewSTSClient(requestTimeout), maxResponseBytes)
+	hc.Transport = &oauth2.Transport{Source: c.tokens, Base: hc.Transport}
+	// An explicit client and endpoint keep the SDK from resolving credentials of its own, and its mTLS and universe-domain environment variables from moving the calls to another host.
+	svc, err := iam.NewService(ctx, option.WithHTTPClient(hc), option.WithEndpoint(c.iamURL))
+	if err != nil {
+		return nil, fmt.Errorf("gcp: building the IAM client: %w", err)
+	}
+	c.svc = svc
+	return &Clients{IAM: c, Workload: c}, nil
 }
 
-// sleepCtx waits for d, or until ctx is done.
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return nil
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
-}
-
-// paceWrite serializes workload-identity mutations to the project quota.
-func (c *restClient) paceWrite(ctx context.Context) (release func(), err error) {
+// createAwait sends one create, paced to the project's write quota, and waits for its operation, decoding the created resource into out. The generated client paces nothing.
+func (c *restClient) createAwait(ctx context.Context, create func() (*iam.Operation, error), out any, id string) error {
 	c.writeMu.Lock()
 	if !c.lastWrite.IsZero() {
-		if wait := c.writeInterval - c.now().Sub(c.lastWrite); wait > 0 {
+		if wait := time.Minute/wifWritesPerMinute - time.Since(c.lastWrite); wait > 0 {
 			if err := c.sleep(ctx, wait); err != nil {
 				c.writeMu.Unlock()
-				return nil, err
+				return err
 			}
 		}
 	}
-	return func() {
-		c.lastWrite = c.now()
-		c.writeMu.Unlock()
-	}, nil
+	op, err := create()
+	c.lastWrite = time.Now()
+	c.writeMu.Unlock()
+	if err != nil {
+		return fail(err, id)
+	}
+	return c.await(ctx, op, out)
 }
 
-// do performs one authenticated JSON call and decodes the result into out.
-func (c *restClient) do(ctx context.Context, method, endpoint string, body, out any, resource string) error {
-	var reader io.Reader
-	if body != nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			return fmt.Errorf("gcp: encoding request: %w", err)
-		}
-		reader = bytes.NewReader(encoded)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
-	if err != nil {
-		return fmt.Errorf("gcp: building request: %w", err)
-	}
-	tok, err := c.tokens.Token()
-	if err != nil {
-		return fmt.Errorf("gcp: obtaining an access token: %w", err)
-	}
-	tok.SetAuthHeader(req)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("gcp: %s %s: %w", method, redactedPath(endpoint), err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	// Cap the read: an error body is diagnostics, not a payload, and a misdirected endpoint should not be able to stream into memory.
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return fmt.Errorf("gcp: reading response: %w", err)
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return annotateQuota(parseAPIError(resp.StatusCode, raw, resource), endpoint)
-	}
-	if out == nil || len(raw) == 0 {
+// fail turns an SDK error into this package's. An API answer becomes *apiError, built from the response body because the SDK's error does not carry GCP's canonical status. A transport error names the host and path only: the query on these APIs carries resource ids supplied by the operator.
+func fail(err error, resource string) error {
+	var apiErr *googleapi.Error
+	var urlErr *url.Error
+	switch {
+	case err == nil:
 		return nil
+	case errors.As(err, &apiErr):
+		return annotateQuota(parseAPIError(apiErr.Code, []byte(apiErr.Body), resource))
+	case errors.As(err, &urlErr):
+		redacted := *urlErr
+		redacted.URL = httpx.RedactedPath(urlErr.URL)
+		return fmt.Errorf("gcp: %w", &redacted)
 	}
-	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("gcp: decoding response: %w", err)
-	}
-	return nil
+	return fmt.Errorf("gcp: %w", err)
 }
 
-// postUnauthenticated posts JSON without a bearer header.
-func (c *restClient) postUnauthenticated(ctx context.Context, endpoint string, body, out any) error {
-	encoded, err := json.Marshal(body)
+// recode copies between a domain type and the SDK's type for the same resource: both are the IAM API's JSON shape.
+func recode(in, out any) error {
+	raw, err := json.Marshal(in)
 	if err != nil {
-		return fmt.Errorf("gcp: encoding request: %w", err)
+		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(encoded))
-	if err != nil {
-		return fmt.Errorf("gcp: building request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("gcp: POST %s: %w", redactedPath(endpoint), err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return fmt.Errorf("gcp: reading response: %w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		// The request body carried an assertion, and STS error bodies echo parts of it back.
-		return parseAPIError(resp.StatusCode, []byte(redact.Body(string(raw), errorBodyLimit)), "")
-	}
-	if out == nil || len(raw) == 0 {
-		return nil
-	}
-	if err := json.Unmarshal(raw, out); err != nil {
-		return fmt.Errorf("gcp: decoding response: %w", err)
-	}
-	return nil
+	return json.Unmarshal(raw, out)
 }
 
-// redactedPath keeps the host and path for diagnostics and drops the query, which on these APIs carries resource ids supplied by the operator.
-func redactedPath(endpoint string) string {
-	u, err := url.Parse(endpoint)
+// result turns an SDK answer into the domain type T, and its error into this package's.
+func result[T any](got any, err error, resource string) (*T, error) {
 	if err != nil {
-		return "(unparseable url)"
+		return nil, fail(err, resource)
 	}
-	return u.Scheme + "://" + u.Host + u.Path
+	out := new(T)
+	if err := recode(got, out); err != nil {
+		return nil, fmt.Errorf("gcp: decoding response: %w", err)
+	}
+	return out, nil
 }
 
 // parseAPIError turns a non-2xx body into *apiError, falling back to the status line when the body is not the shape GCP documents.
@@ -323,7 +235,7 @@ func parseAPIError(status int, raw []byte, resource string) error {
 }
 
 // annotateQuota names the quota behind a RESOURCE_EXHAUSTED answer.
-func annotateQuota(err error, endpoint string) error {
+func annotateQuota(err error) error {
 	var apiErr *apiError
 	if !errors.As(err, &apiErr) || !apiErr.RateLimited() {
 		return err
@@ -331,42 +243,19 @@ func annotateQuota(err error, endpoint string) error {
 
 	quota := fmt.Sprintf("workload identity writes are capped at %d per project per minute",
 		wifWritesPerMinute)
-	if strings.Contains(endpoint, "/token") || strings.Contains(endpoint, "sts.googleapis.com") {
-		quota = fmt.Sprintf("STS token exchanges are capped at %d per project per minute",
-			stsExchangesPerMinute)
-	}
 	apiErr.Message = fmt.Sprintf("%s (%s)", apiErr.Message, quota)
 	return apiErr
 }
 
-// operation is the long-running-operation envelope the IAM API returns for pool and provider mutations.
-type operation struct {
-	Name  string          `json:"name"`
-	Done  bool            `json:"done"`
-	Error *operationError `json:"error,omitempty"`
-	// Response is the created resource once Done.
-	Response json.RawMessage `json:"response,omitempty"`
-}
-
-type operationError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-	Status  string `json:"status"`
-}
-
-// await polls a long-running operation to completion and decodes its response.
-func (c *restClient) await(ctx context.Context, op *operation, out any) error {
+// await polls a long-running operation to completion and decodes its response. The generated client has no waiter of its own.
+func (c *restClient) await(ctx context.Context, op *iam.Operation, out any) error {
 	deadline := time.Now().Add(operationTimeout)
 	// Poll the name from the FIRST response throughout.
 	name := op.Name
 	for {
 		if op.Done {
 			if op.Error != nil {
-				return &apiError{
-					StatusCode: http.StatusInternalServerError,
-					Status:     op.Error.Status,
-					Message:    op.Error.Message,
-				}
+				return &apiError{StatusCode: http.StatusInternalServerError, Message: op.Error.Message}
 			}
 			if out != nil && len(op.Response) > 0 {
 				if err := json.Unmarshal(op.Response, out); err != nil {
@@ -388,10 +277,189 @@ func (c *restClient) await(ctx context.Context, op *operation, out any) error {
 		case <-time.After(c.pollInterval):
 		}
 
-		var next operation
-		if err := c.do(ctx, http.MethodGet, c.iamURL+"/"+name, nil, &next, name); err != nil {
-			return err
+		// Every operation is read at v1/{name}, whichever resource it belongs to.
+		next, err := c.svc.Projects.Locations.WorkloadIdentityPools.Operations.Get(name).Context(ctx).Do()
+		if err != nil {
+			return fail(err, name)
 		}
-		op = &next
+		op = next
 	}
+}
+
+// Service account and IAM policy operations.
+
+// GetServiceAccount reads a service account by resource name (projects/{project}/serviceAccounts/{email}).
+func (c *restClient) GetServiceAccount(ctx context.Context, name string) (*ServiceAccount, error) {
+	got, err := c.svc.Projects.ServiceAccounts.Get(name).Context(ctx).Do()
+	return result[ServiceAccount](got, err, name)
+}
+
+func (c *restClient) CreateServiceAccount(ctx context.Context, projectID, accountID, displayName string) (*ServiceAccount, error) {
+	got, err := c.svc.Projects.ServiceAccounts.Create("projects/"+projectID, &iam.CreateServiceAccountRequest{
+		AccountId:      accountID,
+		ServiceAccount: &iam.ServiceAccount{DisplayName: displayName},
+	}).Context(ctx).Do()
+	return result[ServiceAccount](got, err, accountID)
+}
+
+// policyVersion 3 is required for conditional bindings.
+const policyVersion = 3
+
+func (c *restClient) GetIAMPolicy(ctx context.Context, resource string) (*IAMPolicy, error) {
+	got, err := c.svc.Projects.ServiceAccounts.GetIamPolicy(resource).OptionsRequestedPolicyVersion(policyVersion).Context(ctx).Do()
+	return result[IAMPolicy](got, err, resource)
+}
+
+func (c *restClient) SetIAMPolicy(ctx context.Context, resource string, policy *IAMPolicy) error {
+	if policy == nil {
+		return fmt.Errorf("gcp: policy is required")
+	}
+
+	var wire iam.Policy
+	if err := recode(IAMPolicy{Version: policyVersion, Etag: policy.Etag, Bindings: policy.Bindings}, &wire); err != nil {
+		return fmt.Errorf("gcp: encoding request: %w", err)
+	}
+	_, err := c.svc.Projects.ServiceAccounts.SetIamPolicy(resource, &iam.SetIamPolicyRequest{Policy: &wire}).Context(ctx).Do()
+	if err = fail(err, resource); isEtagConflict(err) {
+		return fmt.Errorf("%w (the policy changed since it was read; re-run to retry)", err)
+	}
+	return err
+}
+
+// isEtagConflict reports a lost compare-and-swap, so the caller can say what actually happened instead of reporting a bare 409.
+func isEtagConflict(err error) bool {
+	var apiErr *apiError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	return apiErr.StatusCode == http.StatusConflict &&
+		strings.Contains(strings.ToLower(apiErr.Message), "etag")
+}
+
+// Workload Identity Pool and provider operations.
+
+// GetWorkloadIdentityPool reads a pool by resource name.
+func (c *restClient) GetWorkloadIdentityPool(ctx context.Context, name string) (*WorkloadIdentityPool, error) {
+	got, err := c.svc.Projects.Locations.WorkloadIdentityPools.Get(name).Context(ctx).Do()
+	return result[WorkloadIdentityPool](got, err, name)
+}
+
+// CreateWorkloadIdentityPool creates a pool under parent and waits for it.
+func (c *restClient) CreateWorkloadIdentityPool(ctx context.Context, parent, poolID string, pool *WorkloadIdentityPool) (*WorkloadIdentityPool, error) {
+	if pool == nil {
+		pool = &WorkloadIdentityPool{}
+	}
+	// Only the writable fields are sent.
+	body := &iam.WorkloadIdentityPool{DisplayName: pool.DisplayName, Description: pool.Description, Disabled: pool.Disabled}
+	var created WorkloadIdentityPool
+	if err := c.createAwait(ctx, func() (*iam.Operation, error) {
+		return c.svc.Projects.Locations.WorkloadIdentityPools.Create(parent, body).WorkloadIdentityPoolId(poolID).Context(ctx).Do()
+	}, &created, poolID); err != nil {
+		return nil, err
+	}
+	if created.Name == "" {
+		created.Name = fmt.Sprintf("%s/workloadIdentityPools/%s", parent, poolID)
+	}
+	return &created, nil
+}
+
+// DeleteWorkloadIdentityPool soft-deletes a pool and waits for it.
+func (c *restClient) DeleteWorkloadIdentityPool(ctx context.Context, name string) error {
+	op, err := c.svc.Projects.Locations.WorkloadIdentityPools.Delete(name).Context(ctx).Do()
+	if err != nil {
+		return fail(err, name)
+	}
+	return c.await(ctx, op, nil)
+}
+
+// GetWorkloadIdentityPoolProvider reads a provider by resource name.
+func (c *restClient) GetWorkloadIdentityPoolProvider(ctx context.Context, name string) (*WorkloadIdentityPoolProvider, error) {
+	got, err := c.svc.Projects.Locations.WorkloadIdentityPools.Providers.Get(name).Context(ctx).Do()
+	return result[WorkloadIdentityPoolProvider](got, err, name)
+}
+
+// CreateWorkloadIdentityPoolProvider creates a provider in a pool and waits.
+func (c *restClient) CreateWorkloadIdentityPoolProvider(ctx context.Context, parent, providerID string, provider *WorkloadIdentityPoolProvider) (*WorkloadIdentityPoolProvider, error) {
+	if provider == nil {
+		return nil, fmt.Errorf("gcp: provider configuration is required")
+	}
+	if err := checkAttributeMapping(provider.AttributeMapping); err != nil {
+		return nil, err
+	}
+
+	// Only the writable fields are sent: the name and state are the server's.
+	writable := *provider
+	writable.Name, writable.State = "", ""
+	var body iam.WorkloadIdentityPoolProvider
+	if err := recode(&writable, &body); err != nil {
+		return nil, fmt.Errorf("gcp: encoding request: %w", err)
+	}
+	var created WorkloadIdentityPoolProvider
+	if err := c.createAwait(ctx, func() (*iam.Operation, error) {
+		return c.svc.Projects.Locations.WorkloadIdentityPools.Providers.Create(parent, &body).WorkloadIdentityPoolProviderId(providerID).Context(ctx).Do()
+	}, &created, providerID); err != nil {
+		return nil, err
+	}
+	if created.Name == "" {
+		created.Name = fmt.Sprintf("%s/providers/%s", parent, providerID)
+	}
+	return &created, nil
+}
+
+// DeleteWorkloadIdentityPoolProvider soft-deletes a provider and waits.
+func (c *restClient) DeleteWorkloadIdentityPoolProvider(ctx context.Context, name string) error {
+	op, err := c.svc.Projects.Locations.WorkloadIdentityPools.Providers.Delete(name).Context(ctx).Do()
+	if err != nil {
+		return fail(err, name)
+	}
+	return c.await(ctx, op, nil)
+}
+
+// checkAttributeMapping enforces GCP's documented mapping limits before the call.
+func checkAttributeMapping(mapping map[string]string) error {
+	if len(mapping) == 0 {
+		return nil
+	}
+	if len(mapping) > maxAttributeMappings {
+		return fmt.Errorf("gcp: %d attribute mappings exceeds the limit of %d",
+			len(mapping), maxAttributeMappings)
+	}
+
+	total := 0
+	for k, v := range mapping {
+		total += len(k) + len(v)
+	}
+	if total > maxAttributeMappingBytes {
+		return fmt.Errorf("gcp: attribute mapping is %d bytes, over the %d-byte limit",
+			total, maxAttributeMappingBytes)
+	}
+
+	subject, ok := mapping["google.subject"]
+	if !ok {
+		// google.subject is the only required mapping; without it the provider cannot name the federated principal at all.
+		return fmt.Errorf("gcp: attribute_mapping must include google.subject")
+	}
+	// Only a literal can be measured.
+	if !strings.Contains(subject, "assertion") && len(subject) > maxMappedSubjectBytes {
+		return fmt.Errorf("gcp: google.subject is %d bytes, over the %d-byte limit",
+			len(subject), maxMappedSubjectBytes)
+	}
+	return nil
+}
+
+// ListWorkloadIdentityPoolProviders enumerates the providers in one pool, following page tokens.
+func (c *restClient) ListWorkloadIdentityPoolProviders(ctx context.Context, parent string) ([]*WorkloadIdentityPoolProvider, error) {
+	var out []*WorkloadIdentityPoolProvider
+	err := c.svc.Projects.Locations.WorkloadIdentityPools.Providers.List(parent).Pages(ctx, func(page *iam.ListWorkloadIdentityPoolProvidersResponse) error {
+		var got []*WorkloadIdentityPoolProvider
+		if err := recode(page.WorkloadIdentityPoolProviders, &got); err != nil {
+			return fmt.Errorf("decoding response: %w", err)
+		}
+		out = append(out, got...)
+		return nil
+	})
+	if err != nil {
+		return nil, fail(err, parent)
+	}
+	return out, nil
 }

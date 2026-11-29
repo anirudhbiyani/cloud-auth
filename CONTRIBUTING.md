@@ -20,7 +20,7 @@ request whose commits are not signed off cannot be merged.
 
 ## Licence
 
-This project is licensed under **AGPL-3.0**. By contributing, you agree your
+This project is licensed under **Apache-2.0**. By contributing, you agree your
 contribution is licensed under the same terms.
 
 ## Before you open a pull request
@@ -31,6 +31,7 @@ Everything CI runs, you can run:
 go build ./...
 go vet ./...
 go test -race ./...
+go test -tags grpcnotrace ./...   # the documented install's build tag
 gofmt -l .
 go mod tidy -diff
 golangci-lint run
@@ -41,7 +42,7 @@ A change is ready when all of those are clean and:
 1. **New or changed logic has a test.** Table-driven, in the package it tests.
 2. **Documentation changes in the same commit as the code.** A README that
    describes behaviour the code does not have is treated here as a build
-   failure, not a docs bug. `readme_matrix_test.go` enforces part of this
+   failure, not a docs bug. `internal/cli/readme_matrix_test.go` enforces part of this
    automatically.
 3. **No new dependency without a one-line justification in the commit message.**
    Prefer the standard library, then something already in `go.mod`. The

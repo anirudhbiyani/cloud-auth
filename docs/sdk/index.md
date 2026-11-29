@@ -19,7 +19,6 @@ Module path `github.com/anirudhbiyani/cloud-auth`, Go 1.27.4 or newer. API refer
 | Get credentials for another cloud from inside a workload | `broker.New().Exchange` | [Runtime exchange](runtime.md) |
 | Drop cloud-auth into an existing AWS, GCP or Azure SDK client | `adapters.NewAWS` / `NewGCP` / `NewAzure` | [Runtime exchange](runtime.md#plug-into-the-cloud-sdks) |
 | Create, validate, or delete the trust itself | `core.NewManager` + a spec | [Control plane](control-plane.md) |
-| Enumerate and score every federated trust in an account | `core.BuildInventory` | [Audit](audit.md) |
 | Handle failures by category, log credentials safely | `core.CategoryOf`, `Credentials.Reveal` | [Errors and redaction](errors.md) |
 | Add a source runtime, a target, or a provider | `core.SourceProvider`, `core.Exchanger`, `core.LifecycleProvider` | [Extending](extending.md) |
 | Look up any exported function, type, or helper | generated from `go/doc` on every build | [API reference](reference/index.md) |
@@ -28,12 +27,12 @@ Module path `github.com/anirudhbiyani/cloud-auth`, Go 1.27.4 or newer. API refer
 
 | Package | Role |
 |---|---|
-| `core` | Types shared by everything: `Target`, `Credentials`, `MechanismSpec`, `Manager`, errors, validation, inventory. No cloud SDK imports. |
+| `core` | Types shared by everything: `Target`, `Credentials`, `MechanismSpec`, `Manager`, errors, validation. No cloud SDK imports. |
 | `broker` | One call that detects the runtime, mints a proof, and exchanges it. |
-| `source` | Source runtimes: AWS (EC2, ECS, Lambda, EKS IRSA; EKS Pod Identity is detected but refused as non-federatable), GCP (GCE, GKE, Cloud Run, Cloud Functions), Azure (AKS workload identity; VM, App Service and Container Apps are detected but refused), GitHub Actions. `source.Default()` is the detection registry. |
+| `source` | Source runtimes: AWS (EC2, ECS, Lambda, EKS IRSA and Pod Identity), GCP (GCE, GKE, Cloud Run, Cloud Functions), Azure (AKS workload identity; VM, App Service, Functions and Container Apps through managed identity, for a dedicated audience only), GitHub Actions. `source.Default()` is the detection registry. |
 | `target` | Exchangers for AWS STS, GCP STS, Entra, Anthropic, OpenAI. `target.For(cloud)` picks one. |
-| `adapters` | The exchange wrapped as `aws.CredentialsProvider`, `oauth2.TokenSource`, `azcore.TokenCredential`. |
-| `provider/{aws,gcp,azure,vault,anthropic}` | Control-plane providers. Blank-import the ones you use; each registers itself. |
+| `adapters` | The exchange wrapped as `aws.CredentialsProvider`, `oauth2.TokenSource`, `azcore.TokenCredential`, and for Anthropic and OpenAI a cached bearer token with an SDK middleware and an `http.RoundTripper`. |
+| `provider/{aws,gcp,azure,anthropic}` | Control-plane providers. Blank-import the ones you use; each registers itself. |
 | `config` | The YAML federation config the CLI reads, as a library: named targets, source selector, refresh buffer. |
 | `state` | A retrying mechanism-state store over any object store; S3 ships. `core` has file and in-memory stores. |
 

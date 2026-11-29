@@ -4,8 +4,10 @@ package broker
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/internal/exchange"
 	"github.com/anirudhbiyani/cloud-auth/source"
 	"github.com/anirudhbiyani/cloud-auth/target"
 )
@@ -14,9 +16,10 @@ import (
 type Broker struct {
 	registry     *source.Registry
 	exchangerFor func(core.Cloud) (core.Exchanger, error)
+	// retryDelay is the base wait before re-minting for a single-use-proof target.
+	retryDelay time.Duration
 }
 
-// Option configures a Broker.
 type Option func(*Broker)
 
 // WithRegistry overrides the source-detection registry.
@@ -29,7 +32,7 @@ func WithExchangerFor(f func(core.Cloud) (core.Exchanger, error)) Option {
 
 // New builds a Broker with the default registry (GitHub Actions→AWS→GCP→Azure) and the default exchanger dispatcher.
 func New(opts ...Option) *Broker {
-	b := &Broker{registry: source.Default(), exchangerFor: target.For}
+	b := &Broker{registry: source.Default(), exchangerFor: target.For, retryDelay: exchange.DefaultRetryDelay}
 	for _, o := range opts {
 		o(b)
 	}
@@ -55,11 +58,7 @@ func (b *Broker) Exchange(ctx context.Context, target core.Target) (*core.Creden
 	if err != nil {
 		return nil, rt, err
 	}
-	tok, err := prov.Mint(ctx, target.Audience())
-	if err != nil {
-		return nil, rt, err
-	}
-	creds, err := ex.Exchange(ctx, tok, target)
+	creds, err := exchange.Do(ctx, prov, ex, target, b.retryDelay)
 	if err != nil {
 		return nil, rt, err
 	}

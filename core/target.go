@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 )
@@ -31,7 +32,6 @@ func (NoTarget) Validate() error {
 	return fmt.Errorf("no target: pass --to, or --config with --target")
 }
 
-// Default audiences.
 const (
 	// DefaultAWSAudience is the audience AWS STS accepts for web identity.
 	DefaultAWSAudience = "sts.amazonaws.com"
@@ -42,7 +42,6 @@ const (
 
 // AWSTarget requests credentials for an IAM role via sts:AssumeRoleWithWebIdentity.
 type AWSTarget struct {
-	// RoleARN is the role to assume.
 	RoleARN string
 
 	// TokenAudience overrides the audience the proof is pinned to.
@@ -57,12 +56,7 @@ type AWSTarget struct {
 
 func (t AWSTarget) Cloud() Cloud { return AWS }
 
-func (t AWSTarget) Audience() string {
-	if t.TokenAudience != "" {
-		return t.TokenAudience
-	}
-	return DefaultAWSAudience
-}
+func (t AWSTarget) Audience() string { return cmp.Or(t.TokenAudience, DefaultAWSAudience) }
 
 func (t AWSTarget) Validate() error {
 	if strings.TrimSpace(t.RoleARN) == "" {
@@ -93,18 +87,12 @@ type GCPTarget struct {
 func (t GCPTarget) Cloud() Cloud { return GCP }
 
 func (t GCPTarget) Audience() string {
-	if t.TokenAudience != "" {
-		return t.TokenAudience
-	}
-	return normalizeWIFPool(t.WorkloadIdentityPool)
+	return cmp.Or(t.TokenAudience, normalizeWIFPool(t.WorkloadIdentityPool))
 }
 
 // normalizeWIFPool accepts either the full audience form or the bare resource name and returns the form GCP's STS expects.
 func normalizeWIFPool(pool string) string {
 	pool = strings.TrimSpace(pool)
-	if pool == "" || strings.HasPrefix(pool, "//iam.googleapis.com/") {
-		return pool
-	}
 	if strings.HasPrefix(pool, "projects/") {
 		return "//iam.googleapis.com/" + pool
 	}
@@ -139,18 +127,12 @@ type AzureTarget struct {
 	// TokenAudience overrides the assertion audience.
 	TokenAudience string
 
-	// Scope is the resource scope to request.
 	Scope string
 }
 
 func (t AzureTarget) Cloud() Cloud { return Azure }
 
-func (t AzureTarget) Audience() string {
-	if t.TokenAudience != "" {
-		return t.TokenAudience
-	}
-	return DefaultAzureAudience
-}
+func (t AzureTarget) Audience() string { return cmp.Or(t.TokenAudience, DefaultAzureAudience) }
 
 func (t AzureTarget) Validate() error {
 	if strings.TrimSpace(t.Tenant) == "" {
@@ -243,12 +225,7 @@ type OpenAITarget struct {
 
 func (t OpenAITarget) Cloud() Cloud { return OpenAI }
 
-func (t OpenAITarget) Audience() string {
-	if t.TokenAudience == "" {
-		return DefaultOpenAIAudience
-	}
-	return t.TokenAudience
-}
+func (t OpenAITarget) Audience() string { return cmp.Or(t.TokenAudience, DefaultOpenAIAudience) }
 
 func (t OpenAITarget) Validate() error {
 	if strings.TrimSpace(t.IdentityProviderID) == "" {

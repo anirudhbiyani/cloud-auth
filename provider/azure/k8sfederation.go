@@ -1,7 +1,6 @@
 package azure
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
@@ -10,42 +9,13 @@ import (
 
 // A Kubernetes ServiceAccount federated to Azure is a federated identity credential: the cluster's projected SA token is an OIDC token, its issuer is the cluster's OIDC issuer, and its sub claim is the fixed string system:serviceaccount:<namespace>:<name>.
 
-// k8sSubjectFormat is the sub claim a projected ServiceAccount token carries.
-const k8sSubjectFormat = "system:serviceaccount:%s:%s"
-
-// setupK8sFederation maps a Kubernetes ServiceAccount to an Azure identity.
-func (p *Provider) setupK8sFederation(ctx context.Context, spec *core.K8sServiceAccountFederationSpec, opts core.SetupOptions) (*core.Outputs, error) {
-	translated, err := k8sToFederatedCredentialSpec(spec)
-	if err != nil {
-		return nil, err
-	}
-	return p.setupFederatedCredential(ctx, translated, opts)
-}
-
 // k8sToFederatedCredentialSpec rewrites a K8s federation spec as the Azure federated identity credential it is.
 func k8sToFederatedCredentialSpec(spec *core.K8sServiceAccountFederationSpec) (*core.AzureFederatedCredentialSpec, error) {
-	if spec.TargetCloud != core.Azure {
-		return nil, core.ErrValidation(fmt.Sprintf(
-			"target_cloud is %q, not azure", spec.TargetCloud)).WithProvider(core.Azure)
-	}
-	if spec.AzureConfig == nil {
-		return nil, core.ErrValidation("azure_config is required when target_cloud is 'azure'").
-			WithProvider(core.Azure)
-	}
-	if spec.CreateServiceAccount {
-		return nil, core.ErrValidation(
-			"create_service_account is not supported: cloud-auth configures the Azure side of the "+
-				"trust and never talks to your cluster; create the ServiceAccount with kubectl or "+
-				"your manifests, then re-run without it").
-			WithProvider(core.Azure).
-			WithDetail("service_account", fmt.Sprintf("%s/%s", spec.Namespace, spec.ServiceAccountName))
-	}
-	if strings.ContainsAny(spec.Namespace+spec.ServiceAccountName, "*?") {
-		// Azure matches subjects literally, so a wildcard here would not widen the trust — it would produce a credential that matches nothing and fails without error.
-		return nil, core.ErrValidation(
-			"namespace and service_account_name must be exact: Azure matches the subject " +
-				"literally, so a wildcard would create a credential that never matches a token").
-			WithProvider(core.Azure)
+	// Azure matches subjects literally, so a wildcard would not widen the trust — it would produce a credential that matches nothing and fails without error.
+	if err := spec.CheckK8sTarget(core.Azure, "Azure", spec.AzureConfig != nil,
+		"namespace and service_account_name must be exact: Azure matches the subject "+
+			"literally, so a wildcard would create a credential that never matches a token"); err != nil {
+		return nil, err
 	}
 
 	cfg := spec.AzureConfig
@@ -72,9 +42,9 @@ func k8sToFederatedCredentialSpec(spec *core.K8sServiceAccountFederationSpec) (*
 		SubscriptionID:          cfg.SubscriptionID,
 		IdentityType:            identityType,
 		ApplicationID:           cfg.ApplicationID,
-		FederatedCredentialName: k8sCredentialName(spec),
+		FederatedCredentialName: azureSafeName(fmt.Sprintf("k8s-%s-%s", spec.Namespace, spec.ServiceAccountName)),
 		Issuer:                  spec.OIDCIssuerURL,
-		Subject:                 fmt.Sprintf(k8sSubjectFormat, spec.Namespace, spec.ServiceAccountName),
+		Subject:                 spec.K8sSubject(),
 		Audiences:               []string{core.DefaultAzureAudience},
 		RoleAssignments:         cfg.RoleAssignments,
 		Source:                  core.Kubernetes,
@@ -82,7 +52,7 @@ func k8sToFederatedCredentialSpec(spec *core.K8sServiceAccountFederationSpec) (*
 	// core requires an id or a display name; with neither, name the app after the workload rather than failing an operator who gave a namespace and a ServiceAccount and reasonably expected that to be enough.
 	if out.ApplicationID == "" {
 		out.ApplicationDisplayName = fmt.Sprintf("cloud-auth %s %s/%s",
-			k8sClusterName(spec), spec.Namespace, spec.ServiceAccountName)
+			spec.ClusterNameOr("cluster"), spec.Namespace, spec.ServiceAccountName)
 	}
 	return out, nil
 }
@@ -101,32 +71,10 @@ func normalizeIdentityType(in string) string {
 	}
 }
 
-// k8sClusterName returns the cluster name, or a placeholder.
-func k8sClusterName(spec *core.K8sServiceAccountFederationSpec) string {
-	if spec.ClusterName != "" {
-		return spec.ClusterName
-	}
-	return "cluster"
-}
-
-// k8sCredentialName derives a stable, Azure-legal credential name.
-func k8sCredentialName(spec *core.K8sServiceAccountFederationSpec) string {
-	return azureSafeName(fmt.Sprintf("k8s-%s-%s", spec.Namespace, spec.ServiceAccountName))
-}
-
 // azureSafeName reduces a name to the characters Azure resource names accept.
 func azureSafeName(in string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(in) {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
-			b.WriteRune(r)
-		default:
-			b.WriteRune('-')
-		}
-	}
 	// Azure caps most of these names at 128; well under it in practice, but a namespace and account name are operator-supplied and unbounded.
-	name := strings.Trim(b.String(), "-")
+	name := core.Slug(in)
 	if len(name) > 120 {
 		name = strings.Trim(name[:120], "-")
 	}

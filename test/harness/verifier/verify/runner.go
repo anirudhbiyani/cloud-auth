@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/source"
 )
 
 // Exchanger is the one cloud-touching dependency of the runner.
@@ -48,20 +50,6 @@ func (r *Runner) now() time.Time {
 		return r.Now()
 	}
 	return time.Now()
-}
-
-func (r *Runner) skew() time.Duration {
-	if r.Skew > 0 {
-		return r.Skew
-	}
-	return DefaultSkew
-}
-
-func (r *Runner) timeout() time.Duration {
-	if r.Timeout > 0 {
-		return r.Timeout
-	}
-	return DefaultCaseTimeout
 }
 
 func (r *Runner) scrubber() *Scrubber {
@@ -110,7 +98,7 @@ func (r *Runner) RunCase(ctx context.Context, c Case) CaseResult {
 		}
 	}
 
-	cctx, cancel := context.WithTimeout(ctx, r.timeout())
+	cctx, cancel := context.WithTimeout(ctx, cmp.Or(max(r.Timeout, 0), DefaultCaseTimeout))
 	defer cancel()
 
 	start := time.Now()
@@ -158,7 +146,7 @@ func (r *Runner) assertSuccess(ctx context.Context, res *CaseResult, c Case, cre
 		}
 		return
 	}
-	if err := validateCredentials(creds, r.now(), r.skew()); err != nil {
+	if err := validateCredentials(creds, r.now(), cmp.Or(max(r.Skew, 0), DefaultSkew)); err != nil {
 		res.Error = errSummary(err)
 		return
 	}
@@ -244,43 +232,18 @@ func knownSentinel(err error) (string, bool) {
 	return "", false
 }
 
-// The report is deliberately cloud-agnostic: one shape for every pair, so the matrix is readable.
-func roleOf(t core.Target) string {
-	if a, ok := t.(core.AWSTarget); ok {
-		return a.RoleARN
-	}
-	return ""
-}
-
-func poolOf(t core.Target) string {
-	if g, ok := t.(core.GCPTarget); ok {
-		return g.WorkloadIdentityPool
-	}
-	return ""
-}
-
-func tenantOf(t core.Target) string {
-	if z, ok := t.(core.AzureTarget); ok {
-		return z.Tenant
-	}
-	return ""
-}
-
-func clientIDOf(t core.Target) string {
-	if z, ok := t.(core.AzureTarget); ok {
-		return z.ClientID
-	}
-	return ""
-}
-
+// identityFromTarget is deliberately cloud-agnostic: one shape for every pair, so the matrix is readable.
 func identityFromTarget(t core.Target) Identity {
-	return Identity{
-		Role:                 roleOf(t),
-		WorkloadIdentityPool: poolOf(t),
-		Tenant:               tenantOf(t),
-		ClientID:             clientIDOf(t),
-		Audience:             t.Audience(),
+	id := Identity{Audience: t.Audience()}
+	switch v := t.(type) {
+	case core.AWSTarget:
+		id.Role = v.RoleARN
+	case core.GCPTarget:
+		id.WorkloadIdentityPool = v.WorkloadIdentityPool
+	case core.AzureTarget:
+		id.Tenant, id.ClientID = v.Tenant, v.ClientID
 	}
+	return id
 }
 
 func mergeRuntimeIdentity(id *Identity, rt *core.Runtime) {
@@ -309,18 +272,15 @@ func (id *Identity) scrub(s *Scrubber) {
 	id.STSRequestID = s.Scrub(id.STSRequestID)
 }
 
-// awsProofEnv mirrors source.AWSProofEnv without importing the source package into the verifier core.
-const awsProofEnv = "CLOUD_AUTH_AWS_PROOF"
-
 // exchangerFor applies the case's AWS proof pin and returns the exchanger to use for it.
 func (r *Runner) exchangerFor(c Case) Exchanger {
 	if r.NewExchanger == nil {
 		return r.Exchanger
 	}
 	if c.AWSProof != "" {
-		_ = os.Setenv(awsProofEnv, c.AWSProof)
+		_ = os.Setenv(source.AWSProofEnv, c.AWSProof)
 	} else {
-		_ = os.Unsetenv(awsProofEnv)
+		_ = os.Unsetenv(source.AWSProofEnv)
 	}
 	return r.NewExchanger()
 }

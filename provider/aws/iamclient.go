@@ -27,7 +27,6 @@ type iamAPI interface {
 	CreateRole(context.Context, *iam.CreateRoleInput, ...func(*iam.Options)) (*iam.CreateRoleOutput, error)
 	UpdateAssumeRolePolicy(context.Context, *iam.UpdateAssumeRolePolicyInput, ...func(*iam.Options)) (*iam.UpdateAssumeRolePolicyOutput, error)
 	DeleteRole(context.Context, *iam.DeleteRoleInput, ...func(*iam.Options)) (*iam.DeleteRoleOutput, error)
-	TagRole(context.Context, *iam.TagRoleInput, ...func(*iam.Options)) (*iam.TagRoleOutput, error)
 
 	AttachRolePolicy(context.Context, *iam.AttachRolePolicyInput, ...func(*iam.Options)) (*iam.AttachRolePolicyOutput, error)
 	DetachRolePolicy(context.Context, *iam.DetachRolePolicyInput, ...func(*iam.Options)) (*iam.DetachRolePolicyOutput, error)
@@ -46,7 +45,6 @@ type iamAPI interface {
 // realIAMClient implements IAMClient against the AWS IAM API.
 type realIAMClient struct{ api iamAPI }
 
-// compile-time proof the wrapper satisfies the provider's interface.
 var _ IAMClient = (*realIAMClient)(nil)
 
 // credentialResolveTimeout bounds how long the SDK's default chain may spend looking for credentials.
@@ -113,22 +111,23 @@ func (c *realIAMClient) GetRole(ctx context.Context, roleName string) (*Role, er
 	if out == nil || out.Role == nil {
 		return nil, fmt.Errorf("aws: empty GetRole response for %s", roleName)
 	}
-	r := out.Role
+	role := toRole(out.Role)
+	role.Tags = fromTags(out.Role.Tags)
+	return role, nil
+}
 
+// toRole converts an IAM role as GetRole and ListRoles return it.
+func toRole(r *iamtypes.Role) *Role {
 	// IAM returns the assume-role policy percent-encoded; decode it so callers (and the trust-policy validator) get parseable JSON.
 	doc := aws.ToString(r.AssumeRolePolicyDocument)
 	if decoded, derr := url.QueryUnescape(doc); derr == nil {
 		doc = decoded
 	}
-
 	return &Role{
 		ARN:                      aws.ToString(r.Arn),
 		RoleName:                 aws.ToString(r.RoleName),
 		AssumeRolePolicyDocument: doc,
-		Description:              aws.ToString(r.Description),
-		MaxSessionDuration:       int(aws.ToInt32(r.MaxSessionDuration)),
-		Tags:                     fromTags(r.Tags),
-	}, nil
+	}
 }
 
 func (c *realIAMClient) CreateRole(ctx context.Context, in *CreateRoleInput) (*Role, error) {
@@ -160,11 +159,9 @@ func (c *realIAMClient) CreateRole(ctx context.Context, in *CreateRoleInput) (*R
 		return nil, fmt.Errorf("aws: empty CreateRole response for %s", in.RoleName)
 	}
 	return &Role{
-		ARN:                aws.ToString(out.Role.Arn),
-		RoleName:           aws.ToString(out.Role.RoleName),
-		Description:        aws.ToString(out.Role.Description),
-		MaxSessionDuration: int(aws.ToInt32(out.Role.MaxSessionDuration)),
-		Tags:               fromTags(out.Role.Tags),
+		ARN:      aws.ToString(out.Role.Arn),
+		RoleName: aws.ToString(out.Role.RoleName),
+		Tags:     fromTags(out.Role.Tags),
 	}, nil
 }
 
@@ -178,17 +175,6 @@ func (c *realIAMClient) UpdateAssumeRolePolicy(ctx context.Context, roleName, po
 
 func (c *realIAMClient) DeleteRole(ctx context.Context, roleName string) error {
 	_, err := c.api.DeleteRole(ctx, &iam.DeleteRoleInput{RoleName: aws.String(roleName)})
-	return err
-}
-
-func (c *realIAMClient) TagRole(ctx context.Context, roleName string, tags map[string]string) error {
-	if len(tags) == 0 {
-		return nil
-	}
-	_, err := c.api.TagRole(ctx, &iam.TagRoleInput{
-		RoleName: aws.String(roleName),
-		Tags:     toTags(tags),
-	})
 	return err
 }
 
@@ -229,47 +215,31 @@ func (c *realIAMClient) DeleteRolePolicy(ctx context.Context, roleName, policyNa
 
 // ListAttachedRolePolicies walks every page: a truncated first page would make a drift check report attached policies as missing.
 func (c *realIAMClient) ListAttachedRolePolicies(ctx context.Context, roleName string) ([]string, error) {
-	var (
-		arns   []string
-		marker *string
-	)
-	for {
-		out, err := c.api.ListAttachedRolePolicies(ctx, &iam.ListAttachedRolePoliciesInput{
-			RoleName: aws.String(roleName),
-			Marker:   marker,
-		})
+	var arns []string
+	pages := iam.NewListAttachedRolePoliciesPaginator(c.api, &iam.ListAttachedRolePoliciesInput{RoleName: aws.String(roleName)})
+	for pages.HasMorePages() {
+		out, err := pages.NextPage(ctx)
 		if err != nil {
 			return nil, err
 		}
 		for _, p := range out.AttachedPolicies {
 			arns = append(arns, aws.ToString(p.PolicyArn))
 		}
-		if !out.IsTruncated || out.Marker == nil {
-			return arns, nil
-		}
-		marker = out.Marker
 	}
+	return arns, nil
 }
 
 func (c *realIAMClient) ListRolePolicies(ctx context.Context, roleName string) ([]string, error) {
-	var (
-		names  []string
-		marker *string
-	)
-	for {
-		out, err := c.api.ListRolePolicies(ctx, &iam.ListRolePoliciesInput{
-			RoleName: aws.String(roleName),
-			Marker:   marker,
-		})
+	var names []string
+	pages := iam.NewListRolePoliciesPaginator(c.api, &iam.ListRolePoliciesInput{RoleName: aws.String(roleName)})
+	for pages.HasMorePages() {
+		out, err := pages.NextPage(ctx)
 		if err != nil {
 			return nil, err
 		}
 		names = append(names, out.PolicyNames...)
-		if !out.IsTruncated || out.Marker == nil {
-			return names, nil
-		}
-		marker = out.Marker
 	}
+	return names, nil
 }
 
 // ---- OIDC providers -------------------------------------------------------
@@ -282,11 +252,9 @@ func (c *realIAMClient) GetOpenIDConnectProvider(ctx context.Context, arn string
 		return nil, err
 	}
 	return &OIDCProvider{
-		ARN:            arn,
-		URL:            aws.ToString(out.Url),
-		ClientIDList:   out.ClientIDList,
-		ThumbprintList: out.ThumbprintList,
-		Tags:           fromTags(out.Tags),
+		ARN:          arn,
+		URL:          aws.ToString(out.Url),
+		ClientIDList: out.ClientIDList,
 	}, nil
 }
 
@@ -333,19 +301,7 @@ func (c *realIAMClient) ListRoles(ctx context.Context) ([]*Role, error) {
 			return nil, fmt.Errorf("aws: listing roles: %w", err)
 		}
 		for i := range page.Roles {
-			r := page.Roles[i]
-			doc := aws.ToString(r.AssumeRolePolicyDocument)
-			// ListRoles returns the document URL-encoded, as GetRole does.
-			if decoded, derr := url.QueryUnescape(doc); derr == nil {
-				doc = decoded
-			}
-			out = append(out, &Role{
-				ARN:                      aws.ToString(r.Arn),
-				RoleName:                 aws.ToString(r.RoleName),
-				AssumeRolePolicyDocument: doc,
-				Description:              aws.ToString(r.Description),
-				MaxSessionDuration:       int(aws.ToInt32(r.MaxSessionDuration)),
-			})
+			out = append(out, toRole(&page.Roles[i]))
 		}
 	}
 	return out, nil

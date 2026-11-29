@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"strconv"
+	"time"
 )
 
 // This file makes the two secret-bearing types safe to hand to a logger.
@@ -38,15 +39,15 @@ func (c Credentials) String() string {
 		nonEmpty(redactedTail(c.SecretAccessKey)),
 		nonEmpty(redactedTail(c.SessionToken)),
 		nonEmpty(redactedTail(c.AccessToken)),
-		c.expiryString(),
+		expiryString(c.Expiry, "unknown"),
 		nonEmpty(c.STSRequestID))
 }
 
-func (c Credentials) expiryString() string {
-	if c.Expiry.IsZero() {
-		return "unknown"
+func expiryString(t time.Time, zero string) string {
+	if t.IsZero() {
+		return zero
 	}
-	return c.Expiry.UTC().Format("2006-01-02T15:04:05Z")
+	return t.UTC().Format("2006-01-02T15:04:05Z")
 }
 
 // Format routes %v, %s, %q, %+v and %#v through String.
@@ -54,7 +55,6 @@ func (c Credentials) Format(f fmt.State, verb rune) {
 	writeRedacted(f, verb, c.String())
 }
 
-// LogValue implements slog.LogValuer.
 func (c Credentials) LogValue() slog.Value { return slog.StringValue(c.String()) }
 
 // MarshalJSON emits the redacted form.
@@ -69,7 +69,6 @@ type RevealedCredentials struct {
 	AccessToken     string
 }
 
-// Reveal returns the plaintext secrets.
 func (c Credentials) Reveal() RevealedCredentials {
 	return RevealedCredentials{
 		Cloud:           c.Cloud,
@@ -88,14 +87,7 @@ func (t SourceToken) String() string {
 		nonEmpty(t.Issuer),
 		nonEmpty(t.Subject),
 		nonEmpty(t.Audience),
-		t.expiryString())
-}
-
-func (t SourceToken) expiryString() string {
-	if t.Expiry.IsZero() {
-		return "n/a"
-	}
-	return t.Expiry.UTC().Format("2006-01-02T15:04:05Z")
+		expiryString(t.Expiry, "n/a"))
 }
 
 // Format routes every verb through String, for the same reason as Credentials.
@@ -112,7 +104,6 @@ func writeRedacted(f fmt.State, verb rune, s string) {
 	_, _ = io.WriteString(f, s)
 }
 
-// LogValue implements slog.LogValuer.
 func (t SourceToken) LogValue() slog.Value { return slog.StringValue(t.String()) }
 
 // MarshalJSON emits the redacted form.

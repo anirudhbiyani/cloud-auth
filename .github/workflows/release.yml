@@ -11,14 +11,14 @@ permissions:
 
 jobs:
   release:
-    name: Build and publish
+    name: Test and publish notes
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
         with:
-          # goreleaser needs the full history to resolve the previous tag.
+          # Release notes are generated from the commits since the previous tag.
           fetch-depth: 0
 
       - name: Set up Go
@@ -30,12 +30,16 @@ jobs:
       # Re-run rather than trusting the CI run on the commit: a tag can be
       # placed on any commit, including one CI never saw.
       - name: Test
-        run: go test -race ./...
+        run: go test -race ./... && go test -C test/harness -race ./...
 
-      - name: Run goreleaser
-        uses: goreleaser/goreleaser-action@v7.3.0
-        with:
-          version: "~> v2"
-          args: release --clean
+      # The install is from source and must work for the tag itself.
+      - name: Build
+        run: go build -o /dev/null . && go build -tags grpcnotrace -o /dev/null .
+
+      # No binaries are published: cloud-auth is installed with
+      # `go install github.com/anirudhbiyani/cloud-auth@<tag>`, and the Go
+      # checksum database vouches for the module contents.
+      - name: Publish release notes
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

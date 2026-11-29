@@ -56,7 +56,7 @@ Out of scope:
 - Missing hardening in a cloud provider's own service, or a cloud's documented
   behaviour that you disagree with. Report those to the cloud.
 - Findings that require an attacker to already hold the credentials the tool is
-  configured with. If they have your `VAULT_TOKEN` or your AWS credentials, they
+  configured with. If they have your AWS credentials, they
   do not need this tool.
 - Scanner output without a demonstrated call path. `govulncheck` gates CI
   precisely because it reports only advisories whose vulnerable symbols this

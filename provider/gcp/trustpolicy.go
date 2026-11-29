@@ -9,11 +9,8 @@ import (
 	"github.com/anirudhbiyani/cloud-auth/core"
 )
 
-// Implements core's validation source interfaces so its trust-policy and permission checks run against live GCP state.
-var (
-	_ core.TrustPolicySource   = (*Provider)(nil)
-	_ core.GrantedPolicySource = (*Provider)(nil)
-)
+// Implements core's trust-policy source so the trust check runs against live GCP state.
+var _ core.TrustPolicySource = (*Provider)(nil)
 
 // celLiteral extracts double-quoted string literals from a CEL attribute condition.
 var celLiteral = regexp.MustCompile(`"([^"]*)"`)
@@ -89,37 +86,6 @@ func (p *Provider) TrustPolicy(ctx context.Context, ref core.MechanismRef) (*cor
 		tp.Raw = "PROVIDER DISABLED; " + tp.Raw
 	}
 	return tp, nil
-}
-
-// GrantedPolicies returns the IAM roles bound on the target service account.
-func (p *Provider) GrantedPolicies(ctx context.Context, ref core.MechanismRef) ([]string, error) {
-	if err := p.requireClients(ctx, false, true); err != nil {
-		return nil, err
-	}
-	sa := ref.ResourceIDs["service_account_email"]
-	if sa == "" {
-		return nil, fmt.Errorf("gcp: mechanism ref %q has no service_account_email; cannot list its roles", ref.ID)
-	}
-	resource := "projects/-/serviceAccounts/" + sa
-
-	policy, err := p.iamClient.GetIAMPolicy(ctx, resource)
-	if err != nil {
-		return nil, fmt.Errorf("gcp: reading IAM policy for %s: %w", sa, err)
-	}
-	if policy == nil {
-		return nil, nil
-	}
-
-	roles := make([]string, 0, len(policy.Bindings))
-	seen := map[string]bool{}
-	for _, b := range policy.Bindings {
-		if b == nil || b.Role == "" || seen[b.Role] {
-			continue
-		}
-		seen[b.Role] = true
-		roles = append(roles, b.Role)
-	}
-	return roles, nil
 }
 
 // firstCELLiteral returns the first quoted literal in a CEL attribute condition, i.e. the concrete subject an operator scoped the provider to.

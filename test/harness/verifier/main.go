@@ -71,7 +71,6 @@ func lambdaLoop(ctx context.Context, api string, args []string) int {
 	}
 }
 
-// options are the parsed flags.
 type options struct {
 	targets     string
 	runtime     string
@@ -116,7 +115,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 	}
 
 	runner := &verify.Runner{
-		Exchanger:    newExchanger(),
 		NewExchanger: newExchanger,
 		Probes:       verify.DefaultProbes(),
 		Scrubber:     verify.NewScrubber(),

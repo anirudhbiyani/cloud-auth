@@ -6,20 +6,17 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
-	"github.com/anirudhbiyani/cloud-auth/internal/cache"
 )
 
 // GCPProvider satisfies oauth2.TokenSource so it plugs into cloud.google.com/go clients (option.WithTokenSource).
 type GCPProvider struct {
-	cache *cache.Cache
+	cache *credCache
 }
 
-// NewGCP builds a GCPProvider.
 func NewGCP(src core.SourceProvider, ex core.Exchanger, target core.Target, opts ...Option) *GCPProvider {
-	return &GCPProvider{cache: newCache(src, ex, target, resolve(opts))}
+	return &GCPProvider{cache: newCache(src, ex, target, opts)}
 }
 
-// Token implements oauth2.TokenSource.
 func (p *GCPProvider) Token() (*oauth2.Token, error) {
 	c, err := p.cache.Get(context.Background())
 	if err != nil {

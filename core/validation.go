@@ -3,90 +3,17 @@ package core
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
-// Validator performs validation checks on mechanisms.
 type Validator interface {
-	// ID returns the unique identifier for this validator.
 	ID() string
-
-	// Name returns a human-readable name.
 	Name() string
-
-	// Description returns what this validator checks.
 	Description() string
-
-	// Validate performs the validation check.
 	Validate(ctx context.Context, ref MechanismRef) ValidationCheck
 }
-
-// ValidatorRegistry holds registered validators.
-type ValidatorRegistry struct {
-	mu         sync.RWMutex
-	validators map[string]Validator
-	byType     map[MechanismType][]string
-}
-
-// NewValidatorRegistry creates a new validator registry.
-func NewValidatorRegistry() *ValidatorRegistry {
-	return &ValidatorRegistry{
-		validators: make(map[string]Validator),
-		byType:     make(map[MechanismType][]string),
-	}
-}
-
-// Register adds a validator to the registry, returning an error if the ID is already taken.
-func (r *ValidatorRegistry) Register(v Validator, types ...MechanismType) error {
-	if v == nil {
-		return fmt.Errorf("cloud-auth: cannot register a nil validator")
-	}
-	id := v.ID()
-	if id == "" {
-		return fmt.Errorf("cloud-auth: validator has no ID")
-	}
-
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	if _, exists := r.validators[id]; exists {
-		return fmt.Errorf("cloud-auth: validator already registered: %s", id)
-	}
-	r.validators[id] = v
-	for _, t := range types {
-		r.byType[t] = append(r.byType[t], id)
-	}
-	return nil
-}
-
-// Get retrieves a validator by ID.
-func (r *ValidatorRegistry) Get(id string) (Validator, bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	v, ok := r.validators[id]
-	return v, ok
-}
-
-// GetForType returns validators applicable to a mechanism type.
-func (r *ValidatorRegistry) GetForType(t MechanismType) []Validator {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	ids := r.byType[t]
-	validators := make([]Validator, 0, len(ids))
-	for _, id := range ids {
-		if v, ok := r.validators[id]; ok {
-			validators = append(validators, v)
-		}
-	}
-	return validators
-}
-
-// DefaultValidators is the global validator registry.
-var DefaultValidators = NewValidatorRegistry()
 
 // TrustCondition is one condition a trust policy places on a claim, with the operator that evaluates it.
 type TrustCondition struct {
@@ -96,20 +23,6 @@ type TrustCondition struct {
 	Claim string
 	// Value is the pattern or literal the operator compares against.
 	Value string
-}
-
-// IsPattern reports whether Value contains wildcard characters.
-func (c TrustCondition) IsPattern() bool {
-	return strings.ContainsAny(c.Value, "*?")
-}
-
-// HonoursWildcards reports whether Operator actually expands a wildcard.
-func (c TrustCondition) HonoursWildcards() bool {
-	op := c.Operator
-	if i := strings.LastIndex(op, ":"); i >= 0 {
-		op = op[i+1:] // strip a ForAllValues:/ForAnyValue: qualifier
-	}
-	return strings.HasSuffix(op, "Like") || strings.HasSuffix(op, "LikeIfExists")
 }
 
 // TrustPolicy is the live, provider-neutral trust configuration of a mechanism: who is trusted to assume it, for which audience, and scoped to which subjects.
@@ -126,29 +39,6 @@ type TrustPolicy struct {
 	Raw string
 }
 
-// SubjectConditions returns the conditions constraining the `sub` claim.
-func (p *TrustPolicy) SubjectConditions() []TrustCondition {
-	return p.conditionsFor("sub")
-}
-
-// AudienceConditions returns the conditions constraining `aud` or `oaud`.
-func (p *TrustPolicy) AudienceConditions() []TrustCondition {
-	return append(p.conditionsFor("aud"), p.conditionsFor("oaud")...)
-}
-
-func (p *TrustPolicy) conditionsFor(claim string) []TrustCondition {
-	if p == nil {
-		return nil
-	}
-	var out []TrustCondition
-	for _, c := range p.Conditions {
-		if c.Claim == claim {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
 // TrustPolicySource supplies the live trust policy for a mechanism.
 type TrustPolicySource interface {
 	TrustPolicy(ctx context.Context, ref MechanismRef) (*TrustPolicy, error)
@@ -162,25 +52,8 @@ type TrustPolicyMatchValidator struct {
 	source           TrustPolicySource
 }
 
-// TrustPolicyOption configures a TrustPolicyMatchValidator.
-type TrustPolicyOption func(*TrustPolicyMatchValidator)
-
-// WithTrustPolicySource supplies the live policy to compare against.
-func WithTrustPolicySource(s TrustPolicySource) TrustPolicyOption {
-	return func(v *TrustPolicyMatchValidator) { v.source = s }
-}
-
-// NewTrustPolicyMatchValidator creates a new trust policy validator.
-func NewTrustPolicyMatchValidator(issuer, audience, subject string, opts ...TrustPolicyOption) *TrustPolicyMatchValidator {
-	v := &TrustPolicyMatchValidator{
-		expectedIssuer:   issuer,
-		expectedAudience: audience,
-		expectedSubject:  subject,
-	}
-	for _, o := range opts {
-		o(v)
-	}
-	return v
+func NewTrustPolicyMatchValidator(issuer, audience, subject string, source TrustPolicySource) *TrustPolicyMatchValidator {
+	return &TrustPolicyMatchValidator{expectedIssuer: issuer, expectedAudience: audience, expectedSubject: subject, source: source}
 }
 
 // wildcardMatch reports whether s matches an IAM StringLike pattern, in which `*` matches any run of characters and `?` any single one.
@@ -231,21 +104,25 @@ func caseOnlyHint(actual, expected string) string {
 	return ""
 }
 
+// firstCaseOnlyHint is caseOnlyHint for the first of values that earns one.
+func firstCaseOnlyHint(values []string, expected string) string {
+	for _, v := range values {
+		if h := caseOnlyHint(v, expected); h != "" {
+			return h
+		}
+	}
+	return ""
+}
+
 // isUnscoped reports whether a subject pattern admits essentially anything.
 func isUnscoped(pattern string) bool {
-	trimmed := strings.TrimSpace(pattern)
-	switch trimmed {
-	case "", "*", "**", "?*", "*:*":
-		return true
-	}
-	// A pattern whose every segment is a wildcard pins nothing either: "*:*:*" and "repo:*" differ, and only the first is unscoped.
-	segments := strings.Split(trimmed, ":")
-	for _, seg := range segments {
+	// A pattern whose every segment is a wildcard (or empty) pins nothing: "", "*", "?*" and "*:*:*" are unscoped, "repo:*" is not.
+	for seg := range strings.SplitSeq(strings.TrimSpace(pattern), ":") {
 		if strings.Trim(seg, "*?") != "" {
 			return false
 		}
 	}
-	return len(segments) > 0
+	return true
 }
 
 // unexpectedGrants reports audiences and subjects the live policy admits that the recorded intent never asked for.
@@ -264,10 +141,8 @@ func (v *TrustPolicyMatchValidator) unexpectedGrants(live *TrustPolicy) []string
 
 	if v.expectedSubject != "" {
 		for _, s := range live.Subjects {
-			// A live subject is expected if it is the configured one, if the configured pattern covers it, or if it is a pattern that covers the configured subject — the last case being an operator who authored a wildcard while setup recorded a concrete example of it.
-			if s == v.expectedSubject ||
-				wildcardMatch(v.expectedSubject, s) ||
-				wildcardMatch(s, v.expectedSubject) {
+			// A live subject is expected if it is the configured one or the configured pattern covers it. Setup records the subject it wrote, so a live pattern that merely covers it was put there afterwards: "repo:org/repo:*" over a pinned ref admits every ref and event, pull_request from a fork included. A wildcard that is intended belongs in the recorded subject.
+			if s == v.expectedSubject || wildcardMatch(v.expectedSubject, s) {
 				continue
 			}
 			problems = append(problems, fmt.Sprintf(
@@ -279,14 +154,8 @@ func (v *TrustPolicyMatchValidator) unexpectedGrants(live *TrustPolicy) []string
 	return problems
 }
 
-func (v *TrustPolicyMatchValidator) ID() string {
-	return "trust_policy_match"
-}
-
-func (v *TrustPolicyMatchValidator) Name() string {
-	return "Trust Policy Match"
-}
-
+func (v *TrustPolicyMatchValidator) ID() string   { return "trust_policy_match" }
+func (v *TrustPolicyMatchValidator) Name() string { return "Trust Policy Match" }
 func (v *TrustPolicyMatchValidator) Description() string {
 	return "Checks if the trust policy matches expected issuer, audience, and subject"
 }
@@ -301,29 +170,20 @@ func (v *TrustPolicyMatchValidator) Validate(ctx context.Context, ref MechanismR
 
 	// No source means no live policy to compare against. Skipped, never Passed.
 	if v.source == nil {
-		check.Status = CheckStatusSkipped
-		check.Message = "trust policy was NOT verified"
-		check.Remediation = "This provider does not supply a TrustPolicySource. Manually confirm " +
-			"the target trust policy pins issuer, audience and subject to the values in Evidence — " +
-			"an unpinned trust is a confused-deputy risk."
-		check.Duration = time.Since(start)
-		return check
+		return check.done(start, CheckStatusSkipped, "trust policy was NOT verified",
+			"This provider does not supply a TrustPolicySource. Manually confirm "+
+				"the target trust policy pins issuer, audience and subject to the values in Evidence — "+
+				"an unpinned trust is a confused-deputy risk.")
 	}
 
 	live, err := v.source.TrustPolicy(ctx, ref)
 	if err != nil {
-		check.Status = CheckStatusFailed
-		check.Message = fmt.Sprintf("could not read the live trust policy: %v", err)
-		check.Remediation = "Ensure the caller can read the target identity's trust policy."
-		check.Duration = time.Since(start)
-		return check
+		return check.done(start, CheckStatusFailed, fmt.Sprintf("could not read the live trust policy: %v", err),
+			"Ensure the caller can read the target identity's trust policy.")
 	}
 	if live == nil {
-		check.Status = CheckStatusFailed
-		check.Message = "no trust policy found on the target identity"
-		check.Remediation = "The mechanism may have been deleted or was never created."
-		check.Duration = time.Since(start)
-		return check
+		return check.done(start, CheckStatusFailed, "no trust policy found on the target identity",
+			"The mechanism may have been deleted or was never created.")
 	}
 
 	check.Evidence["actual_issuer"] = live.Issuer
@@ -335,34 +195,16 @@ func (v *TrustPolicyMatchValidator) Validate(ctx context.Context, ref MechanismR
 
 	var problems []string
 
-	// Issuer: exact.
 	if v.expectedIssuer != "" && live.Issuer != v.expectedIssuer {
 		problems = append(problems, fmt.Sprintf(
 			"issuer mismatch%s: policy trusts %q, expected %q",
 			caseOnlyHint(live.Issuer, v.expectedIssuer), live.Issuer, v.expectedIssuer))
 	}
 
-	// Audience: exact membership.
-	if v.expectedAudience != "" {
-		found := false
-		for _, a := range live.Audiences {
-			if a == v.expectedAudience {
-				found = true
-				break
-			}
-		}
-		if !found {
-			hint := ""
-			for _, a := range live.Audiences {
-				if h := caseOnlyHint(a, v.expectedAudience); h != "" {
-					hint = h
-					break
-				}
-			}
-			problems = append(problems, fmt.Sprintf(
-				"audience %q is not accepted%s (policy accepts %v)",
-				v.expectedAudience, hint, live.Audiences))
-		}
+	if v.expectedAudience != "" && !slices.Contains(live.Audiences, v.expectedAudience) {
+		problems = append(problems, fmt.Sprintf(
+			"audience %q is not accepted%s (policy accepts %v)",
+			v.expectedAudience, firstCaseOnlyHint(live.Audiences, v.expectedAudience), live.Audiences))
 	}
 
 	// Absence is the loudest finding, and the one a membership test cannot see.
@@ -379,42 +221,22 @@ func (v *TrustPolicyMatchValidator) Validate(ctx context.Context, ref MechanismR
 					"(confused-deputy risk)", s))
 		}
 	}
-	if v.expectedSubject != "" && len(problems) == 0 {
-		admitted := false
-		for _, s := range live.Subjects {
-			if wildcardMatch(s, v.expectedSubject) {
-				admitted = true
-				break
-			}
-		}
-		if !admitted {
-			hint := ""
-			for _, s := range live.Subjects {
-				if h := caseOnlyHint(s, v.expectedSubject); h != "" {
-					hint = h
-					break
-				}
-			}
-			problems = append(problems, fmt.Sprintf(
-				"subject %q is not admitted by the policy%s (policy allows %v)",
-				v.expectedSubject, hint, live.Subjects))
-		}
+	if v.expectedSubject != "" && len(problems) == 0 &&
+		!slices.ContainsFunc(live.Subjects, func(s string) bool { return wildcardMatch(s, v.expectedSubject) }) {
+		problems = append(problems, fmt.Sprintf(
+			"subject %q is not admitted by the policy%s (policy allows %v)",
+			v.expectedSubject, firstCaseOnlyHint(live.Subjects, v.expectedSubject), live.Subjects))
 	}
 
 	// Everything above asks "is what we expected still there?".
 	problems = append(problems, v.unexpectedGrants(live)...)
 
 	if len(problems) > 0 {
-		check.Status = CheckStatusFailed
-		check.Message = strings.Join(problems, "; ")
-		check.Remediation = "Update the target trust policy so it pins the expected issuer, " +
-			"audience and subject, then re-run validate."
-	} else {
-		check.Status = CheckStatusPassed
-		check.Message = "trust policy pins the expected issuer, audience and subject"
+		return check.done(start, CheckStatusFailed, strings.Join(problems, "; "),
+			"Update the target trust policy so it pins the expected issuer, "+
+				"audience and subject, then re-run validate.")
 	}
-	check.Duration = time.Since(start)
-	return check
+	return check.done(start, CheckStatusPassed, "trust policy pins the expected issuer, audience and subject", "")
 }
 
 // GrantedPolicySource lists the policies actually attached to a mechanism's target identity.
@@ -428,31 +250,12 @@ type PermissionsValidator struct {
 	source              GrantedPolicySource
 }
 
-// PermissionsOption configures a PermissionsValidator.
-type PermissionsOption func(*PermissionsValidator)
-
-// WithGrantedPolicySource supplies the live attachment list to compare against.
-func WithGrantedPolicySource(s GrantedPolicySource) PermissionsOption {
-	return func(v *PermissionsValidator) { v.source = s }
+func NewPermissionsValidator(permissions []string, source GrantedPolicySource) *PermissionsValidator {
+	return &PermissionsValidator{requiredPermissions: permissions, source: source}
 }
 
-// NewPermissionsValidator creates a new permissions validator.
-func NewPermissionsValidator(permissions []string, opts ...PermissionsOption) *PermissionsValidator {
-	v := &PermissionsValidator{requiredPermissions: permissions}
-	for _, o := range opts {
-		o(v)
-	}
-	return v
-}
-
-func (v *PermissionsValidator) ID() string {
-	return "permissions_check"
-}
-
-func (v *PermissionsValidator) Name() string {
-	return "Permissions Check"
-}
-
+func (v *PermissionsValidator) ID() string   { return "permissions_check" }
+func (v *PermissionsValidator) Name() string { return "Permissions Check" }
 func (v *PermissionsValidator) Description() string {
 	return "Checks if required permissions are present on the identity"
 }
@@ -464,48 +267,33 @@ func (v *PermissionsValidator) Validate(ctx context.Context, ref MechanismRef) V
 	check.Evidence["required_permissions"] = v.requiredPermissions
 
 	if v.source == nil {
-		check.Status = CheckStatusSkipped
-		check.Message = "permissions were NOT verified"
-		check.Remediation = "This provider does not supply a GrantedPolicySource. Manually confirm " +
-			"the target identity grants the permissions listed in Evidence, and no more."
-		check.Duration = time.Since(start)
-		return check
+		return check.done(start, CheckStatusSkipped, "permissions were NOT verified",
+			"This provider does not supply a GrantedPolicySource. Manually confirm "+
+				"the target identity grants the permissions listed in Evidence, and no more.")
 	}
 
 	granted, err := v.source.GrantedPolicies(ctx, ref)
 	if err != nil {
-		check.Status = CheckStatusFailed
-		check.Message = fmt.Sprintf("could not list attached policies: %v", err)
-		check.Remediation = "Ensure the caller can list the target identity's policies."
-		check.Duration = time.Since(start)
-		return check
+		return check.done(start, CheckStatusFailed, fmt.Sprintf("could not list attached policies: %v", err),
+			"Ensure the caller can list the target identity's policies.")
 	}
 	check.Evidence["granted_policies"] = granted
 
-	have := make(map[string]struct{}, len(granted))
-	for _, g := range granted {
-		have[g] = struct{}{}
-	}
 	var missing []string
 	for _, want := range v.requiredPermissions {
-		if _, ok := have[want]; !ok {
+		if !slices.Contains(granted, want) {
 			missing = append(missing, want)
 		}
 	}
 
 	if len(missing) > 0 {
 		check.Evidence["missing_policies"] = missing
-		check.Status = CheckStatusFailed
-		check.Message = fmt.Sprintf("%d expected policy/policies not attached: %s",
-			len(missing), strings.Join(missing, ", "))
-		check.Remediation = "Attach the missing policies to the target identity, or update the " +
-			"spec if they are no longer required."
-	} else {
-		check.Status = CheckStatusPassed
-		check.Message = fmt.Sprintf("all %d expected policy/policies are attached", len(v.requiredPermissions))
+		return check.done(start, CheckStatusFailed, fmt.Sprintf("%d expected policy/policies not attached: %s",
+			len(missing), strings.Join(missing, ", ")),
+			"Attach the missing policies to the target identity, or update the "+
+				"spec if they are no longer required.")
 	}
-	check.Duration = time.Since(start)
-	return check
+	return check.done(start, CheckStatusPassed, fmt.Sprintf("all %d expected policy/policies are attached", len(v.requiredPermissions)), "")
 }
 
 // NewCheck starts a check carrying the validator's own identity, which every implementation was otherwise copying field by field.
@@ -519,7 +307,18 @@ func NewCheck(v Validator, sev Severity) ValidationCheck {
 	}
 }
 
-// RunValidation executes a set of validators and returns a report.
+// outcome finishes a check without timing it.
+func (c ValidationCheck) outcome(status CheckStatus, message, remediation string) ValidationCheck {
+	c.Status, c.Message, c.Remediation = status, message, remediation
+	return c
+}
+
+// done finishes a check with its outcome and how long it took.
+func (c ValidationCheck) done(start time.Time, status CheckStatus, message, remediation string) ValidationCheck {
+	c.Status, c.Message, c.Remediation, c.Duration = status, message, remediation, time.Since(start)
+	return c
+}
+
 func RunValidation(ctx context.Context, ref MechanismRef, validators []Validator) *ValidationReport {
 	report := &ValidationReport{
 		Ref:         ref,
@@ -539,25 +338,11 @@ func RunValidation(ctx context.Context, ref MechanismRef, validators []Validator
 				Message:     fmt.Sprintf("not run: %v", err),
 				Remediation: "Re-run validation with a longer timeout.",
 			})
-			report.Summary.SkippedChecks++
-			report.Summary.TotalChecks++
 			continue
 		}
-
-		check := v.Validate(ctx, ref)
-		report.Checks = append(report.Checks, check)
-
-		switch check.Status {
-		case CheckStatusPassed:
-			report.Summary.PassedChecks++
-		case CheckStatusFailed:
-			report.Summary.FailedChecks++
-		case CheckStatusSkipped, CheckStatusUnknown:
-			report.Summary.SkippedChecks++
-		}
-		report.Summary.TotalChecks++
+		report.Checks = append(report.Checks, v.Validate(ctx, ref))
 	}
 
-	report.Summary.IsValid = report.IsValid()
+	report.Summary = summarize(report.Checks)
 	return report
 }

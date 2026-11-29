@@ -2,22 +2,9 @@ package core
 
 import (
 	"context"
+	"errors"
+	"fmt"
 )
-
-// Mechanism represents a cross-cloud authentication configuration instance.
-type Mechanism interface {
-	// Type returns the mechanism type identifier.
-	Type() MechanismType
-
-	// Spec returns the specification used to create this mechanism.
-	Spec() MechanismSpec
-
-	// Ref returns a stable reference to this mechanism instance.
-	Ref() MechanismRef
-
-	// Validate checks if the mechanism is correctly configured.
-	Validate(ctx context.Context, opts ValidateOptions) (*ValidationReport, error)
-}
 
 // MechanismSpec is the base interface for all mechanism specifications.
 type MechanismSpec interface {
@@ -34,40 +21,11 @@ type MechanismSpec interface {
 	TargetProvider() Cloud
 }
 
-// MechanismManager provides lifecycle operations for mechanisms.
-type MechanismManager interface {
-	// Setup creates or updates a mechanism based on the provided specification.
-	Setup(ctx context.Context, spec MechanismSpec, opts SetupOptions) (*Outputs, error)
-
-	// Validate checks if a mechanism is correctly configured and functional.
-	Validate(ctx context.Context, ref MechanismRef, opts ValidateOptions) (*ValidationReport, error)
-
-	// Delete removes a mechanism and its associated resources.
-	Delete(ctx context.Context, ref MechanismRef, opts DeleteOptions) error
-
-	// Get retrieves a mechanism by its reference.
-	Get(ctx context.Context, ref MechanismRef) (Mechanism, error)
-
-	// List returns all mechanisms matching the given filter.
-	List(ctx context.Context, filter ListFilter) ([]MechanismRef, error)
-}
-
-// ListFilter specifies criteria for listing mechanisms.
 type ListFilter struct {
-	// Type filters by mechanism type.
-	Type MechanismType
-
-	// Provider filters by cloud provider.
+	Type     MechanismType
 	Provider Cloud
-
-	// Tags filters by tag key-value pairs.
-	Tags map[string]string
-
-	// Limit is the maximum number of results to return.
-	Limit int
-
-	// Offset is the starting index for pagination.
-	Offset int
+	Limit    int
+	Offset   int
 }
 
 // Provider is the base interface for cloud provider implementations.
@@ -77,9 +35,6 @@ type Provider interface {
 
 	// Capabilities returns the features supported by this provider.
 	Capabilities() []Capability
-
-	// HasCapability checks if the provider supports a specific capability.
-	HasCapability(cap Capability) bool
 }
 
 // LifecycleProvider extends Provider with mechanism lifecycle operations.
@@ -95,3 +50,44 @@ type LifecycleProvider interface {
 	// Delete removes mechanism resources.
 	Delete(ctx context.Context, ref MechanismRef, opts DeleteOptions) error
 }
+
+// SourceProvider detects the local runtime and mints a proof of identity.
+type SourceProvider interface {
+	// Detect resolves the runtime with no credential input.
+	Detect(ctx context.Context) (*Runtime, error)
+
+	// Mint returns an audience-pinned proof of the detected identity.
+	Mint(ctx context.Context, audience string) (*SourceToken, error)
+}
+
+// Runtime describes the detected execution environment.
+type Runtime struct {
+	Cloud       Cloud
+	SubRuntime  string // "ec2", "ecs", "eks-irsa", "eks-pod-identity", "gke", "aks-workload-identity", "vm", ...
+	Federatable bool   // false => cannot mint a portable token; Mint will error
+	Issuer      string // resolved without any credential input
+	Subject     string
+}
+
+// Exchanger trades a source proof for native target credentials by calling the target cloud's STS.
+type Exchanger interface {
+	Exchange(ctx context.Context, tok *SourceToken, target Target) (*Credentials, error)
+}
+
+var (
+	// ErrNotThisRuntime means a SourceProvider is not running in its cloud.
+	ErrNotThisRuntime = errors.New("cloud-auth: not running in this runtime")
+
+	// ErrRuntimeNotConfigured means a SourceProvider recognised its platform but the platform is not set up to federate — a GitHub Actions job without `permissions: id-token: write` is the archetype.
+	ErrRuntimeNotConfigured = fmt.Errorf("%w: recognised, but not configured to federate",
+		ErrNotThisRuntime)
+
+	// ErrNonFederatableSource means the source refuses to mint a proof for this request: the runtime has no portable token, or the audience asked for would turn the proof into a credential for a real service (an Azure managed identity asked for a Microsoft resource).
+	ErrNonFederatableSource = errors.New("cloud-auth: source runtime cannot produce a federatable token")
+
+	// ErrNoFirstClassPath means the source proof kind is not natively accepted by the target (e.g. AWS SigV4 -> Azure, which accepts only RS256 OIDC).
+	ErrNoFirstClassPath = errors.New("cloud-auth: no first-class keyless path for this source→target pair")
+
+	// ErrTrustMissing means the target STS rejected the proof because no trust is established (or it is misconfigured).
+	ErrTrustMissing = errors.New("cloud-auth: target trust missing or misconfigured")
+)

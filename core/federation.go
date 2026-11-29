@@ -18,7 +18,6 @@ const (
 	Anthropic Cloud = "anthropic"
 	// OpenAI is the OpenAI API platform.
 	OpenAI     Cloud = "openai"
-	Vault      Cloud = "vault"
 	Okta       Cloud = "okta"
 	GitHubOIDC Cloud = "github_oidc"
 	Kubernetes Cloud = "kubernetes"
@@ -29,7 +28,7 @@ var federationTargets = map[Cloud]bool{AWS: true, GCP: true, Azure: true, Anthro
 
 // trustPeers are the additional providers the control plane can establish trust WITH.
 var trustPeers = map[Cloud]bool{
-	Vault: true, Okta: true, GitHubOIDC: true, Kubernetes: true,
+	Okta: true, GitHubOIDC: true, Kubernetes: true,
 }
 
 // ParseCloud parses a case-insensitive identifier for any declared Cloud.
@@ -39,7 +38,7 @@ func ParseCloud(s string) (Cloud, error) {
 		return c, nil
 	}
 	return "", fmt.Errorf("cloud-auth: unknown cloud %q (want aws, gcp, azure, anthropic, openai, "+
-		"vault, okta, github_oidc, or kubernetes)", s)
+		"okta, github_oidc, or kubernetes)", s)
 }
 
 // sourceClouds are the clouds a workload can authenticate AS.
@@ -158,10 +157,8 @@ func (SystemClock) Now() time.Time { return time.Now() }
 // FakeClock is a manually-advanced Clock for tests.
 type FakeClock struct{ t time.Time }
 
-// NewFakeClock returns a FakeClock fixed at t.
 func NewFakeClock(t time.Time) *FakeClock { return &FakeClock{t: t} }
 
 func (f *FakeClock) Now() time.Time { return f.t }
 
-// Advance moves the fake clock forward by d.
 func (f *FakeClock) Advance(d time.Duration) { f.t = f.t.Add(d) }

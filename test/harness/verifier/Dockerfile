@@ -13,7 +13,8 @@ WORKDIR /src
 
 # Dependencies first so a source-only change reuses the module cache layer.
 COPY go.mod go.sum ./
-RUN go mod download
+COPY test/harness/go.mod test/harness/go.sum test/harness/
+RUN go mod download && go mod download -C test/harness
 
 COPY . .
 
@@ -22,7 +23,7 @@ COPY . .
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w" -o /out/verifier ./test/harness/verifier
+    go build -C test/harness -trimpath -ldflags="-s -w" -o /out/verifier ./verifier
 
 # distroless/static carries ca-certificates (needed for every STS endpoint) and
 # nothing else — no shell, no package manager.

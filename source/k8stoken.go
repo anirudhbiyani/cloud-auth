@@ -2,22 +2,27 @@ package source
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/rest"
+
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
 	"github.com/anirudhbiyani/cloud-auth/internal/jwt"
-	"github.com/anirudhbiyani/cloud-auth/internal/k8stoken"
 )
 
-// k8sTokenMinter is the subset of *k8stoken.Client used by the source providers.
+// k8sTokenMinter mints a service-account token for an audience; *tokenRequestClient in production.
 type k8sTokenMinter interface {
 	Mint(ctx context.Context, audience string) (string, error)
 }
@@ -34,104 +39,107 @@ func oidcToken(value string, claims jwt.Claims, audience string) *core.SourceTok
 	}
 }
 
-// mintDynamicAudienceToken attempts to mint a fresh projected service-account token bound to the requested audience via the Kubernetes TokenRequest API.
-func mintDynamicAudienceToken(
-	ctx context.Context,
-	injected k8sTokenMinter,
-	getenv func(string) string,
-	readFile func(string) ([]byte, error),
-	claims jwt.Claims,
-	audience string,
-) (string, bool, error) {
-	minter := injected
+// mintProjected returns the projected service-account token at path when it already carries audience; otherwise it mints a fresh one bound to audience via the Kubernetes TokenRequest API, and fails closed when that is unavailable. what names the token in errors and notBound is the full format (audiences, audience) of the fail-closed one.
+func mintProjected(ctx context.Context, prefix, what, path string, minter k8sTokenMinter, getenv func(string) string, readFile func(string) ([]byte, error), audience, notBound string) (*core.SourceToken, error) {
+	raw, err := readFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s: reading projected %s: %w", prefix, what, err)
+	}
+	// A token written by hand or by a sidecar may end in a newline, which is not part of the JWT.
+	onDisk := strings.TrimSpace(string(raw))
+	claims, err := jwt.ParseUnverified(onDisk)
+	if err != nil {
+		return nil, fmt.Errorf("%s: parsing projected %s: %w", prefix, what, err)
+	}
+	// Fast path: the on-disk projected token already carries the requested aud.
+	if claims.HasAudience(audience) {
+		return oidcToken(onDisk, claims, audience), nil
+	}
+	// The projected token's aud is fixed by the pod's projected volume (or the AKS Workload Identity webhook), so re-mint.
 	if minter == nil {
 		c, ok := inClusterClient(getenv, readFile, claims)
 		if !ok {
-			return "", false, nil
+			// Not in-cluster (or TokenRequest unavailable): fail closed with guidance.
+			return nil, fmt.Errorf(notBound, claims.Audiences, audience)
 		}
+		// Built for this call from the volume as it is now, so a rotated token or CA is never stale; its connection is not kept.
+		defer c.httpClient.CloseIdleConnections()
 		minter = c
 	}
-
 	token, err := minter.Mint(ctx, audience)
 	if err != nil {
-		return "", true, fmt.Errorf("minting projected token via Kubernetes TokenRequest: %w", err)
+		return nil, fmt.Errorf("%s: minting projected token via Kubernetes TokenRequest: %w", prefix, err)
 	}
 	// The freshly-minted token must actually carry the requested audience.
 	minted, err := jwt.ParseUnverified(token)
 	if err != nil {
-		return "", true, fmt.Errorf("parsing TokenRequest-minted token: %w", err)
+		return nil, fmt.Errorf("%s: parsing TokenRequest-minted token: %w", prefix, err)
 	}
 	if !minted.HasAudience(audience) {
-		return "", true, fmt.Errorf(
-			"TokenRequest-minted token audience %v does not include the requested audience %q",
-			minted.Audiences, audience)
+		return nil, fmt.Errorf("%s: TokenRequest-minted token audience %v does not include the requested audience %q",
+			prefix, minted.Audiences, audience)
 	}
-	return token, true, nil
+	return oidcToken(token, minted, audience), nil
 }
 
-// inClusterClient builds a k8stoken client from the mounted service-account volume and the in-cluster API server env vars.
-func inClusterClient(
-	getenv func(string) string,
-	readFile func(string) ([]byte, error),
-	claims jwt.Claims,
-) (*k8stoken.Client, bool) {
+// inClusterClient builds a TokenRequest client from the mounted service-account volume and the in-cluster API server env vars.
+func inClusterClient(getenv func(string) string, readFile func(string) ([]byte, error), claims jwt.Claims) (*tokenRequestClient, bool) {
+	cfg, ok := inClusterConfig(getenv, readFile)
+	if !ok {
+		return nil, false
+	}
+	ns, sa, ok := namespaceAndServiceAccount(readFile, claims.Subject)
+	if !ok {
+		return nil, false
+	}
+	c, err := newTokenRequestClient(cfg, ns, sa)
+	if err != nil {
+		return nil, false
+	}
+	return c, true
+}
+
+// inClusterConfig is rest.InClusterConfig read through the provider's own getenv and readFile, so a test can supply the host and the volume: the API server address from the environment, the pod's token as the bearer credential, and the cluster CA as the only trust root.
+func inClusterConfig(getenv func(string) string, readFile func(string) ([]byte, error)) (*rest.Config, bool) {
 	host := getenv("KUBERNETES_SERVICE_HOST")
 	port := getenv("KUBERNETES_SERVICE_PORT")
 	if host == "" || port == "" {
 		return nil, false
 	}
-	bearer, err := readFile(k8stoken.TokenFile)
+	bearer, err := readFile(k8sTokenFile)
 	if err != nil {
 		return nil, false
 	}
-	ns, sa, ok := namespaceAndServiceAccount(getenv, readFile, claims)
-	if !ok {
-		return nil, false
-	}
-
-	// Build an HTTP client trusting the in-cluster CA.
-	httpClient, err := inClusterHTTPClient(readFile)
+	ca, err := readFile(k8sCACertFile)
 	if err != nil {
 		return nil, false
 	}
-
-	baseURL := "https://" + net.JoinHostPort(host, port)
-	return k8stoken.New(
-		k8stoken.WithBaseURL(baseURL),
-		k8stoken.WithHTTPClient(httpClient),
-		k8stoken.WithBearerToken(strings.TrimSpace(string(bearer))),
-		k8stoken.WithServiceAccount(ns, sa),
-	), true
+	return &rest.Config{
+		Host:            "https://" + net.JoinHostPort(host, port),
+		BearerToken:     strings.TrimSpace(string(bearer)),
+		TLSClientConfig: rest.TLSClientConfig{CAData: ca},
+	}, true
 }
 
-// namespaceAndServiceAccount resolves the pod's namespace and service-account name.
-func namespaceAndServiceAccount(
-	getenv func(string) string,
-	readFile func(string) ([]byte, error),
-	claims jwt.Claims,
-) (ns, sa string, ok bool) {
-	const prefix = "system:serviceaccount:"
-	if strings.HasPrefix(claims.Subject, prefix) {
-		rest := strings.TrimPrefix(claims.Subject, prefix)
-		if i := strings.IndexByte(rest, ':'); i > 0 && i < len(rest)-1 {
-			ns, sa = rest[:i], rest[i+1:]
-			// The subject comes from a JWT read at an env-supplied path and both halves are interpolated into an API-server URL.
-			if !isDNSLabel(ns) || !isDNSLabel(sa) {
-				return "", "", false
-			}
-			return ns, sa, true
-		}
-		// sub had the prefix but no SA component; fall through to try the file.
+// namespaceAndServiceAccount resolves the pod's namespace and service-account name from the token's sub (system:serviceaccount:<ns>:<sa>), taking the namespace from the mounted file when sub carries only a name.
+func namespaceAndServiceAccount(readFile func(string) ([]byte, error), subject string) (ns, sa string, ok bool) {
+	name, ok := strings.CutPrefix(subject, "system:serviceaccount:")
+	if !ok {
+		return "", "", false
 	}
-	// Fall back to the mounted namespace file for ns; sub (post-prefix) for sa.
-	if b, err := readFile(k8stoken.NamespaceFile); err == nil {
-		fileNS := strings.TrimSpace(string(b))
-		saName := strings.TrimPrefix(claims.Subject, prefix)
-		if isDNSLabel(fileNS) && isDNSLabel(saName) && saName != claims.Subject {
-			return fileNS, saName, true
+	ns, sa, found := strings.Cut(name, ":")
+	if !found {
+		b, err := readFile(k8sNamespaceFile)
+		if err != nil {
+			return "", "", false
 		}
+		ns, sa = strings.TrimSpace(string(b)), name
 	}
-	return "", "", false
+	// The subject comes from a JWT read at an env-supplied path and both halves name the API-server resource the request is sent to.
+	if !isDNSLabel(ns) || !isDNSLabel(sa) {
+		return "", "", false
+	}
+	return ns, sa, true
 }
 
 // dnsLabel matches a Kubernetes namespace or service-account name.
@@ -139,43 +147,87 @@ var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
 func isDNSLabel(s string) bool { return dnsLabel.MatchString(s) }
 
-// inClusterClientOnce caches the derived client.
-var (
-	inClusterClientOnce sync.Once
-	inClusterHTTP       *http.Client
-	inClusterHTTPErr    error
+// In-cluster service-account volume.
+const (
+	k8sTokenFile     = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	k8sCACertFile    = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+	k8sNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 )
 
-func inClusterHTTPClient(readFile func(string) ([]byte, error)) (*http.Client, error) {
-	inClusterClientOnce.Do(func() {
-		ca, err := readFile(k8stoken.CACertFile)
-		if err != nil {
-			inClusterHTTPErr = fmt.Errorf("reading in-cluster CA: %w", err)
-			return
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(ca) {
-			inClusterHTTPErr = fmt.Errorf("in-cluster CA at %s is not valid PEM", k8stoken.CACertFile)
-			return
-		}
-		transport := &http.Transport{
-			// No proxy: the API server is reached in-cluster.
-			Proxy:               nil,
-			TLSClientConfig:     &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
-			MaxIdleConns:        4,
-			IdleConnTimeout:     30 * time.Second,
-			TLSHandshakeTimeout: 5 * time.Second,
-			ForceAttemptHTTP2:   true,
-		}
-		inClusterHTTP = &http.Client{
-			Timeout:   5 * time.Second,
-			Transport: transport,
-			// The API server has no reason to redirect a TokenRequest, and the request carries the pod's own bearer token.
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return fmt.Errorf("kubernetes API server attempted a redirect; refusing to " +
-					"forward the pod's service-account token")
-			},
-		}
+const (
+	// tokenRequestTimeout bounds one request, and one Mint including any Retry-After the API server asks client-go to honour.
+	tokenRequestTimeout = 5 * time.Second
+	// tokenRequestMaxBody caps what is read of an API server response.
+	tokenRequestMaxBody = 1 << 20
+	// tokenRequestExpiry is the lifetime asked for, in seconds; the API server may shorten it.
+	tokenRequestExpiry = 3600
+)
+
+// tokenRequestClient mints a projected service-account OIDC token carrying a caller-chosen audience via the Kubernetes TokenRequest API, through client-go.
+type tokenRequestClient struct {
+	core                   corev1client.CoreV1Interface
+	httpClient             *http.Client
+	namespace, serviceAcct string
+}
+
+// newTokenRequestClient builds the client-go client for cfg. client-go verifies the API server against cfg's CA at TLS 1.2 or later and attaches the bearer token; set here is what it leaves open: no proxy, a timeout, no redirects, and a cap on the response body.
+func newTokenRequestClient(cfg *rest.Config, namespace, serviceAcct string) (*tokenRequestClient, error) {
+	cfg = rest.CopyConfig(cfg)
+	cfg.Timeout = tokenRequestTimeout
+	// No proxy: the API server is reached in-cluster.
+	cfg.Proxy = func(*http.Request) (*url.URL, error) { return nil, nil }
+	cfg.WarningHandler = rest.NoWarnings{}
+	// JSON on the wire, as before client-go: its typed clients otherwise default to protobuf.
+	cfg.ContentType, cfg.AcceptContentTypes = "application/json", "application/json"
+	cfg.Wrap(func(rt http.RoundTripper) http.RoundTripper {
+		return httpx.LimitResponseBody(rt, tokenRequestMaxBody)
 	})
-	return inClusterHTTP, inClusterHTTPErr
+	httpClient, err := rest.HTTPClientFor(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("k8stoken: building API server client: %w", err)
+	}
+	// The API server has no reason to redirect a TokenRequest, and client-go's transport would attach the pod's bearer token to the request that follows one.
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return fmt.Errorf("kubernetes API server attempted a redirect; refusing to " +
+			"forward the pod's service-account token")
+	}
+	coreV1, err := corev1client.NewForConfigAndClient(cfg, httpClient)
+	if err != nil {
+		return nil, fmt.Errorf("k8stoken: building API server client: %w", err)
+	}
+	return &tokenRequestClient{core: coreV1, httpClient: httpClient, namespace: namespace, serviceAcct: serviceAcct}, nil
+}
+
+// Mint requests a fresh projected service-account token bound to audience.
+func (c *tokenRequestClient) Mint(ctx context.Context, audience string) (string, error) {
+	if c.core == nil || c.namespace == "" || c.serviceAcct == "" {
+		return "", fmt.Errorf("k8stoken: not configured for TokenRequest (API server client, namespace, and service account are required)")
+	}
+	ctx, cancel := context.WithTimeout(ctx, tokenRequestTimeout)
+	defer cancel()
+
+	expiry := int64(tokenRequestExpiry)
+	// client-go refuses a namespace or name that is not a single URL path segment, on top of the DNS-label check in namespaceAndServiceAccount: both derive from a JWT nobody verified.
+	out, err := c.core.ServiceAccounts(c.namespace).CreateToken(ctx, c.serviceAcct, &authenticationv1.TokenRequest{
+		Spec: authenticationv1.TokenRequestSpec{Audiences: []string{audience}, ExpirationSeconds: &expiry},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		var status apierrors.APIStatus
+		if errors.As(err, &status) {
+			if status.Status().Code == http.StatusForbidden {
+				// Nothing grants a service account the right to request tokens for itself by default.
+				return "", fmt.Errorf("k8stoken: TokenRequest returned status %d: %w. The pod's service account needs RBAC "+
+					"permission to create serviceaccounts/token for itself (a Role with verb create on resource "+
+					"serviceaccounts/token, resourceNames [%s], bound to it in namespace %s); or mount a projected "+
+					"serviceAccountToken volume that already carries this audience",
+					status.Status().Code, err, c.serviceAcct, c.namespace)
+			}
+			return "", fmt.Errorf("k8stoken: TokenRequest returned status %d: %w", status.Status().Code, err)
+		}
+		return "", fmt.Errorf("k8stoken: calling TokenRequest API: %w", err)
+	}
+	if out.Status.Token == "" {
+		return "", fmt.Errorf("k8stoken: TokenRequest response contained no token")
+	}
+	return out.Status.Token, nil
 }

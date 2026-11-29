@@ -2,7 +2,10 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -42,6 +45,11 @@ type Target struct {
 	ClientID                  string `yaml:"client_id"`
 	Scope                     string `yaml:"scope"`
 	SessionName               string `yaml:"session_name"`
+	FederationRule            string `yaml:"federation_rule"`
+	Organization              string `yaml:"organization"`
+	Workspace                 string `yaml:"workspace"`
+	ServiceAccountID          string `yaml:"service_account_id"`
+	IdentityProvider          string `yaml:"identity_provider"`
 }
 
 // Load reads, applies environment overrides, and validates a config file.
@@ -57,8 +65,11 @@ func LoadWithEnv(path string, getenv func(string) string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config: reading %s: %w", path, err)
 	}
+	// Unknown keys are errors: a misspelled `source:` or `impersonate_service_account:` would otherwise be dropped silently, lifting a restriction or changing which identity comes back.
 	var c Config
-	if err := yaml.Unmarshal(raw, &c); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("config: parsing %s: %w", path, err)
 	}
 	c.applyEnv(getenv)
@@ -141,33 +152,44 @@ func (c *Config) Target(name string) (core.Target, error) {
 	return core.NoTarget{}, fmt.Errorf("config: no target named %q", name)
 }
 
-// resolve builds the concrete per-cloud target.
-func (t Target) resolve(cloud core.Cloud) (core.Target, error) {
-	var out core.Target
+// Build returns the concrete per-cloud target from t's fields, without validating it.
+func (t Target) Build(cloud core.Cloud) (core.Target, error) {
 	switch cloud {
 	case core.AWS:
-		out = core.AWSTarget{
-			RoleARN:       t.Role,
-			TokenAudience: t.Audience,
-			SessionName:   t.SessionName,
-		}
+		return core.AWSTarget{RoleARN: t.Role, TokenAudience: t.Audience, SessionName: t.SessionName}, nil
 	case core.GCP:
-		out = core.GCPTarget{
+		return core.GCPTarget{
 			WorkloadIdentityPool:      t.WorkloadIdentityPool,
 			ImpersonateServiceAccount: t.ImpersonateServiceAccount,
 			TokenAudience:             t.Audience,
-		}
+		}, nil
 	case core.Azure:
-		out = core.AzureTarget{
-			Tenant:        t.Tenant,
-			ClientID:      t.ClientID,
-			TokenAudience: t.Audience,
-			Scope:         t.Scope,
-		}
+		return core.AzureTarget{Tenant: t.Tenant, ClientID: t.ClientID, TokenAudience: t.Audience, Scope: t.Scope}, nil
+	case core.Anthropic:
+		return core.AnthropicTarget{
+			FederationRuleID: t.FederationRule,
+			OrganizationID:   t.Organization,
+			ServiceAccountID: t.ServiceAccountID,
+			WorkspaceID:      t.Workspace,
+			TokenAudience:    t.Audience,
+		}, nil
+	case core.OpenAI:
+		return core.OpenAITarget{
+			IdentityProviderID: t.IdentityProvider,
+			ServiceAccountID:   t.ServiceAccountID,
+			TokenAudience:      t.Audience,
+		}, nil
 	default:
 		return core.NoTarget{}, fmt.Errorf("unsupported target cloud %q", cloud)
 	}
+}
 
+// resolve builds and validates the concrete per-cloud target.
+func (t Target) resolve(cloud core.Cloud) (core.Target, error) {
+	out, err := t.Build(cloud)
+	if err != nil {
+		return core.NoTarget{}, err
+	}
 	// Reject fields that belong to another cloud rather than ignoring them: a tenant on an AWS target means the operator has the wrong block, and silently dropping it is how a target ends up pointing somewhere unintended.
 	if err := t.rejectForeignFields(cloud); err != nil {
 		return core.NoTarget{}, err
@@ -193,10 +215,18 @@ func (t Target) rejectForeignFields(cloud core.Cloud) error {
 		{"tenant", t.Tenant, core.Azure},
 		{"client_id", t.ClientID, core.Azure},
 		{"scope", t.Scope, core.Azure},
+		{"federation_rule", t.FederationRule, core.Anthropic},
+		{"organization", t.Organization, core.Anthropic},
+		{"workspace", t.Workspace, core.Anthropic},
+		{"identity_provider", t.IdentityProvider, core.OpenAI},
 	} {
+		// service_account_id is shared by Anthropic and OpenAI, so it is checked below.
 		if f.value != "" && f.owner != cloud {
 			return fmt.Errorf("%q is a %s setting but this target's cloud is %s", f.name, f.owner, cloud)
 		}
+	}
+	if t.ServiceAccountID != "" && cloud != core.Anthropic && cloud != core.OpenAI {
+		return fmt.Errorf("%q is an anthropic or openai setting but this target's cloud is %s", "service_account_id", cloud)
 	}
 	return nil
 }

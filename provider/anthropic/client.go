@@ -2,30 +2,32 @@
 package anthropic
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"time"
 
+	sdk "github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/packages/pagination"
+	"github.com/anthropics/anthropic-sdk-go/packages/param"
+
 	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
+	"github.com/anirudhbiyani/cloud-auth/internal/redact"
 )
 
 // DefaultBaseURL is the Admin API host.
 const DefaultBaseURL = "https://api.anthropic.com"
 
-// Client is a thin Admin API client: the federation endpoints are five resource shapes and one pagination scheme, which does not justify an SDK dependency.
+// Client calls the Admin API's federation endpoints through the Anthropic SDK. The resource types it returns are the SDK's.
 type Client struct {
 	baseURL string
 	token   string
 	http    *http.Client
 }
 
-// ClientOption configures a Client.
 type ClientOption func(*Client)
 
 // WithBaseURL overrides the API host. For tests.
@@ -34,8 +36,14 @@ func WithBaseURL(u string) ClientOption { return func(c *Client) { c.baseURL = u
 // WithToken sets the org:admin OAuth bearer token. Defaults to $ANTHROPIC_AUTH_TOKEN.
 func WithToken(t string) ClientOption { return func(c *Client) { c.token = t } }
 
-// WithHTTPClient overrides the HTTP client.
-func WithHTTPClient(h *http.Client) ClientOption { return func(c *Client) { c.http = h } }
+func WithHTTPClient(h *http.Client) ClientOption {
+	return func(c *Client) {
+		// nil keeps the default client rather than arming a panic for the first request.
+		if h != nil {
+			c.http = h
+		}
+	}
+}
 
 // NewClient builds a client; the token comes from ANTHROPIC_AUTH_TOKEN unless given.
 func NewClient(opts ...ClientOption) *Client {
@@ -46,53 +54,37 @@ func NewClient(opts ...ClientOption) *Client {
 	return c
 }
 
-// HasToken reports whether a bearer token is configured.
 func (c *Client) HasToken() bool { return c.token != "" }
 
-// ServiceAccount is the non-human identity a federated token acts as.
-type ServiceAccount struct {
-	ID               string  `json:"id"`
-	Name             string  `json:"name"`
-	OrganizationRole string  `json:"organization_role"`
-	ArchivedAt       *string `json:"archived_at,omitempty"`
+// options configures an SDK service. The services are built directly rather than through sdk.NewClient, which would also read ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL and the profile on disk; the federation endpoints take only the OAuth bearer token. One attempt per call, as before: the SDK's own retries are off.
+func (c *Client) options() []option.RequestOption {
+	return []option.RequestOption{
+		option.WithBaseURL(c.baseURL),
+		option.WithHTTPClient(httpx.LimitResponses(c.http, maxResponseBody)),
+		option.WithAuthToken(c.token),
+		option.WithMaxRetries(0),
+	}
 }
 
-// Issuer is a registered OIDC provider.
-type Issuer struct {
-	ID         string         `json:"id"`
-	Name       string         `json:"name"`
-	IssuerURL  string         `json:"issuer_url"`
-	JWKS       map[string]any `json:"jwks,omitempty"`
-	ArchivedAt *string        `json:"archived_at,omitempty"`
+func (c *Client) serviceAccounts() sdk.OrganizationServiceAccountService {
+	return sdk.NewOrganizationServiceAccountService(c.options()...)
 }
 
-// RuleMatch is what a token must satisfy; every populated field ANDs.
-type RuleMatch struct {
-	SubjectPrefix string            `json:"subject_prefix,omitempty"`
-	Audience      string            `json:"audience,omitempty"`
-	Claims        map[string]string `json:"claims,omitempty"`
-	Condition     string            `json:"condition,omitempty"`
+func (c *Client) issuers() sdk.OrganizationFederationIssuerService {
+	return sdk.NewOrganizationFederationIssuerService(c.options()...)
 }
 
-// RuleTarget is the identity a matching token acts as.
-type RuleTarget struct {
-	Type             string `json:"type"`
-	ServiceAccountID string `json:"service_account_id"`
+func (c *Client) rules() sdk.OrganizationFederationRuleService {
+	return sdk.NewOrganizationFederationRuleService(c.options()...)
 }
 
-// Rule binds an issuer to a service account.
-type Rule struct {
-	ID                     string     `json:"id,omitempty"`
-	Name                   string     `json:"name"`
-	IssuerID               string     `json:"issuer_id"`
-	Match                  RuleMatch  `json:"match"`
-	Target                 RuleTarget `json:"target"`
-	WorkspaceID            string     `json:"workspace_id,omitempty"`
-	AppliesToAllWorkspaces bool       `json:"applies_to_all_workspaces,omitempty"`
-	OAuthScope             string     `json:"oauth_scope,omitempty"`
-	TokenLifetimeSeconds   int        `json:"token_lifetime_seconds,omitempty"`
-	ArchivedAt             *string    `json:"archived_at,omitempty"`
-}
+const (
+	// maxResponseBody caps how much of a response is read: a misdirected endpoint should not be able to stream into memory.
+	maxResponseBody = 1 << 20
+	// maxPages bounds a listing, so a server that always names a next page cannot hold a caller forever.
+	maxPages = 1000
+	pageSize = 100
+)
 
 // APIError is a non-2xx Admin API response.
 type APIError struct {
@@ -104,140 +96,129 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("anthropic admin api: HTTP %d: %s", e.Status, e.Body)
 }
 
-func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
-	var body io.Reader
-	if in != nil {
-		b, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		body = bytes.NewReader(b)
+// wrap turns an SDK error into this package's. The SDK's own text for a non-2xx is the request line and the whole response body.
+func wrap(op string, err error) error {
+	if err == nil {
+		return nil
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
-	if err != nil {
-		return err
+	var ae *sdk.Error
+	if errors.As(err, &ae) {
+		// The body ends up in logs and terminals: capped, and scrubbed of anything token-shaped the API may echo back.
+		return &APIError{Status: ae.StatusCode, Body: redact.Body(ae.RawJSON(), 512)}
 	}
-	req.Header.Set("authorization", "Bearer "+c.token)
-	req.Header.Set("anthropic-version", "2023-06-01")
-	req.Header.Set("accept", "application/json")
-	if in != nil {
-		req.Header.Set("content-type", "application/json")
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("anthropic admin api: %s %s: %w", method, path, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return &APIError{Status: resp.StatusCode, Body: string(raw)}
-	}
-	if out != nil && len(raw) > 0 {
-		return json.Unmarshal(raw, out)
-	}
-	return nil
+	return fmt.Errorf("anthropic admin api: %s: %w", op, err)
 }
 
-// list walks every page of a collection endpoint.
-func list[T any](ctx context.Context, c *Client, path string, query url.Values) ([]T, error) {
+// collect walks every page of a listing, starting from the first.
+func collect[T any](what string, page *pagination.PageCursor[T], err error) ([]T, error) {
 	var all []T
-	page := ""
-	for {
-		q := url.Values{}
-		for k, v := range query {
-			q[k] = v
+	for n := 1; ; n++ {
+		if err != nil {
+			return nil, wrap("listing "+what, err)
 		}
-		q.Set("limit", "100")
-		if page != "" {
-			q.Set("page", page)
-		}
-		var out struct {
-			Data     []T    `json:"data"`
-			NextPage string `json:"next_page"`
-		}
-		if err := c.do(ctx, http.MethodGet, path+"?"+q.Encode(), nil, &out); err != nil {
-			return nil, err
-		}
-		all = append(all, out.Data...)
-		if out.NextPage == "" {
+		if page == nil {
 			return all, nil
 		}
-		page = out.NextPage
+		all = append(all, page.Data...)
+		if page.NextPage != "" && n >= maxPages {
+			return nil, fmt.Errorf("anthropic: listing %s did not end after %d pages", what, maxPages)
+		}
+		page, err = page.GetNextPage()
 	}
 }
 
 // ListServiceAccounts returns the live service accounts.
-func (c *Client) ListServiceAccounts(ctx context.Context) ([]ServiceAccount, error) {
-	return list[ServiceAccount](ctx, c, "/v1/organizations/service_accounts", nil)
+func (c *Client) ListServiceAccounts(ctx context.Context) ([]sdk.ServiceAccount, error) {
+	svc := c.serviceAccounts()
+	page, err := svc.List(ctx, sdk.OrganizationServiceAccountListParams{Limit: sdk.Int(pageSize)})
+	return collect("service accounts", page, err)
 }
 
 // CreateServiceAccount creates a developer-role service account.
-func (c *Client) CreateServiceAccount(ctx context.Context, name string) (*ServiceAccount, error) {
-	var out ServiceAccount
-	err := c.do(ctx, http.MethodPost, "/v1/organizations/service_accounts", map[string]string{"name": name, "organization_role": "developer"}, &out)
-	return &out, err
+func (c *Client) CreateServiceAccount(ctx context.Context, name string) (*sdk.ServiceAccount, error) {
+	svc := c.serviceAccounts()
+	out, err := svc.New(ctx, sdk.OrganizationServiceAccountNewParams{
+		Name:             name,
+		OrganizationRole: sdk.OrganizationServiceAccountNewParamsOrganizationRoleDeveloper,
+	})
+	return out, wrap("creating service account", err)
 }
 
-// GetServiceAccount reads one service account.
-func (c *Client) GetServiceAccount(ctx context.Context, id string) (*ServiceAccount, error) {
-	var out ServiceAccount
-	err := c.do(ctx, http.MethodGet, "/v1/organizations/service_accounts/"+url.PathEscape(id), nil, &out)
-	return &out, err
+func (c *Client) GetServiceAccount(ctx context.Context, id string) (*sdk.ServiceAccount, error) {
+	svc := c.serviceAccounts()
+	out, err := svc.Get(ctx, id)
+	return out, wrap("reading service account", err)
 }
 
 // ArchiveServiceAccount soft-deletes; idempotent, 400 while a live rule targets it.
 func (c *Client) ArchiveServiceAccount(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodPost, "/v1/organizations/service_accounts/"+url.PathEscape(id)+"/archive", nil, nil)
+	svc := c.serviceAccounts()
+	_, err := svc.Archive(ctx, id)
+	return wrap("archiving service account", err)
 }
 
 // ListIssuers returns the live issuers.
-func (c *Client) ListIssuers(ctx context.Context) ([]Issuer, error) {
-	return list[Issuer](ctx, c, "/v1/organizations/federation_issuers", nil)
+func (c *Client) ListIssuers(ctx context.Context) ([]sdk.FederationIssuer, error) {
+	svc := c.issuers()
+	page, err := svc.List(ctx, sdk.OrganizationFederationIssuerListParams{Limit: sdk.Int(pageSize)})
+	return collect("federation issuers", page, err)
 }
 
-// CreateIssuer registers an issuer; jwks is the discriminated union ({"type":"discovery"} or explicit_url).
-func (c *Client) CreateIssuer(ctx context.Context, name, issuerURL string, jwks map[string]any) (*Issuer, error) {
-	var out Issuer
-	err := c.do(ctx, http.MethodPost, "/v1/organizations/federation_issuers", map[string]any{"name": name, "issuer_url": issuerURL, "jwks": jwks}, &out)
-	return &out, err
+// CreateIssuer registers an issuer whose keys come from its OIDC discovery document, or from jwksURL when that is set.
+func (c *Client) CreateIssuer(ctx context.Context, name, issuerURL, jwksURL string) (*sdk.FederationIssuer, error) {
+	jwks := sdk.OrganizationFederationIssuerNewParamsJWKSUnion{OfDiscovery: &sdk.JWKSDiscoveryParam{}}
+	if jwksURL != "" {
+		jwks = sdk.OrganizationFederationIssuerNewParamsJWKSUnion{OfExplicitURL: &sdk.JWKSExplicitURLParam{URL: jwksURL}}
+	}
+	svc := c.issuers()
+	out, err := svc.New(ctx, sdk.OrganizationFederationIssuerNewParams{Name: name, IssuerURL: issuerURL, JWKS: jwks})
+	return out, wrap("creating federation issuer", err)
 }
 
-// GetIssuer reads one issuer.
-func (c *Client) GetIssuer(ctx context.Context, id string) (*Issuer, error) {
-	var out Issuer
-	err := c.do(ctx, http.MethodGet, "/v1/organizations/federation_issuers/"+url.PathEscape(id), nil, &out)
-	return &out, err
+func (c *Client) GetIssuer(ctx context.Context, id string) (*sdk.FederationIssuer, error) {
+	svc := c.issuers()
+	out, err := svc.Get(ctx, id)
+	return out, wrap("reading federation issuer", err)
 }
 
 // ArchiveIssuer soft-deletes; 400 while a live rule references it.
 func (c *Client) ArchiveIssuer(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodPost, "/v1/organizations/federation_issuers/"+url.PathEscape(id)+"/archive", nil, nil)
+	svc := c.issuers()
+	_, err := svc.Archive(ctx, id)
+	return wrap("archiving federation issuer", err)
 }
 
-// ListRules returns the live rules, optionally for one issuer.
-func (c *Client) ListRules(ctx context.Context, issuerID string) ([]Rule, error) {
-	q := url.Values{}
-	if issuerID != "" {
-		q.Set("issuer_id", issuerID)
-	}
-	return list[Rule](ctx, c, "/v1/organizations/federation_rules", q)
+// ListRules returns the live rules.
+func (c *Client) ListRules(ctx context.Context) ([]sdk.FederationRule, error) {
+	svc := c.rules()
+	page, err := svc.List(ctx, sdk.OrganizationFederationRuleListParams{Limit: sdk.Int(pageSize)})
+	return collect("federation rules", page, err)
 }
 
-// CreateRule creates a federation rule.
-func (c *Client) CreateRule(ctx context.Context, r Rule) (*Rule, error) {
-	var out Rule
-	err := c.do(ctx, http.MethodPost, "/v1/organizations/federation_rules", r, &out)
-	return &out, err
+func (c *Client) CreateRule(ctx context.Context, r sdk.OrganizationFederationRuleNewParams) (*sdk.FederationRule, error) {
+	svc := c.rules()
+	out, err := svc.New(ctx, r)
+	return out, wrap("creating federation rule", err)
 }
 
-// GetRule reads one rule.
-func (c *Client) GetRule(ctx context.Context, id string) (*Rule, error) {
-	var out Rule
-	err := c.do(ctx, http.MethodGet, "/v1/organizations/federation_rules/"+url.PathEscape(id), nil, &out)
-	return &out, err
+func (c *Client) GetRule(ctx context.Context, id string) (*sdk.FederationRule, error) {
+	svc := c.rules()
+	out, err := svc.Get(ctx, id)
+	return out, wrap("reading federation rule", err)
 }
 
 // ArchiveRule soft-deletes a rule; idempotent.
 func (c *Client) ArchiveRule(ctx context.Context, id string) error {
-	return c.do(ctx, http.MethodPost, "/v1/organizations/federation_rules/"+url.PathEscape(id)+"/archive", nil, nil)
+	svc := c.rules()
+	_, err := svc.Archive(ctx, id)
+	return wrap("archiving federation rule", err)
+}
+
+// optional is the SDK's "omit when empty" for a request field.
+func optional[T comparable](v T) param.Opt[T] {
+	var zero T
+	if v == zero {
+		return param.Opt[T]{}
+	}
+	return param.NewOpt(v)
 }

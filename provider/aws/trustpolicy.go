@@ -19,13 +19,11 @@ var (
 
 // iamPolicyDoc mirrors an IAM policy document.
 type iamPolicyDoc struct {
-	Version   string `json:"Version"`
 	Statement []struct {
 		Effect    string `json:"Effect"`
 		Principal struct {
 			Federated json.RawMessage `json:"Federated"`
 		} `json:"Principal"`
-		Action    json.RawMessage                       `json:"Action"`
 		Condition map[string]map[string]json.RawMessage `json:"Condition"`
 	} `json:"Statement"`
 }
@@ -107,9 +105,12 @@ func (p *Provider) TrustPolicy(ctx context.Context, ref core.MechanismRef) (*cor
 		if st.Effect != "" && !strings.EqualFold(st.Effect, "Allow") {
 			continue
 		}
-		if fed := stringOrSlice(st.Principal.Federated); len(fed) > 0 && tp.Issuer == "" {
+		fed := stringOrSlice(st.Principal.Federated)
+		if len(fed) > 0 && tp.Issuer == "" {
 			tp.Issuer = issuerFromFederatedPrincipal(fed[0])
 		}
+		// Each statement grants on its own. One that pins no subject admits every subject, whatever a sibling statement pins.
+		pinsSubject := false
 		// Condition keys are "<provider>:aud" / ":sub" / ":oaud", across any operator (StringEquals, StringLike, ForAllValues:StringEquals, ...).
 		for operator, kv := range st.Condition {
 			for key, raw := range kv {
@@ -120,26 +121,26 @@ func (p *Provider) TrustPolicy(ctx context.Context, ref core.MechanismRef) (*cor
 				values := stringOrSlice(raw)
 				switch claim {
 				// ":oaud" carries the real audience for Google, where ":aud" is mapped to the azp claim — collect both.
-				case "aud", "oaud":
-					for _, v := range values {
-						tp.Conditions = append(tp.Conditions,
-							core.TrustCondition{Operator: operator, Claim: claim, Value: v})
-						if !seenAud[v] {
-							seenAud[v] = true
-							tp.Audiences = append(tp.Audiences, v)
-						}
+				case "aud", "oaud", "sub":
+					seen, granted := seenAud, &tp.Audiences
+					if claim == "sub" {
+						seen, granted = seenSub, &tp.Subjects
 					}
-				case "sub":
 					for _, v := range values {
 						tp.Conditions = append(tp.Conditions,
 							core.TrustCondition{Operator: operator, Claim: claim, Value: v})
-						if !seenSub[v] {
-							seenSub[v] = true
-							tp.Subjects = append(tp.Subjects, v)
+						// StringNotEquals/StringNotLike name who is kept OUT; the value is not a grant.
+						if negatedOperator(operator) {
+							continue
+						}
+						pinsSubject = pinsSubject || claim == "sub"
+						if !seen[v] {
+							seen[v] = true
+							*granted = append(*granted, v)
 						}
 					}
 				default:
-					// sts:RoleAuthorizedByIdp is not a claim on the token — it is a question STS answers about one — but it has to be retained, or --explain cannot see that the policy demands something the token may not carry.
+					// sts:RoleAuthorizedByIdp is not a claim on the token — it is a question STS answers about one — but it has to be retained, or a reader of the parsed policy cannot see that it demands something the token may not carry.
 					if key == core.IdPAuthorizedRoleConditionKey {
 						for _, v := range values {
 							tp.Conditions = append(tp.Conditions, core.TrustCondition{
@@ -149,6 +150,10 @@ func (p *Provider) TrustPolicy(ctx context.Context, ref core.MechanismRef) (*cor
 					}
 				}
 			}
+		}
+		if len(fed) > 0 && !pinsSubject && !seenSub["*"] {
+			seenSub["*"] = true
+			tp.Subjects = append(tp.Subjects, "*")
 		}
 	}
 	// Deterministic order: the operator map above iterates randomly, and a diff that reorders itself between runs is unreadable.
@@ -191,10 +196,18 @@ func (p *Provider) GrantedPolicies(ctx context.Context, ref core.MechanismRef) (
 	return out, nil
 }
 
-// urlDecodeIfNeeded percent-decodes an IAM policy document when the API returned it URL-encoded (the raw IAM API does; some SDK paths pre-decode).
+// urlDecodeIfNeeded percent-decodes an IAM policy document when it arrives URL-encoded, as the raw IAM API returns it. This package's own IAM client has already decoded it, and a document that is already JSON is left alone: decoding it again would rewrite any literal "%xx" or "+" inside a condition value.
 func urlDecodeIfNeeded(doc string) (string, error) {
-	if !strings.Contains(doc, "%") {
+	if strings.HasPrefix(strings.TrimSpace(doc), "{") {
 		return doc, nil
 	}
 	return url.QueryUnescape(doc)
+}
+
+// negatedOperator reports whether an IAM condition operator excludes its values rather than admitting them (StringNotEquals, ForAnyValue:StringNotLike, …).
+func negatedOperator(operator string) bool {
+	if i := strings.LastIndex(operator, ":"); i >= 0 {
+		operator = operator[i+1:]
+	}
+	return strings.Contains(operator, "Not")
 }

@@ -10,73 +10,40 @@ type ErrorCategory string
 
 const (
 	// ErrCategoryAuth indicates an authentication or authorization failure.
-	ErrCategoryAuth ErrorCategory = "auth"
-	// ErrCategoryPermission indicates insufficient permissions.
+	ErrCategoryAuth       ErrorCategory = "auth"
 	ErrCategoryPermission ErrorCategory = "permission"
-	// ErrCategoryNetwork indicates a network-related failure.
-	ErrCategoryNetwork ErrorCategory = "network"
-	// ErrCategoryValidation indicates invalid input or configuration.
+	ErrCategoryNetwork    ErrorCategory = "network"
 	ErrCategoryValidation ErrorCategory = "validation"
-	// ErrCategoryNotFound indicates a resource was not found.
-	ErrCategoryNotFound ErrorCategory = "not_found"
-	// ErrCategoryConflict indicates a resource conflict (already exists).
-	ErrCategoryConflict ErrorCategory = "conflict"
-	// ErrCategoryRateLimit indicates rate limiting.
-	ErrCategoryRateLimit ErrorCategory = "rate_limit"
-	// ErrCategoryInternal indicates an internal error.
-	ErrCategoryInternal ErrorCategory = "internal"
-	// ErrCategoryTimeout indicates an operation timed out.
-	ErrCategoryTimeout ErrorCategory = "timeout"
+	ErrCategoryNotFound   ErrorCategory = "not_found"
+	ErrCategoryRateLimit  ErrorCategory = "rate_limit"
+	ErrCategoryInternal   ErrorCategory = "internal"
+	ErrCategoryTimeout    ErrorCategory = "timeout"
 )
 
 // CloudAuthError is a structured error with category and context.
 type CloudAuthError struct {
-	// Category classifies the error type.
-	Category ErrorCategory
-
-	// Message is a human-readable error message.
-	Message string
-
-	// Provider is the cloud provider where the error occurred.
-	Provider Cloud
-
-	// Operation is the operation that failed.
-	Operation string
-
-	// ResourceType is the type of resource involved.
-	ResourceType string
-
-	// ResourceID is the ID of the resource involved.
-	ResourceID string
-
-	// Cause is the underlying error.
-	Cause error
-
-	// Retryable indicates whether the operation can be retried.
+	Category  ErrorCategory
+	Message   string
+	Provider  Cloud
+	Cause     error
 	Retryable bool
-
-	// Details contains additional error context.
-	Details map[string]interface{}
+	Details   map[string]interface{}
 }
 
-// Error implements the error interface.
 func (e *CloudAuthError) Error() string {
 	msg := fmt.Sprintf("[%s] %s", e.Category, e.Message)
 	if e.Provider != "" {
 		msg = fmt.Sprintf("[%s:%s] %s", e.Provider, e.Category, e.Message)
 	}
-	if e.Cause != nil {
+	// Categorize uses the cause's own text as the message; printing both says everything twice.
+	if e.Cause != nil && e.Cause.Error() != e.Message {
 		msg = fmt.Sprintf("%s: %v", msg, e.Cause)
 	}
 	return msg
 }
 
-// Unwrap returns the underlying error.
-func (e *CloudAuthError) Unwrap() error {
-	return e.Cause
-}
+func (e *CloudAuthError) Unwrap() error { return e.Cause }
 
-// newError creates a new CloudAuthError.
 func newError(category ErrorCategory, message string) *CloudAuthError {
 	return &CloudAuthError{
 		Category: category,
@@ -85,93 +52,58 @@ func newError(category ErrorCategory, message string) *CloudAuthError {
 	}
 }
 
-// WithProvider sets the provider.
 func (e *CloudAuthError) WithProvider(p Cloud) *CloudAuthError {
 	e.Provider = p
 	return e
 }
 
-// WithOperation sets the operation.
-func (e *CloudAuthError) WithOperation(op string) *CloudAuthError {
-	e.Operation = op
-	return e
-}
-
-// WithResource sets the resource type and ID.
-func (e *CloudAuthError) WithResource(resourceType, resourceID string) *CloudAuthError {
-	e.ResourceType = resourceType
-	e.ResourceID = resourceID
-	return e
-}
-
-// WithCause sets the underlying error.
 func (e *CloudAuthError) WithCause(err error) *CloudAuthError {
 	e.Cause = err
 	return e
 }
 
-// WithRetryable marks the error as retryable.
-func (e *CloudAuthError) WithRetryable(retryable bool) *CloudAuthError {
-	e.Retryable = retryable
-	return e
-}
-
-// WithDetail adds a detail to the error.
 func (e *CloudAuthError) WithDetail(key string, value interface{}) *CloudAuthError {
+	if e.Details == nil {
+		e.Details = map[string]interface{}{}
+	}
 	e.Details[key] = value
 	return e
 }
 
-// Convenience constructors for common error types
-
-// ErrAuth creates an authentication error.
-func ErrAuth(message string) *CloudAuthError {
-	return newError(ErrCategoryAuth, message)
+// DetailsOf collects the Details of every CloudAuthError in err's chain, formatted as text. Where two errors set the same key, the outermost wins. Error() does not print details, so a caller that shows errors to a person prints these too.
+func DetailsOf(err error) map[string]string {
+	details := map[string]string{}
+	for err != nil {
+		var caErr *CloudAuthError
+		if !errors.As(err, &caErr) {
+			break
+		}
+		for k, v := range caErr.Details {
+			if _, seen := details[k]; !seen {
+				details[k] = fmt.Sprint(v)
+			}
+		}
+		err = caErr.Cause
+	}
+	return details
 }
 
-// ErrPermission creates a permission error.
-func ErrPermission(message string) *CloudAuthError {
-	return newError(ErrCategoryPermission, message)
-}
+func ErrPermission(message string) *CloudAuthError { return newError(ErrCategoryPermission, message) }
 
-// ErrNetwork creates a network error.
 func ErrNetwork(message string) *CloudAuthError {
-	return newError(ErrCategoryNetwork, message).WithRetryable(true)
+	e := newError(ErrCategoryNetwork, message)
+	e.Retryable = true
+	return e
 }
 
-// ErrValidation creates a validation error.
-func ErrValidation(message string) *CloudAuthError {
-	return newError(ErrCategoryValidation, message)
-}
+func ErrValidation(message string) *CloudAuthError { return newError(ErrCategoryValidation, message) }
 
-// ErrNotFound creates a not found error.
 func ErrNotFound(resourceType, resourceID string) *CloudAuthError {
-	return newError(ErrCategoryNotFound, fmt.Sprintf("%s not found: %s", resourceType, resourceID)).
-		WithResource(resourceType, resourceID)
+	return newError(ErrCategoryNotFound, fmt.Sprintf("%s not found: %s", resourceType, resourceID))
 }
 
-// ErrConflict creates a conflict error.
-func ErrConflict(resourceType, resourceID string) *CloudAuthError {
-	return newError(ErrCategoryConflict, fmt.Sprintf("%s already exists: %s", resourceType, resourceID)).
-		WithResource(resourceType, resourceID)
-}
+func ErrInternal(message string) *CloudAuthError { return newError(ErrCategoryInternal, message) }
 
-// ErrRateLimit creates a rate limit error.
-func ErrRateLimit(message string) *CloudAuthError {
-	return newError(ErrCategoryRateLimit, message).WithRetryable(true)
-}
-
-// ErrInternal creates an internal error.
-func ErrInternal(message string) *CloudAuthError {
-	return newError(ErrCategoryInternal, message)
-}
-
-// ErrTimeout creates a timeout error.
-func ErrTimeout(message string) *CloudAuthError {
-	return newError(ErrCategoryTimeout, message).WithRetryable(true)
-}
-
-// IsCategory checks if an error is of a specific category.
 func IsCategory(err error, category ErrorCategory) bool {
 	var caErr *CloudAuthError
 	if errors.As(err, &caErr) {
@@ -213,7 +145,6 @@ func CategoryOf(err error) ErrorCategory {
 	}
 }
 
-// IsRetryable checks if an error is retryable.
 func IsRetryable(err error) bool {
 	var caErr *CloudAuthError
 	if errors.As(err, &caErr) {
@@ -227,17 +158,13 @@ type RollbackError struct {
 	// OriginalError is the error that triggered rollback.
 	OriginalError error
 
-	// RollbackErrors are errors encountered during rollback.
 	RollbackErrors []error
 
-	// CleanedResources lists resources that were successfully cleaned up.
 	CleanedResources []string
 
-	// OrphanedResources lists resources that couldn't be cleaned up.
 	OrphanedResources []string
 }
 
-// Error implements the error interface.
 func (e *RollbackError) Error() string {
 	msg := fmt.Sprintf("rollback failed after: %v", e.OriginalError)
 	if len(e.OrphanedResources) > 0 {
@@ -246,7 +173,19 @@ func (e *RollbackError) Error() string {
 	return msg
 }
 
-// Unwrap returns the original error.
-func (e *RollbackError) Unwrap() error {
-	return e.OriginalError
+func (e *RollbackError) Unwrap() error { return e.OriginalError }
+
+// StateSaveError reports that Setup created the mechanism's resources but could not record them in the state store. Setup returns it together with the Outputs, which stay valid.
+type StateSaveError struct {
+	// Ref identifies what was created, for a retry of the save or a manual cleanup.
+	Ref MechanismRef
+	// Err is the state store's failure.
+	Err error
 }
+
+func (e *StateSaveError) Error() string {
+	return fmt.Sprintf("mechanism %s was created but could not be recorded in the state store "+
+		"(delete will refuse it as not-owned until it is): %v", e.Ref.ID, e.Err)
+}
+
+func (e *StateSaveError) Unwrap() error { return e.Err }

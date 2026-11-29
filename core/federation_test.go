@@ -1,6 +1,7 @@
 package core
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -89,5 +90,83 @@ func TestFakeClock(t *testing.T) {
 	fc.Advance(5 * time.Minute)
 	if !fc.Now().Equal(base.Add(5 * time.Minute)) {
 		t.Errorf("after Advance, Now() = %v, want %v", fc.Now(), base.Add(5*time.Minute))
+	}
+}
+
+// Credentials with an unknown expiry must count as expired.
+func TestCredentialsWithUnknownExpiryAreExpired(t *testing.T) {
+	c := Credentials{Cloud: AWS, AccessKeyID: "ASIA123"} // Expiry zero
+	now := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
+
+	if !c.Expired(now, 0) {
+		t.Error("zero Expiry must count as expired")
+	}
+	if !c.Expired(now.AddDate(-100, 0, 0), 5*time.Minute) {
+		t.Error("zero Expiry must count as expired regardless of the reference time")
+	}
+}
+
+func TestCredentialsExpiryBoundary(t *testing.T) {
+	now := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
+	c := Credentials{Cloud: AWS, Expiry: now.Add(time.Hour)}
+
+	if c.Expired(now, 0) {
+		t.Error("valid for another hour, must not be expired")
+	}
+	if !c.Expired(now, time.Hour) {
+		t.Error("a skew equal to the remaining life must count as expired")
+	}
+	if c.Expired(now, time.Hour-time.Nanosecond) {
+		t.Error("one nanosecond inside the window must not be expired")
+	}
+}
+
+// The opposite convention for SourceToken is deliberate, not an oversight: an AWSSigV4 proof has no exp claim, so failing closed on a zero Expiry would make every EC2 and ECS source permanently unusable.
+func TestSourceTokenWithUnknownExpiryIsNotExpired(t *testing.T) {
+	sigv4 := SourceToken{Kind: AWSSigV4, Value: `{"url":"..."}`}
+	if sigv4.Expired(time.Now(), 0) {
+		t.Error("a SigV4 proof carries no exp; it must not be treated as expired")
+	}
+
+	jwt := SourceToken{Kind: OIDC, Expiry: time.Now().Add(-time.Minute)}
+	if !jwt.Expired(time.Now(), 0) {
+		t.Error("an OIDC token past its exp must be expired")
+	}
+}
+
+// ParseCloud used to reject five of this package's own Cloud constants, because it conflated "a cloud we know" with "a cloud we can obtain credentials for".
+func TestParseCloudAcceptsEveryDeclaredCloud(t *testing.T) {
+	for _, in := range []string{
+		"aws", "gcp", "azure",
+		"okta", "github_oidc", "kubernetes",
+		"AWS", "  Azure  ",
+	} {
+		if _, err := ParseCloud(in); err != nil {
+			t.Errorf("ParseCloud(%q) = %v, want nil", in, err)
+		}
+	}
+	for _, in := range []string{"", "amazon", "gcloud", "aws2"} {
+		if got, err := ParseCloud(in); err == nil {
+			t.Errorf("ParseCloud(%q) = %q, want an error", in, got)
+		}
+	}
+}
+
+// A trust peer is a real cloud but not somewhere a workload can get credentials.
+func TestParseFederationTargetRejectsTrustPeers(t *testing.T) {
+	for _, in := range []string{"aws", "gcp", "azure"} {
+		if _, err := ParseFederationTarget(in); err != nil {
+			t.Errorf("ParseFederationTarget(%q) = %v, want nil", in, err)
+		}
+	}
+	for _, in := range []string{"okta", "github_oidc", "kubernetes"} {
+		_, err := ParseFederationTarget(in)
+		if err == nil {
+			t.Errorf("ParseFederationTarget(%q) should be refused", in)
+			continue
+		}
+		if !strings.Contains(err.Error(), "trust peer") {
+			t.Errorf("error for %q should explain why, got %v", in, err)
+		}
 	}
 }

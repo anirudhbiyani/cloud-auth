@@ -7,10 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
-	"sort"
 	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
 )
 
 // stateDocument is the stored shape.
@@ -46,13 +46,11 @@ type Store struct {
 	objects ObjectStore
 	// maxAttempts bounds the compare-and-swap retry loop.
 	maxAttempts int
-	// backoff is the base delay between attempts.
-	backoff time.Duration
-	// sleep is injectable so tests do not spend real time.
-	sleep func(context.Context, time.Duration) error
 }
 
-// Option configures a Store.
+// backoff is the base delay between attempts.
+const backoff = 5 * time.Millisecond
+
 type Option func(*Store)
 
 // WithMaxAttempts overrides the compare-and-swap retry budget.
@@ -60,55 +58,16 @@ func WithMaxAttempts(n int) Option {
 	return func(s *Store) { s.maxAttempts = n }
 }
 
-// WithBackoff overrides the base delay between compare-and-swap attempts.
-func WithBackoff(d time.Duration) Option {
-	return func(s *Store) { s.backoff = d }
-}
-
-// WithSleep overrides how the retry loop waits. For tests.
-func WithSleep(fn func(context.Context, time.Duration) error) Option {
-	return func(s *Store) { s.sleep = fn }
-}
-
-// New builds a StateStore over an ObjectStore.
 func New(objects ObjectStore, opts ...Option) *Store {
-	s := &Store{
-		objects:     objects,
-		maxAttempts: 8,
-		backoff:     5 * time.Millisecond,
-		sleep:       sleepCtx,
-	}
+	s := &Store{objects: objects, maxAttempts: 8}
 	for _, o := range opts {
 		o(s)
 	}
 	return s
 }
 
-// sleepCtx waits for d, or until ctx is done.
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return nil
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
-}
-
-// retryDelay returns how long to wait before the next attempt.
-func (s *Store) retryDelay(attempt int) time.Duration {
-	if s.backoff <= 0 {
-		return 0
-	}
-	shift := attempt
-	if shift > 6 {
-		shift = 6
-	}
-	window := s.backoff << shift
+func retryDelay(attempt int) time.Duration {
+	window := backoff << min(attempt, 6)
 	return time.Duration(rand.Int63n(int64(window) + 1)) // #nosec G404 -- load spreading, not a secret
 }
 
@@ -167,7 +126,7 @@ func (s *Store) mutate(ctx context.Context, fn func(*stateDocument) error) error
 			return fmt.Errorf("state: writing %s: %w", s.objects.Describe(), err)
 		}
 		lastErr = err
-		if err := s.sleep(ctx, s.retryDelay(attempt)); err != nil {
+		if err := httpx.Sleep(ctx, retryDelay(attempt)); err != nil {
 			return err
 		}
 	}
@@ -175,7 +134,6 @@ func (s *Store) mutate(ctx context.Context, fn func(*stateDocument) error) error
 		s.objects.Describe(), s.maxAttempts, lastErr)
 }
 
-// Save stores a mechanism reference.
 func (s *Store) Save(ctx context.Context, ref core.MechanismRef) error {
 	if ref.ID == "" {
 		return fmt.Errorf("state: cannot save a mechanism with no ID")
@@ -186,7 +144,6 @@ func (s *Store) Save(ctx context.Context, ref core.MechanismRef) error {
 	})
 }
 
-// Get retrieves a mechanism reference by ID.
 func (s *Store) Get(ctx context.Context, id string) (*core.MechanismRef, error) {
 	doc, _, err := s.read(ctx)
 	if err != nil {
@@ -199,38 +156,15 @@ func (s *Store) Get(ctx context.Context, id string) (*core.MechanismRef, error) 
 	return &ref, nil
 }
 
-// List returns stored mechanisms matching the filter.
 func (s *Store) List(ctx context.Context, filter core.ListFilter) ([]core.MechanismRef, error) {
 	doc, _, err := s.read(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	var refs []core.MechanismRef
-	for _, ref := range doc.Mechanisms {
-		if filter.Type != "" && ref.Type != filter.Type {
-			continue
-		}
-		if filter.Provider != "" && ref.Provider != filter.Provider {
-			continue
-		}
-		refs = append(refs, ref)
-	}
-	sort.Slice(refs, func(i, j int) bool { return refs[i].ID < refs[j].ID })
-
-	if filter.Offset > 0 {
-		if filter.Offset >= len(refs) {
-			return []core.MechanismRef{}, nil
-		}
-		refs = refs[filter.Offset:]
-	}
-	if filter.Limit > 0 && filter.Limit < len(refs) {
-		refs = refs[:filter.Limit]
-	}
-	return refs, nil
+	return filter.Apply(doc.Mechanisms), nil
 }
 
-// Delete removes a mechanism reference.
 func (s *Store) Delete(ctx context.Context, id string) error {
 	return s.mutate(ctx, func(doc *stateDocument) error {
 		if _, ok := doc.Mechanisms[id]; !ok {
@@ -241,31 +175,6 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	})
 }
 
-// Exists reports whether a mechanism is stored.
-func (s *Store) Exists(ctx context.Context, id string) (bool, error) {
-	doc, _, err := s.read(ctx)
-	if err != nil {
-		return false, err
-	}
-	_, ok := doc.Mechanisms[id]
-	return ok, nil
-}
-
-// UpdateOwnership updates whether cloud-auth owns a mechanism.
-func (s *Store) UpdateOwnership(ctx context.Context, id string, owned bool) error {
-	return s.mutate(ctx, func(doc *stateDocument) error {
-		ref, ok := doc.Mechanisms[id]
-		if !ok {
-			return core.ErrNotFound("mechanism", id)
-		}
-		ref.Owned = owned
-		doc.Mechanisms[id] = ref
-		return nil
-	})
-}
-
-// Describe names the backing location.
 func (s *Store) Describe() string { return s.objects.Describe() }
 
-// compile-time check.
 var _ core.StateStore = (*Store)(nil)

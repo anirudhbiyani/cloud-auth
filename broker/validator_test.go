@@ -48,7 +48,7 @@ func TestTokenTestFailsWhenTheTargetRefuses(t *testing.T) {
 		}),
 	)
 	check := NewTokenTestValidator(core.AWSTarget{RoleARN: "arn:aws:iam::123456789012:role/x"}, b).Validate(context.Background(), core.MechanismRef{})
-	if check.Status != core.CheckStatusFailed || !strings.Contains(check.Remediation, "doctor --explain") {
+	if check.Status != core.CheckStatusFailed || !strings.Contains(check.Remediation, "cloud-auth doctor") {
 		t.Fatalf("check = %+v", check)
 	}
 }

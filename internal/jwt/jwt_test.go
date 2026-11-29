@@ -183,10 +183,47 @@ func TestParseUnverifiedRejectsNonJSONPayload(t *testing.T) {
 			if err == nil {
 				t.Fatal("a payload that is not a JSON object was accepted")
 			}
-			if !strings.Contains(err.Error(), "unmarshaling claims") {
+			if !strings.Contains(err.Error(), "could not JSON decode claim") {
 				t.Errorf("error = %q, want it to distinguish a decode failure from a "+
 					"parse failure", err)
 			}
 		})
+	}
+}
+
+func TestFractionalExpIsAccepted(t *testing.T) {
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"s","exp":1900000000.5}`))
+	// The library decodes the header and the signature segment too, so both are well formed here.
+	c, err := ParseUnverified(base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`)) + "." + payload + ".c2ln")
+	if err != nil || c.Expiry.Unix() != 1900000000 {
+		t.Fatalf("claims = %+v, err = %v", c, err)
+	}
+}
+
+// Nothing is verified, so an algorithm the library has no verifier for, or none at all, does not stop the claims being read.
+func TestUnknownAlgorithmIsNotAnError(t *testing.T) {
+	enc := base64.RawURLEncoding.EncodeToString
+	payload := enc([]byte(`{"iss":"https://issuer.example.com","sub":"s","aud":"a"}`))
+	for _, header := range []string{`{"alg":"ES256K"}`, `{"typ":"JWT"}`} {
+		c, err := ParseUnverified(enc([]byte(header)) + "." + payload + ".c2ln")
+		if err != nil || c.Subject != "s" || !c.HasAudience("a") {
+			t.Errorf("header %s: claims = %+v, err = %v", header, c, err)
+		}
+	}
+}
+
+// null is absence for every claim, and a claim of the wrong type is a malformed token rather than an empty value.
+func TestNullClaimsAreAbsentAndWrongTypesAreRejected(t *testing.T) {
+	c, err := ParseUnverified(makeJWT(t, map[string]any{"iss": nil, "sub": nil, "aud": nil, "exp": nil}))
+	if err != nil {
+		t.Fatalf("ParseUnverified: %v", err)
+	}
+	if c.Issuer != "" || c.Subject != "" || len(c.Audiences) != 0 || !c.Expiry.IsZero() {
+		t.Errorf("null claims were read as values: %+v", c)
+	}
+	for _, payload := range []map[string]any{{"iss": 42}, {"sub": []string{"s"}}, {"exp": "tomorrow"}} {
+		if c, err := ParseUnverified(makeJWT(t, payload)); err == nil {
+			t.Errorf("payload %v was accepted: %+v", payload, c)
+		}
 	}
 }

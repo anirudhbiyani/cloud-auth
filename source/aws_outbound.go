@@ -1,6 +1,7 @@
 package source
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,7 +28,7 @@ const outboundTokenDuration = 15 * time.Minute
 // outboundSigningAlgorithm is the JWT signing algorithm requested from STS.
 const outboundSigningAlgorithm = "RS256"
 
-// AWSProof selects which proof of identity the AWS source mints on a runtime that has no OIDC token of its own (EC2, ECS, Lambda).
+// AWSProof selects which proof of identity the AWS source mints on a runtime that has no OIDC token of its own (EC2, ECS, Lambda, EKS Pod Identity).
 type AWSProof string
 
 const (
@@ -80,7 +81,7 @@ type webIdentityTokenAPI interface {
 	GetWebIdentityToken(context.Context, *sts.GetWebIdentityTokenInput, ...func(*sts.Options)) (*sts.GetWebIdentityTokenOutput, error)
 }
 
-// WithAWSProof selects which proof the source mints on EC2, ECS and Lambda.
+// WithAWSProof selects which proof the source mints on EC2, ECS, Lambda and EKS Pod Identity.
 func WithAWSProof(p AWSProof) AWSOption { return func(a *AWS) { a.proof = p } }
 
 // WithAWSWebIdentityTokenAPI injects the STS client used to vend the outbound OIDC JWT.
@@ -98,7 +99,9 @@ type outboundState struct {
 	err  error
 }
 
-// mintPrincipalProof mints a proof of the ambient IAM principal for a runtime that has no OIDC token of its own: EC2, ECS and Lambda.
+// mintPrincipalProof mints a proof of the ambient IAM principal for a runtime that has no OIDC token of its own: EC2, ECS, Lambda and EKS Pod Identity.
+//
+// On EKS Pod Identity the principal is the role the pod's association names: the SDK's default chain reads its credentials from the agent (AWS_CONTAINER_CREDENTIALS_FULL_URI, authorised by the token at AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE). That STS accepts sts:GetWebIdentityToken from such a session, and what the token's sub and session-tag claims then are, is read from AWS's documentation and not verified against a live cluster here.
 func (a *AWS) mintPrincipalProof(ctx context.Context, audience string) (*core.SourceToken, error) {
 	if a.proofErr != nil {
 		return nil, a.proofErr
@@ -175,16 +178,9 @@ func (a *AWS) mintOIDC(ctx context.Context, audience string) (*core.SourceToken,
 			"requested for %q alone; refusing to present a proof bound to another party",
 			claims.Audiences, audience)
 	}
-	tok := &core.SourceToken{
-		Kind:  core.OIDC,
-		Value: raw,
-		// The real issuer and subject, not a guess: iss is the account's STS issuer, sub the calling principal's ARN.
-		Issuer:   claims.Issuer,
-		Subject:  claims.Subject,
-		Audience: audience,
-		// STS reports the expiry directly; prefer it over the exp claim.
-		Expiry: claims.Expiry,
-	}
+	// The real issuer and subject, not a guess: iss is the account's STS issuer, sub the calling principal's ARN.
+	tok := oidcToken(raw, claims, audience)
+	// STS reports the expiry directly; prefer it over the exp claim.
 	if out.Expiration != nil {
 		tok.Expiry = *out.Expiration
 	}
@@ -197,13 +193,9 @@ func (a *AWS) webIdentityAPI(ctx context.Context) (webIdentityTokenAPI, error) {
 		return a.stsAPI, nil
 	}
 	a.outbound.once.Do(func() {
-		region := a.region
 		if a.creds != nil {
 			// Caller-supplied identity: do not load the ambient chain at all, or a host with no ambient credentials would fail before using the ones it was handed.
-			if region == "" {
-				region = defaultSigningRegion
-			}
-			a.outbound.api = sts.NewFromConfig(aws.Config{Region: region, Credentials: a.creds})
+			a.outbound.api = sts.NewFromConfig(aws.Config{Region: cmp.Or(a.region, defaultSigningRegion), Credentials: a.creds})
 			return
 		}
 		cfg, err := a.ambientConfig(ctx)
@@ -211,12 +203,7 @@ func (a *AWS) webIdentityAPI(ctx context.Context) (webIdentityTokenAPI, error) {
 			a.outbound.err = fmt.Errorf("aws: loading config: %w", err)
 			return
 		}
-		if region == "" {
-			region = cfg.Region
-		}
-		if region == "" {
-			region = defaultSigningRegion
-		}
+		region := cmp.Or(a.region, cfg.Region, defaultSigningRegion)
 		a.outbound.api = sts.NewFromConfig(cfg, func(o *sts.Options) { o.Region = region })
 	})
 	return a.outbound.api, a.outbound.err

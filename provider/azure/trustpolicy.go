@@ -7,11 +7,8 @@ import (
 	"github.com/anirudhbiyani/cloud-auth/core"
 )
 
-// Implements core's validation source interfaces so its trust-policy and permission checks run against live Entra state.
-var (
-	_ core.TrustPolicySource   = (*Provider)(nil)
-	_ core.GrantedPolicySource = (*Provider)(nil)
-)
+// Implements core's trust-policy source so the trust check runs against live Entra state.
+var _ core.TrustPolicySource = (*Provider)(nil)
 
 // TrustPolicy reads the live federated identity credential.
 func (p *Provider) TrustPolicy(ctx context.Context, ref core.MechanismRef) (*core.TrustPolicy, error) {
@@ -83,47 +80,6 @@ func (p *Provider) TrustPolicy(ctx context.Context, ref core.MechanismRef) (*cor
 		tp.Subjects = []string{"*"}
 	}
 	return tp, nil
-}
-
-// GrantedPolicies returns the Azure role definitions assigned to the identity.
-func (p *Provider) GrantedPolicies(ctx context.Context, ref core.MechanismRef) ([]string, error) {
-	if err := p.requireClients(ctx, false, true); err != nil {
-		return nil, err
-	}
-	principalID := ref.ResourceIDs["service_principal_id"]
-	if principalID == "" {
-		principalID = ref.ResourceIDs["principal_id"]
-	}
-	if principalID == "" {
-		return nil, fmt.Errorf("azure: mechanism ref %q has no service principal id; cannot list role assignments", ref.ID)
-	}
-
-	// Assignments are listed at subscription scope, which covers the scopes a setup would have granted at or below it.
-	scope := ref.ResourceIDs["role_assignment_scope"]
-	if scope == "" {
-		if sub := ref.ResourceIDs["subscription_id"]; sub != "" {
-			scope = "/subscriptions/" + sub
-		}
-	}
-	if scope == "" {
-		return nil, fmt.Errorf("azure: mechanism ref %q has no subscription or scope to list role assignments in", ref.ID)
-	}
-
-	assignments, err := p.armClient.ListRoleAssignments(ctx, scope, principalID)
-	if err != nil {
-		return nil, fmt.Errorf("azure: listing role assignments for %s: %w", principalID, err)
-	}
-
-	roles := make([]string, 0, len(assignments))
-	seen := map[string]bool{}
-	for _, a := range assignments {
-		if a == nil || a.RoleDefinitionID == "" || seen[a.RoleDefinitionID] {
-			continue
-		}
-		seen[a.RoleDefinitionID] = true
-		roles = append(roles, a.RoleDefinitionID)
-	}
-	return roles, nil
 }
 
 // recordExpectedTrust stores the intended issuer/subject/audience on the mechanism ref so a later Validate can compare the live federated credential against what was configured.

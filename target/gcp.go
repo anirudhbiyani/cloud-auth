@@ -2,12 +2,13 @@ package target
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
-	"time"
+
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google/externalaccount"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
 	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
@@ -20,11 +21,9 @@ const (
 	// DefaultGCPIAMEndpoint is the IAM Credentials API for SA impersonation.
 	DefaultGCPIAMEndpoint = "https://iamcredentials.googleapis.com"
 
-	gcpScope             = "https://www.googleapis.com/auth/cloud-platform"
-	subjectTypeJWT       = "urn:ietf:params:oauth:token-type:jwt"
-	subjectTypeAWS4      = "urn:ietf:params:aws:token-type:aws4_request"
-	grantTypeTokenExch   = "urn:ietf:params:oauth:grant-type:token-exchange"
-	requestedTokenAccess = "urn:ietf:params:oauth:token-type:access_token"
+	gcpScope        = "https://www.googleapis.com/auth/cloud-platform"
+	subjectTypeJWT  = "urn:ietf:params:oauth:token-type:jwt"
+	subjectTypeAWS4 = "urn:ietf:params:aws:token-type:aws4_request"
 )
 
 // GCPExchanger exchanges a source proof for GCP credentials via Workload Identity Federation.
@@ -32,11 +31,8 @@ type GCPExchanger struct {
 	stsEndpoint string
 	iamEndpoint string
 	httpClient  *http.Client
-	maxRetries  int
-	backoff     time.Duration
 }
 
-// GCPExchangerOption configures a GCPExchanger.
 type GCPExchangerOption func(*GCPExchanger)
 
 func WithGCPSTSEndpoint(u string) GCPExchangerOption {
@@ -49,14 +45,11 @@ func WithGCPHTTPClient(h *http.Client) GCPExchangerOption {
 	return func(e *GCPExchanger) { e.httpClient = h }
 }
 
-// NewGCPExchanger builds a GCPExchanger with defaults.
 func NewGCPExchanger(opts ...GCPExchangerOption) *GCPExchanger {
 	e := &GCPExchanger{
 		stsEndpoint: DefaultGCPSTSEndpoint,
 		iamEndpoint: DefaultGCPIAMEndpoint,
 		httpClient:  httpx.NewSTSClient(defaultExchangeTimeout),
-		maxRetries:  defaultMaxRetries,
-		backoff:     defaultBackoff,
 	}
 	for _, o := range opts {
 		o(e)
@@ -71,110 +64,65 @@ func subjectTokenType(k core.Kind) string {
 	return subjectTypeJWT
 }
 
-// Exchange performs the RFC 8693 token exchange, then optional impersonation.
+// mintedSubject hands the external-account library the proof the source already minted.
+type mintedSubject string
+
+func (s mintedSubject) SubjectToken(context.Context, externalaccount.SupplierOptions) (string, error) {
+	return string(s), nil
+}
+
+// Exchange performs the RFC 8693 token exchange, then optional impersonation, through golang.org/x/oauth2/google/externalaccount.
 func (e *GCPExchanger) Exchange(ctx context.Context, tok *core.SourceToken, target core.Target) (*core.Credentials, error) {
-	t, ok := target.(core.GCPTarget)
-	if !ok {
-		return nil, fmt.Errorf("gcp: expected a GCPTarget, got %T", target)
-	}
-	if err := t.Validate(); err != nil {
+	t, err := bindTarget[core.GCPTarget]("a GCPTarget", tok, target)
+	if err != nil {
 		return nil, err
-	}
-	audience := t.Audience()
-	if err := checkAudienceBinding(tok, audience); err != nil {
-		return nil, fmt.Errorf("gcp: %w", err)
 	}
 	subject := tok.Reveal()
 	if tok.Kind == core.AWSSigV4 {
 		// GCP STS URL-decodes the AWS proof a second time, so it must be escaped before form encoding; unescaped, every '+' in the session token turns into a space and AWS answers InvalidClientTokenId.
 		subject = url.QueryEscape(subject)
 	}
-	form := url.Values{
-		"grant_type":           {grantTypeTokenExch},
-		"audience":             {audience},
-		"scope":                {gcpScope},
-		"requested_token_type": {requestedTokenAccess},
-		"subject_token":        {subject},
-		"subject_token_type":   {subjectTokenType(tok.Kind)},
+	cfg := externalaccount.Config{
+		Audience:             t.Audience(),
+		SubjectTokenType:     subjectTokenType(tok.Kind),
+		TokenURL:             e.stsEndpoint,
+		Scopes:               []string{gcpScope},
+		SubjectTokenSupplier: mintedSubject(subject),
 	}
-	body, status, err := doWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.stsEndpoint, strings.NewReader(form.Encode()))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		return req, nil
-	})
-	if err != nil {
-		return nil, categorize(err, e.classify(status, err))
+	if sa := t.ImpersonateServiceAccount; sa != "" {
+		// PathEscape the account: it reaches here from configuration, and it is being interpolated into a URL that carries a live federated token as its bearer.
+		cfg.ServiceAccountImpersonationURL = fmt.Sprintf("%s/v1/projects/-/serviceAccounts/%s:generateAccessToken",
+			e.iamEndpoint, url.PathEscape(sa))
 	}
 
-	var sts struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int    `json:"expires_in"`
-	}
-	if err := json.Unmarshal(body, &sts); err != nil {
-		return nil, fmt.Errorf("gcp: parsing STS response: %w", err)
-	}
-	if sts.AccessToken == "" {
-		return nil, fmt.Errorf("gcp: STS returned %d with no access_token in the body", status)
-	}
-	// expires_in is required for a token we are about to cache.
-	if sts.ExpiresIn <= 0 {
-		return nil, fmt.Errorf("gcp: STS returned no usable expires_in (%d); refusing to cache "+
-			"a token of unknown lifetime", sts.ExpiresIn)
-	}
-	federated := &core.Credentials{
-		Cloud:       core.GCP,
-		AccessToken: sts.AccessToken,
-		Expiry:      time.Now().Add(time.Duration(sts.ExpiresIn) * time.Second),
-	}
-	if t.ImpersonateServiceAccount == "" {
-		return federated, nil // direct resource access (recommended default)
-	}
-	return e.impersonate(ctx, sts.AccessToken, t.ImpersonateServiceAccount)
-}
-
-// impersonate exchanges the federated token for a service-account access token.
-func (e *GCPExchanger) impersonate(ctx context.Context, federatedToken, sa string) (*core.Credentials, error) {
-	// PathEscape the account: it reaches here from configuration, and it is being interpolated into a URL that carries a live federated token as its bearer.
-	endpoint := fmt.Sprintf("%s/v1/projects/-/serviceAccounts/%s:generateAccessToken",
-		e.iamEndpoint, url.PathEscape(sa))
-	reqBody := fmt.Sprintf(`{"scope":[%q]}`, gcpScope)
-	body, status, err := doWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(reqBody))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+federatedToken)
-		return req, nil
-	})
+	// The library takes its HTTP client from the context and neither retries nor returns typed errors.
+	transport := newRetryTransport(e.httpClient, defaultMaxRetries)
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, &http.Client{Transport: transport})
+	source, err := externalaccount.NewTokenSource(ctx, cfg)
 	if err != nil {
-		return nil, categorize(err, e.classify(status, err))
+		return nil, fmt.Errorf("gcp: %w", err)
 	}
-	var out struct {
-		AccessToken string `json:"accessToken"`
-		ExpireTime  string `json:"expireTime"`
+	token, err := source.Token()
+	switch {
+	case transport.err != nil:
+		// An HTTP or transport failure: the library's own error quotes the response body unredacted, so it is not the one reported.
+		return nil, categorize(transport.err, e.classify(transport.status, transport.err))
+	case err != nil:
+		// The endpoints answered 2xx with something the library refuses: no usable expires_in, an unparseable expireTime, a body that is not JSON.
+		return nil, fmt.Errorf("gcp: token exchange answered 2xx with an unusable body (expires_in, expireTime "+
+			"or the JSON itself): %s", redact.Body(err.Error(), maxErrorBody))
+	case token.AccessToken == "":
+		return nil, fmt.Errorf("gcp: token exchange returned success with no access token in the body")
+	case token.Expiry.IsZero():
+		return nil, fmt.Errorf("gcp: token exchange returned a token with no expiry; refusing to cache " +
+			"a token of unknown lifetime")
 	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("gcp: parsing generateAccessToken response: %w", err)
-	}
-	if out.AccessToken == "" {
-		return nil, fmt.Errorf("gcp: generateAccessToken returned %d with no accessToken for %s",
-			status, sa)
-	}
-	exp, err := time.Parse(time.RFC3339, out.ExpireTime)
-	if err != nil {
-		return nil, fmt.Errorf("gcp: generateAccessToken returned an unparseable expireTime %q "+
-			"for %s: %w", out.ExpireTime, sa, err)
-	}
-	return &core.Credentials{Cloud: core.GCP, AccessToken: out.AccessToken, Expiry: exp}, nil
+	return &core.Credentials{Cloud: core.GCP, AccessToken: token.AccessToken, Expiry: token.Expiry}, nil
 }
 
 func (e *GCPExchanger) classify(status int, err error) error {
 	var he *httpError
-	if !asHTTPError(err, &he) {
+	if !errors.As(err, &he) {
 		return fmt.Errorf("gcp: exchange failed: %w", err)
 	}
 	if status == http.StatusBadRequest || status == http.StatusUnauthorized || status == http.StatusForbidden {

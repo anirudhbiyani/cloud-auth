@@ -1,13 +1,18 @@
 package target
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
+
+	openaiauth "github.com/openai/openai-go/v3/auth"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
 	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
@@ -18,41 +23,29 @@ import (
 
 const (
 	// DefaultOpenAIEndpoint is OpenAI's workload identity token endpoint (JWT mode; X.509 uses mtls.auth.openai.com).
-	DefaultOpenAIEndpoint = "https://auth.openai.com/oauth/token"
-
-	// tokenExchangeGrant is the RFC 8693 grant type.
-	tokenExchangeGrant = "urn:ietf:params:oauth:grant-type:token-exchange"
-	jwtTokenType       = "urn:ietf:params:oauth:token-type:jwt"
+	DefaultOpenAIEndpoint = openaiauth.TokenExchangeURL
 )
 
-// OpenAIExchanger trades an OIDC proof for an OpenAI API access token.
+// OpenAIExchanger trades an OIDC proof for an OpenAI API access token, through the OpenAI SDK's workload identity exchange.
 type OpenAIExchanger struct {
 	endpoint   string
 	httpClient *http.Client
-	maxRetries int
-	backoff    time.Duration
 }
 
-// OpenAIOption configures the exchanger.
 type OpenAIOption func(*OpenAIExchanger)
 
-// WithOpenAIEndpoint overrides the token endpoint.
 func WithOpenAIEndpoint(url string) OpenAIOption {
 	return func(e *OpenAIExchanger) { e.endpoint = url }
 }
 
-// WithOpenAIHTTPClient overrides the HTTP client.
 func WithOpenAIHTTPClient(c *http.Client) OpenAIOption {
 	return func(e *OpenAIExchanger) { e.httpClient = c }
 }
 
-// NewOpenAIExchanger builds the exchanger.
 func NewOpenAIExchanger(opts ...OpenAIOption) *OpenAIExchanger {
 	e := &OpenAIExchanger{
 		endpoint:   DefaultOpenAIEndpoint,
 		httpClient: httpx.NewSTSClient(defaultExchangeTimeout),
-		maxRetries: defaultMaxRetries,
-		backoff:    defaultBackoff,
 	}
 	for _, o := range opts {
 		o(e)
@@ -72,62 +65,88 @@ func (e *OpenAIExchanger) Exchange(ctx context.Context, tok *core.SourceToken, t
 			"token; failing that, use an OIDC-native source such as EKS IRSA or GitHub Actions",
 			core.ErrNoFirstClassPath, tok.Kind)
 	}
-	t, ok := target.(core.OpenAITarget)
-	if !ok {
-		return nil, fmt.Errorf("openai: expected an OpenAITarget, got %T", target)
-	}
-	if err := t.Validate(); err != nil {
+	t, err := bindTarget[core.OpenAITarget]("an OpenAITarget", tok, target)
+	if err != nil {
 		return nil, err
 	}
-	if err := checkAudienceBinding(tok, t.Audience()); err != nil {
-		return nil, fmt.Errorf("openai: %w", err)
-	}
 
-	// JSON, not form-encoded. A scope in the request grants nothing: permissions come from the mapping.
-	encoded, err := json.Marshal(map[string]string{
-		"grant_type":           tokenExchangeGrant,
-		"subject_token_type":   jwtTokenType,
-		"subject_token":        tok.Reveal(),
-		"identity_provider_id": t.IdentityProviderID,
-		"service_account_id":   t.ServiceAccountID,
+	// The SDK builds and posts the JSON request (a scope in it would grant nothing: permissions come from the mapping) and checks the answer. It is given one exchange to do, through a client that applies this package's retries, and that client is also where the two things the SDK does not offer are supplied: an endpoint other than the default, and the token's lifetime, which GetToken does not return.
+	client := &openAIClient{endpoint: e.endpoint, transport: newRetryTransport(e.httpClient, defaultMaxRetries)}
+	exchange, err := openaiauth.NewWorkloadIdentityAuth(openaiauth.WorkloadIdentity{
+		IdentityProviderID: t.IdentityProviderID,
+		ServiceAccountID:   t.ServiceAccountID,
+		Provider:           mintedJWT(tok.Reveal()),
 	})
 	if err != nil {
-		return nil, fmt.Errorf("openai: encoding the exchange request: %w", err)
+		return nil, fmt.Errorf("openai: %w", err)
 	}
-
-	raw, _, err := doWithRetry(ctx, e.httpClient, e.maxRetries, e.backoff,
-		func() (*http.Request, error) {
-			req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, e.endpoint, strings.NewReader(string(encoded)))
-			if rerr != nil {
-				return nil, rerr
-			}
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Accept", "application/json")
-			return req, nil
-		})
-	if err != nil {
-		return nil, annotateOpenAIError(err)
+	accessToken, err := exchange.GetToken(ctx, client)
+	switch {
+	case client.transport.err != nil:
+		// An HTTP or transport failure, reported from the response itself: the SDK keeps only the status and the error code.
+		return nil, categorize(client.transport.err, annotateOpenAIError(client.transport.err))
+	case err != nil:
+		// A 2xx the SDK refuses (not JSON, no access_token, over its size limit), or an endpoint that does not parse.
+		return nil, fmt.Errorf("openai: the token endpoint returned no usable token: %s", redact.Body(err.Error(), maxErrorBody))
 	}
 
 	var out struct {
-		AccessToken string `json:"access_token"`
-		TokenType   string `json:"token_type"`
-		ExpiresIn   int    `json:"expires_in"`
-		ExpiresAt   int64  `json:"expires_at"`
-		Scope       string `json:"scope"`
+		ExpiresIn int   `json:"expires_in"`
+		ExpiresAt int64 `json:"expires_at"`
 	}
-	if err := json.Unmarshal(raw, &out); err != nil {
+	if err := json.Unmarshal(client.body, &out); err != nil {
 		return nil, fmt.Errorf("openai: decoding the exchange response: %w", err)
-	}
-	if out.AccessToken == "" {
-		return nil, fmt.Errorf("openai: the token endpoint returned no access_token")
 	}
 	// expires_at is the token's own exp claim; expires_in counts from issuance and loses transit time, so prefer the absolute one.
 	expiry := time.Now().Add(time.Duration(out.ExpiresIn) * time.Second)
 	if out.ExpiresAt > 0 {
 		expiry = time.Unix(out.ExpiresAt, 0)
 	}
-	return &core.Credentials{Cloud: core.OpenAI, AccessToken: out.AccessToken, Expiry: expiry}, nil
+	if out.ExpiresAt <= 0 && out.ExpiresIn <= 0 {
+		return nil, fmt.Errorf("openai: token endpoint returned no usable expiry; refusing to cache " +
+			"a token of unknown lifetime")
+	}
+	return &core.Credentials{Cloud: core.OpenAI, AccessToken: accessToken, Expiry: expiry}, nil
+}
+
+// mintedJWT hands the SDK the proof the source already minted.
+type mintedJWT string
+
+func (mintedJWT) TokenType() openaiauth.SubjectTokenType { return openaiauth.SubjectTokenTypeJWT }
+
+func (s mintedJWT) GetToken(context.Context, openaiauth.HTTPDoer) (string, error) {
+	return string(s), nil
+}
+
+// openAIClient is the HTTP client the SDK's exchange runs on. The SDK posts to a fixed URL, so a request is re-addressed to the exchanger's endpoint; and it returns the access token alone, so the body of the 2xx is kept for its expiry.
+type openAIClient struct {
+	endpoint  string
+	transport *retryTransport
+	body      []byte
+}
+
+func (c *openAIClient) Do(req *http.Request) (*http.Response, error) {
+	if c.endpoint != openaiauth.TokenExchangeURL {
+		u, err := url.Parse(c.endpoint)
+		if err != nil {
+			return nil, fmt.Errorf("the token endpoint is not a URL: %w", err)
+		}
+		req = req.Clone(req.Context())
+		req.URL, req.Host = u, ""
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.transport.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	// Already capped at maxResponseBody by the transport.
+	c.body, err = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(c.body))
+	return resp, nil
 }
 
 // annotateOpenAIError names the two documented error codes, which point at different configuration.

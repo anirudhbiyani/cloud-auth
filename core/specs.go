@@ -21,7 +21,6 @@ type AWSRoleTrustOIDCSpec struct {
 	// OIDCProviderARN is the ARN of an existing OIDC provider.
 	OIDCProviderARN string `json:"oidc_provider_arn,omitempty" yaml:"oidc_provider_arn,omitempty"`
 
-	// OIDCProviderURL is the URL of the OIDC identity provider.
 	OIDCProviderURL string `json:"oidc_provider_url,omitempty" yaml:"oidc_provider_url,omitempty"`
 
 	// Audience is the expected audience claim in the OIDC token.
@@ -42,16 +41,13 @@ type AWSRoleTrustOIDCSpec struct {
 	// PolicyARNs are managed policy ARNs to attach to the role.
 	PolicyARNs []string `json:"policy_arns,omitempty" yaml:"policy_arns,omitempty"`
 
-	// InlinePolicy is an inline policy document to attach to the role.
 	InlinePolicy string `json:"inline_policy,omitempty" yaml:"inline_policy,omitempty"`
 
 	// MaxSessionDuration is the maximum session duration in seconds (3600-43200).
 	MaxSessionDuration int `json:"max_session_duration,omitempty" yaml:"max_session_duration,omitempty"`
 
-	// Tags are resource tags to apply.
 	Tags map[string]string `json:"tags,omitempty" yaml:"tags,omitempty"`
 
-	// Description is a description for the IAM role.
 	Description string `json:"description,omitempty" yaml:"description,omitempty"`
 
 	// PermissionsBoundary is the ARN of a permissions boundary policy.
@@ -60,22 +56,15 @@ type AWSRoleTrustOIDCSpec struct {
 	// RequireIdPAuthorizedRole adds the sts:RoleAuthorizedByIdp condition.
 	RequireIdPAuthorizedRole bool `json:"require_idp_authorized_role,omitempty" yaml:"require_idp_authorized_role,omitempty"`
 
-	// SourceProvider identifies the OIDC provider type.
+	// Source identifies the OIDC provider type.
 	Source Cloud `json:"source" yaml:"source"`
 }
-
-// IdPAuthorizedRoleClaim is the claim STS reads for sts:RoleAuthorizedByIdp.
-const IdPAuthorizedRoleClaim = "https://aws.amazon.com/roles"
 
 // IdPAuthorizedRoleConditionKey is the IAM condition key STS evaluates.
 const IdPAuthorizedRoleConditionKey = "sts:RoleAuthorizedByIdp"
 
-// Type implements MechanismSpec.
-func (s *AWSRoleTrustOIDCSpec) Type() MechanismType {
-	return MechanismAWSRoleTrustOIDC
-}
+func (s *AWSRoleTrustOIDCSpec) Type() MechanismType { return MechanismAWSRoleTrustOIDC }
 
-// Validate implements MechanismSpec.
 func (s *AWSRoleTrustOIDCSpec) Validate() error {
 	if s.RoleName == "" && s.RoleARN == "" {
 		return fmt.Errorf("either role_name or role_arn must be specified")
@@ -114,15 +103,17 @@ func (s *AWSRoleTrustOIDCSpec) Validate() error {
 	if s.SubjectCondition != "" && s.SubjectCondition != "StringEquals" && s.SubjectCondition != "StringLike" {
 		return fmt.Errorf("subject_condition must be 'StringEquals' or 'StringLike'")
 	}
-	if err := validateSubjectScope(s.Subject, s.AllowUnscopedSubject, s.UnscopedJustification); err != nil {
-		return err
-	}
-	return nil
+	return validateSubjectScope(s.Subject, s.AllowUnscopedSubject, s.UnscopedJustification)
 }
 
-// unscopedSubjectPatterns are subject values that admit every workload the issuer serves.
-var unscopedSubjectPatterns = map[string]bool{
-	"*": true, "?*": true, "*:*": true, "**": true,
+// requireFields reports the first empty field among name/value pairs, in order.
+func requireFields(suffix string, nameValue ...string) error {
+	for i := 0; i < len(nameValue); i += 2 {
+		if nameValue[i+1] == "" {
+			return fmt.Errorf("%s is required%s", nameValue[i], suffix)
+		}
+	}
+	return nil
 }
 
 // validateSubjectScope enforces that a mechanism pins the subject claim, or says out loud that it is choosing not to.
@@ -143,45 +134,41 @@ func validateSubjectScope(subject string, allowUnscoped bool, justification stri
 		return nil
 	}
 
-	if unscopedSubjectPatterns[trimmed] && !allowUnscoped {
-		return fmt.Errorf("subject %q admits any workload from this issuer, which is the same as "+
-			"pinning no subject at all; narrow it, or set allow_unscoped_subject with "+
-			"unscoped_justification", subject)
+	// The same bar for every subject that leaves the tenant open ("*", "repo:*", "repo:*/*:*", "repo:myorg*/…"), enforced here rather than in the CLI so a spec file and an SDK caller meet it too.
+	if a := ScoreSubject(trimmed); a.NeedsJustification() {
+		if !allowUnscoped {
+			return fmt.Errorf("subject %q admits any workload from this issuer's other tenants (%s), "+
+				"which is the same as pinning no subject at all; narrow it, or set "+
+				"allow_unscoped_subject with unscoped_justification", subject, a.Admits)
+		}
+		if strings.TrimSpace(justification) == "" {
+			return fmt.Errorf("allow_unscoped_subject requires unscoped_justification: record why "+
+				"subject %q, which admits %s, is acceptable here", subject, a.Admits)
+		}
 	}
 	return nil
 }
 
-// SourceProvider implements MechanismSpec.
-func (s *AWSRoleTrustOIDCSpec) SourceProvider() Cloud {
-	return s.Source
-}
+func (s *AWSRoleTrustOIDCSpec) SourceProvider() Cloud { return s.Source }
 
-// TargetProvider implements MechanismSpec.
-func (s *AWSRoleTrustOIDCSpec) TargetProvider() Cloud {
-	return AWS
-}
+func (s *AWSRoleTrustOIDCSpec) TargetProvider() Cloud { return AWS }
 
 // GCPWorkloadIdentityPoolSpec specifies a GCP Workload Identity Pool configuration.
 type GCPWorkloadIdentityPoolSpec struct {
-	// ProjectID is the GCP project ID.
 	ProjectID string `json:"project_id" yaml:"project_id"`
 
-	// ProjectNumber is the GCP project number.
 	ProjectNumber string `json:"project_number" yaml:"project_number"`
 
 	// PoolID is the workload identity pool ID (will be created if not exists).
 	PoolID string `json:"pool_id" yaml:"pool_id"`
 
-	// PoolDisplayName is a human-readable name for the pool.
 	PoolDisplayName string `json:"pool_display_name,omitempty" yaml:"pool_display_name,omitempty"`
 
 	// ProviderID is the identity provider ID within the pool.
 	ProviderID string `json:"provider_id" yaml:"provider_id"`
 
-	// ProviderDisplayName is a human-readable name for the provider.
 	ProviderDisplayName string `json:"provider_display_name,omitempty" yaml:"provider_display_name,omitempty"`
 
-	// ProviderType specifies the external identity provider type.
 	ProviderType string `json:"provider_type" yaml:"provider_type"`
 
 	// AWSAccountID is required when ProviderType is "aws".
@@ -224,33 +211,28 @@ type GCPWorkloadIdentityPoolSpec struct {
 	Source Cloud `json:"source" yaml:"source"`
 }
 
-// Type implements MechanismSpec.
-func (s *GCPWorkloadIdentityPoolSpec) Type() MechanismType {
-	return MechanismGCPWorkloadIdentityPool
-}
+func (s *GCPWorkloadIdentityPoolSpec) Type() MechanismType { return MechanismGCPWorkloadIdentityPool }
 
-// Validate implements MechanismSpec.
 func (s *GCPWorkloadIdentityPoolSpec) Validate() error {
-	if s.ProjectID == "" {
-		return fmt.Errorf("project_id is required")
-	}
-	if s.ProjectNumber == "" {
-		return fmt.Errorf("project_number is required")
-	}
-	if s.PoolID == "" {
-		return fmt.Errorf("pool_id is required")
-	}
-	if s.ProviderID == "" {
-		return fmt.Errorf("provider_id is required")
-	}
-	if s.ServiceAccountEmail == "" {
-		return fmt.Errorf("service_account_email is required")
+	if err := requireFields("", "project_id", s.ProjectID, "project_number", s.ProjectNumber, "pool_id", s.PoolID,
+		"provider_id", s.ProviderID, "service_account_email", s.ServiceAccountEmail); err != nil {
+		return err
 	}
 	if err := ValidateGCPProjectID(s.ProjectID); err != nil {
 		return err
 	}
 	if err := ValidateGCPServiceAccountEmail(s.ServiceAccountEmail); err != nil {
 		return err
+	}
+	// These are interpolated into REST paths, so anything outside the id alphabet ("/", "?", "#", "..") is refused here rather than sent.
+	if !gcpProjectNumberRegex.MatchString(s.ProjectNumber) {
+		return fmt.Errorf("project_number must be numeric: %s", s.ProjectNumber)
+	}
+	if !gcpWIFIDRegex.MatchString(s.PoolID) {
+		return fmt.Errorf("pool_id must be 1-32 lowercase letters, digits and hyphens: %s", s.PoolID)
+	}
+	if !gcpWIFIDRegex.MatchString(s.ProviderID) {
+		return fmt.Errorf("provider_id must be 1-32 lowercase letters, digits and hyphens: %s", s.ProviderID)
 	}
 
 	switch s.ProviderType {
@@ -269,7 +251,6 @@ func (s *GCPWorkloadIdentityPoolSpec) Validate() error {
 			return fmt.Errorf("oidc_issuer_url: %w", err)
 		}
 	case "saml":
-		// SAML-specific validation
 	default:
 		return fmt.Errorf("provider_type must be 'aws', 'oidc', or 'saml'")
 	}
@@ -312,22 +293,14 @@ func (s *GCPWorkloadIdentityPoolSpec) ImpersonationPrincipal(poolName string) st
 	}
 }
 
-// SourceProvider implements MechanismSpec.
-func (s *GCPWorkloadIdentityPoolSpec) SourceProvider() Cloud {
-	return s.Source
-}
+func (s *GCPWorkloadIdentityPoolSpec) SourceProvider() Cloud { return s.Source }
 
-// TargetProvider implements MechanismSpec.
-func (s *GCPWorkloadIdentityPoolSpec) TargetProvider() Cloud {
-	return GCP
-}
+func (s *GCPWorkloadIdentityPoolSpec) TargetProvider() Cloud { return GCP }
 
 // AzureFederatedCredentialSpec specifies an Azure federated identity credential.
 type AzureFederatedCredentialSpec struct {
-	// TenantID is the Azure AD tenant ID.
 	TenantID string `json:"tenant_id" yaml:"tenant_id"`
 
-	// SubscriptionID is the Azure subscription ID.
 	SubscriptionID string `json:"subscription_id,omitempty" yaml:"subscription_id,omitempty"`
 
 	// ResourceGroup is the resource group for managed identity (if applicable).
@@ -348,7 +321,6 @@ type AzureFederatedCredentialSpec struct {
 	// CreateManagedIdentity if true, creates the managed identity if it doesn't exist.
 	CreateManagedIdentity bool `json:"create_managed_identity,omitempty" yaml:"create_managed_identity,omitempty"`
 
-	// FederatedCredentialName is the name of the federated credential.
 	FederatedCredentialName string `json:"federated_credential_name" yaml:"federated_credential_name"`
 
 	// Issuer is the OIDC issuer URL of the external identity provider.
@@ -367,21 +339,15 @@ type AzureFederatedCredentialSpec struct {
 	Source Cloud `json:"source" yaml:"source"`
 }
 
-// AzureRoleAssignment specifies an Azure RBAC role assignment.
 type AzureRoleAssignment struct {
 	// RoleDefinitionID is the role definition ID or built-in role name.
 	RoleDefinitionID string `json:"role_definition_id" yaml:"role_definition_id"`
 
-	// Scope is the scope of the role assignment.
 	Scope string `json:"scope" yaml:"scope"`
 }
 
-// Type implements MechanismSpec.
-func (s *AzureFederatedCredentialSpec) Type() MechanismType {
-	return MechanismAzureFederatedCredential
-}
+func (s *AzureFederatedCredentialSpec) Type() MechanismType { return MechanismAzureFederatedCredential }
 
-// Validate implements MechanismSpec.
 func (s *AzureFederatedCredentialSpec) Validate() error {
 	if s.TenantID == "" {
 		return fmt.Errorf("tenant_id is required")
@@ -395,11 +361,8 @@ func (s *AzureFederatedCredentialSpec) Validate() error {
 	if err := ValidateURL(s.Issuer); err != nil {
 		return fmt.Errorf("issuer: %w", err)
 	}
-	if s.Subject == "" {
-		return fmt.Errorf("subject is required")
-	}
-	if s.FederatedCredentialName == "" {
-		return fmt.Errorf("federated_credential_name is required")
+	if err := requireFields("", "subject", s.Subject, "federated_credential_name", s.FederatedCredentialName); err != nil {
+		return err
 	}
 
 	switch s.IdentityType {
@@ -413,14 +376,9 @@ func (s *AzureFederatedCredentialSpec) Validate() error {
 			}
 		}
 	case "managed_identity":
-		if s.ManagedIdentityName == "" {
-			return fmt.Errorf("managed_identity_name is required for managed_identity type")
-		}
-		if s.ResourceGroup == "" {
-			return fmt.Errorf("resource_group is required for managed_identity type")
-		}
-		if s.SubscriptionID == "" {
-			return fmt.Errorf("subscription_id is required for managed_identity type")
+		if err := requireFields(" for managed_identity type", "managed_identity_name", s.ManagedIdentityName,
+			"resource_group", s.ResourceGroup, "subscription_id", s.SubscriptionID); err != nil {
+			return err
 		}
 		if err := ValidateAzureUUID(s.SubscriptionID); err != nil {
 			return fmt.Errorf("subscription_id %w", err)
@@ -432,31 +390,22 @@ func (s *AzureFederatedCredentialSpec) Validate() error {
 	return nil
 }
 
-// SourceProvider implements MechanismSpec.
-func (s *AzureFederatedCredentialSpec) SourceProvider() Cloud {
-	return s.Source
-}
+func (s *AzureFederatedCredentialSpec) SourceProvider() Cloud { return s.Source }
 
-// TargetProvider implements MechanismSpec.
-func (s *AzureFederatedCredentialSpec) TargetProvider() Cloud {
-	return Azure
-}
+func (s *AzureFederatedCredentialSpec) TargetProvider() Cloud { return Azure }
 
 // K8sServiceAccountFederationSpec specifies a Kubernetes ServiceAccount federation.
 type K8sServiceAccountFederationSpec struct {
 	// ClusterName is a friendly name for the Kubernetes cluster.
 	ClusterName string `json:"cluster_name" yaml:"cluster_name"`
 
-	// Namespace is the Kubernetes namespace for the ServiceAccount.
 	Namespace string `json:"namespace" yaml:"namespace"`
 
-	// ServiceAccountName is the Kubernetes ServiceAccount name.
 	ServiceAccountName string `json:"service_account_name" yaml:"service_account_name"`
 
 	// CreateServiceAccount if true, creates the K8s ServiceAccount.
 	CreateServiceAccount bool `json:"create_service_account,omitempty" yaml:"create_service_account,omitempty"`
 
-	// OIDCIssuerURL is the cluster's OIDC issuer URL.
 	OIDCIssuerURL string `json:"oidc_issuer_url" yaml:"oidc_issuer_url"`
 
 	// TargetCloud specifies which cloud provider to federate with.
@@ -472,7 +421,6 @@ type K8sServiceAccountFederationSpec struct {
 	AzureConfig *K8sToAzureConfig `json:"azure_config,omitempty" yaml:"azure_config,omitempty"`
 }
 
-// K8sToAWSConfig contains AWS-specific configuration for K8s federation.
 type K8sToAWSConfig struct {
 	RoleName   string            `json:"role_name" yaml:"role_name"`
 	AccountID  string            `json:"account_id" yaml:"account_id"`
@@ -480,7 +428,6 @@ type K8sToAWSConfig struct {
 	Tags       map[string]string `json:"tags,omitempty" yaml:"tags,omitempty"`
 }
 
-// K8sToGCPConfig contains GCP-specific configuration for K8s federation.
 type K8sToGCPConfig struct {
 	ProjectID           string   `json:"project_id" yaml:"project_id"`
 	ProjectNumber       string   `json:"project_number" yaml:"project_number"`
@@ -488,7 +435,6 @@ type K8sToGCPConfig struct {
 	Roles               []string `json:"roles,omitempty" yaml:"roles,omitempty"`
 }
 
-// K8sToAzureConfig contains Azure-specific configuration for K8s federation.
 type K8sToAzureConfig struct {
 	TenantID        string                `json:"tenant_id" yaml:"tenant_id"`
 	SubscriptionID  string                `json:"subscription_id" yaml:"subscription_id"`
@@ -497,21 +443,14 @@ type K8sToAzureConfig struct {
 	RoleAssignments []AzureRoleAssignment `json:"role_assignments,omitempty" yaml:"role_assignments,omitempty"`
 }
 
-// Type implements MechanismSpec.
 func (s *K8sServiceAccountFederationSpec) Type() MechanismType {
 	return MechanismK8sServiceAccountFederation
 }
 
-// Validate implements MechanismSpec.
 func (s *K8sServiceAccountFederationSpec) Validate() error {
-	if s.Namespace == "" {
-		return fmt.Errorf("namespace is required")
-	}
-	if s.ServiceAccountName == "" {
-		return fmt.Errorf("service_account_name is required")
-	}
-	if s.OIDCIssuerURL == "" {
-		return fmt.Errorf("oidc_issuer_url is required")
+	if err := requireFields("", "namespace", s.Namespace, "service_account_name", s.ServiceAccountName,
+		"oidc_issuer_url", s.OIDCIssuerURL); err != nil {
+		return err
 	}
 	if err := ValidateURL(s.OIDCIssuerURL); err != nil {
 		return fmt.Errorf("oidc_issuer_url: %w", err)
@@ -558,23 +497,17 @@ func (s *K8sServiceAccountFederationSpec) Validate() error {
 	return nil
 }
 
-// SourceProvider implements MechanismSpec.
-func (s *K8sServiceAccountFederationSpec) SourceProvider() Cloud {
-	return Kubernetes
-}
+func (s *K8sServiceAccountFederationSpec) SourceProvider() Cloud { return Kubernetes }
 
-// TargetProvider implements MechanismSpec.
-func (s *K8sServiceAccountFederationSpec) TargetProvider() Cloud {
-	return s.TargetCloud
-}
-
-// Helper functions for identity validation
+func (s *K8sServiceAccountFederationSpec) TargetProvider() Cloud { return s.TargetCloud }
 
 var (
 	awsAccountIDRegex = regexp.MustCompile(`^\d{12}$`)
 	// Every AWS partition, not just the commercial one: aws-us-gov and aws-cn role ARNs were rejected outright.
-	awsARNRegex       = regexp.MustCompile(`^arn:aws[a-z0-9-]*:iam::\d{12}:role\/[a-zA-Z_0-9+=,.@\-_/]+$`)
-	gcpProjectIDRegex = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
+	awsARNRegex           = regexp.MustCompile(`^arn:aws[a-z0-9-]*:iam::\d{12}:role\/[a-zA-Z_0-9+=,.@\-_/]+$`)
+	gcpProjectIDRegex     = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
+	gcpProjectNumberRegex = regexp.MustCompile(`^[0-9]+$`)
+	gcpWIFIDRegex         = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 	// Google-managed accounts live outside *.iam.gserviceaccount.com: the Compute default is <number>-compute@developer.gserviceaccount.com, App Engine's is <project>@appspot.gserviceaccount.com.
 	gcpSAEmailRegex = regexp.MustCompile(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.gserviceaccount\.com$`)
 	azureUUIDRegex  = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -585,45 +518,28 @@ var (
 			`|[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+)$`)
 )
 
-// ValidateAWSAccountID validates an AWS account ID format.
+func matchFormat(re *regexp.Regexp, what, v string) error {
+	if !re.MatchString(v) {
+		return fmt.Errorf("invalid %s format: %s", what, v)
+	}
+	return nil
+}
+
 func ValidateAWSAccountID(id string) error {
-	if !awsAccountIDRegex.MatchString(id) {
-		return fmt.Errorf("invalid AWS account ID format: %s", id)
-	}
-	return nil
+	return matchFormat(awsAccountIDRegex, "AWS account ID", id)
 }
 
-// ValidateAWSRoleARN validates an AWS IAM role ARN format.
-func ValidateAWSRoleARN(arn string) error {
-	if !awsARNRegex.MatchString(arn) {
-		return fmt.Errorf("invalid AWS role ARN format: %s", arn)
-	}
-	return nil
-}
+func ValidateAWSRoleARN(arn string) error { return matchFormat(awsARNRegex, "AWS role ARN", arn) }
 
-// ValidateGCPProjectID validates a GCP project ID format.
 func ValidateGCPProjectID(id string) error {
-	if !gcpProjectIDRegex.MatchString(id) {
-		return fmt.Errorf("invalid GCP project ID format: %s", id)
-	}
-	return nil
+	return matchFormat(gcpProjectIDRegex, "GCP project ID", id)
 }
 
-// ValidateGCPServiceAccountEmail validates a GCP service account email format.
 func ValidateGCPServiceAccountEmail(email string) error {
-	if !gcpSAEmailRegex.MatchString(email) {
-		return fmt.Errorf("invalid GCP service account email format: %s", email)
-	}
-	return nil
+	return matchFormat(gcpSAEmailRegex, "GCP service account email", email)
 }
 
-// ValidateAzureUUID validates an Azure UUID format.
-func ValidateAzureUUID(id string) error {
-	if !azureUUIDRegex.MatchString(id) {
-		return fmt.Errorf("invalid Azure UUID format: %s", id)
-	}
-	return nil
-}
+func ValidateAzureUUID(id string) error { return matchFormat(azureUUIDRegex, "Azure UUID", id) }
 
 // ValidateURL validates that a string is a valid HTTPS URL.
 func ValidateURL(urlStr string) error {
@@ -707,10 +623,8 @@ type AnthropicFederationSpec struct {
 
 var anthropicNameRegex = regexp.MustCompile(`^[a-z0-9-]{1,255}$`)
 
-// Type implements MechanismSpec.
 func (s *AnthropicFederationSpec) Type() MechanismType { return MechanismAnthropicFederation }
 
-// Validate implements MechanismSpec.
 func (s *AnthropicFederationSpec) Validate() error {
 	if strings.TrimSpace(s.OrganizationID) == "" {
 		return fmt.Errorf("organization_id is required")
@@ -757,8 +671,6 @@ func (s *AnthropicFederationSpec) Validate() error {
 	return nil
 }
 
-// SourceProvider implements MechanismSpec.
 func (s *AnthropicFederationSpec) SourceProvider() Cloud { return s.Source }
 
-// TargetProvider implements MechanismSpec.
 func (s *AnthropicFederationSpec) TargetProvider() Cloud { return Anthropic }

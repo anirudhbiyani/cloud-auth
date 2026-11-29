@@ -2,198 +2,186 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 )
 
-// Microsoft Graph: applications, service principals and federated identity credentials.
+// Microsoft Graph, over the azcore pipeline (the Azure SDK's bearer-token, retry and transport policies): applications, service principals and federated identity credentials. The domain types are the wire shapes.
 
-// wireApplication is the Graph shape of an application object.
-type wireApplication struct {
-	ID             string   `json:"id,omitempty"`
-	AppID          string   `json:"appId,omitempty"`
-	DisplayName    string   `json:"displayName,omitempty"`
-	IdentifierUris []string `json:"identifierUris,omitempty"`
-	SignInAudience string   `json:"signInAudience,omitempty"`
+// graphShouldRetry retries a response by status, never a request that got none. A write is re-sent only after an answer that says it was not processed (429, 503), so a retry cannot create a second application; a read is also retried after a gateway timeout.
+func graphShouldRetry(resp *http.Response, err error) bool {
+	if err != nil || resp == nil {
+		return false
+	}
+	if runtime.HasStatusCode(resp, http.StatusTooManyRequests, http.StatusServiceUnavailable) {
+		return true
+	}
+	return resp.StatusCode == http.StatusGatewayTimeout && resp.Request != nil && resp.Request.Method == http.MethodGet
 }
 
-func (a *wireApplication) toDomain() *Application {
-	return &Application{
-		ID: a.ID, AppID: a.AppID, DisplayName: a.DisplayName,
-		IdentifierUris: a.IdentifierUris, SignInAudience: a.SignInAudience,
+// graphPipeline builds the pipeline on first use, pointed at this client's endpoint, credential and HTTP client.
+func (c *restClient) graphPipeline() (runtime.Pipeline, error) {
+	c.graphOnce.Do(func() {
+		transport, err := newPinnedTransport(c, c.graphURL)
+		if err != nil {
+			c.graphErr = err
+			return
+		}
+		insecure := isLoopbackHTTP(c.graphURL)
+		bearer := runtime.NewBearerTokenPolicy(lazyCredential{c}, []string{graphScope},
+			&policy.BearerTokenOptions{InsecureAllowCredentialWithHTTP: insecure})
+		c.graph = runtime.NewPipeline("cloud-auth", "", runtime.PipelineOptions{PerRetry: []policy.Policy{bearer}},
+			&azcore.ClientOptions{
+				Transport: transport,
+				Retry: policy.RetryOptions{
+					MaxRetries:    sdkMaxRetries,
+					MaxRetryDelay: armMaxRetryDelay,
+					ShouldRetry:   graphShouldRetry,
+				},
+				InsecureAllowCredentialWithHTTP: insecure,
+			})
+	})
+	return c.graph, c.graphErr
+}
+
+// graphDo sends one request to an absolute URL and decodes a 2xx answer into out.
+func (c *restClient) graphDo(ctx context.Context, method, endpoint string, body, out any, resource string) error {
+	pl, err := c.graphPipeline()
+	if err != nil {
+		return err
+	}
+	req, err := runtime.NewRequest(ctx, method, endpoint)
+	if err != nil {
+		return withPrefix(err)
+	}
+	req.Raw().Header.Set("Accept", "application/json")
+	if body != nil {
+		if err := runtime.MarshalAsJSON(req, body); err != nil {
+			return withPrefix(err)
+		}
+	}
+	resp, err := pl.Do(req)
+	if err != nil {
+		// The pipeline wraps a transport failure with the full URL, query included; pinnedTransport has already named the endpoint without it.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return withPrefix(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		raw, _ := runtime.Payload(resp)
+		return newAPIError(resp.StatusCode, raw, resource)
+	}
+	if out == nil || resp.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	if err := runtime.UnmarshalAsJSON(resp, out); err != nil {
+		return fmt.Errorf("azure: decoding the Graph response for %s: %w", resource, err)
+	}
+	return nil
+}
+
+// graphList walks a Graph collection, vetting every @odata.nextLink before it is requested.
+func graphList[T any](ctx context.Context, c *restClient, first, resource string) ([]*T, error) {
+	all := []*T{}
+	current := first
+	for n := 1; ; n++ {
+		var page struct {
+			Value    []*T   `json:"value"`
+			NextLink string `json:"@odata.nextLink"`
+		}
+		if err := c.graphDo(ctx, http.MethodGet, current, nil, &page, resource); err != nil {
+			return nil, err
+		}
+		all = append(all, page.Value...)
+		next, err := nextPage(current, page.NextLink, n)
+		if err != nil || next == "" {
+			return all, err
+		}
+		current = next
 	}
 }
 
-// wireFIC is the shape of a federated identity credential.
-type wireFIC struct {
-	ID          string   `json:"id,omitempty"`
-	Name        string   `json:"name,omitempty"`
-	Issuer      string   `json:"issuer,omitempty"`
-	Subject     string   `json:"subject,omitempty"`
-	Audiences   []string `json:"audiences,omitempty"`
-	Description string   `json:"description,omitempty"`
-}
-
-func (f *wireFIC) toDomain() *FederatedIdentityCredential {
-	return &FederatedIdentityCredential{
-		ID: f.ID, Name: f.Name, Issuer: f.Issuer, Subject: f.Subject,
-		Audiences: f.Audiences, Description: f.Description,
+func (c *restClient) graphPath(segments ...string) string {
+	for i, s := range segments {
+		segments[i] = url.PathEscape(s)
 	}
-}
-
-func ficFromDomain(c *FederatedIdentityCredential) *wireFIC {
-	return &wireFIC{
-		Name: c.Name, Issuer: c.Issuer, Subject: c.Subject,
-		Audiences: c.Audiences, Description: c.Description,
-	}
+	return strings.TrimSuffix(c.graphURL, "/") + "/" + strings.Join(segments, "/")
 }
 
 // GetApplication reads an application by object id.
 func (c *restClient) GetApplication(ctx context.Context, id string) (*Application, error) {
-	var out wireApplication
-	endpoint := fmt.Sprintf("%s/applications/%s", c.graphURL, url.PathEscape(id))
-	if err := c.do(ctx, http.MethodGet, endpoint, graphScope, nil, &out, id); err != nil {
+	out := &Application{}
+	if err := c.graphDo(ctx, http.MethodGet, c.graphPath("applications", id), nil, out, id); err != nil {
 		return nil, err
-	}
-	return out.toDomain(), nil
-}
-
-// CreateApplication registers a new application.
-func (c *restClient) CreateApplication(ctx context.Context, app *Application) (*Application, error) {
-	if app == nil || app.DisplayName == "" {
-		return nil, fmt.Errorf("azure: application display name is required")
-	}
-	body := &wireApplication{
-		DisplayName:    app.DisplayName,
-		IdentifierUris: app.IdentifierUris,
-		SignInAudience: app.SignInAudience,
-	}
-	if body.SignInAudience == "" {
-		// Single tenant unless asked otherwise.
-		body.SignInAudience = "AzureADMyOrg"
-	}
-	var out wireApplication
-	if err := c.do(ctx, http.MethodPost, c.graphURL+"/applications", graphScope, body, &out, app.DisplayName); err != nil {
-		return nil, err
-	}
-	return out.toDomain(), nil
-}
-
-// UpdateApplication patches an application.
-func (c *restClient) UpdateApplication(ctx context.Context, id string, app *Application) error {
-	if app == nil {
-		return fmt.Errorf("azure: application is required")
-	}
-	endpoint := fmt.Sprintf("%s/applications/%s", c.graphURL, url.PathEscape(id))
-	body := &wireApplication{
-		DisplayName:    app.DisplayName,
-		IdentifierUris: app.IdentifierUris,
-		SignInAudience: app.SignInAudience,
-	}
-	return c.do(ctx, http.MethodPatch, endpoint, graphScope, body, nil, id)
-}
-
-// DeleteApplication deletes an application by object id.
-func (c *restClient) DeleteApplication(ctx context.Context, id string) error {
-	endpoint := fmt.Sprintf("%s/applications/%s", c.graphURL, url.PathEscape(id))
-	return c.do(ctx, http.MethodDelete, endpoint, graphScope, nil, nil, id)
-}
-
-// ListApplications lists applications in the tenant, following Graph paging.
-func (c *restClient) ListApplications(ctx context.Context) ([]*Application, error) {
-	endpoint := c.graphURL + "/applications"
-	var all []*Application
-
-	// Graph pages with @odata.nextLink.
-	for endpoint != "" {
-		var page struct {
-			Value    []wireApplication `json:"value"`
-			NextLink string            `json:"@odata.nextLink"`
-		}
-		if err := c.do(ctx, http.MethodGet, endpoint, graphScope, nil, &page, "applications"); err != nil {
-			return nil, err
-		}
-		for i := range page.Value {
-			all = append(all, page.Value[i].toDomain())
-		}
-		endpoint = page.NextLink
-	}
-	return all, nil
-}
-
-// GetServicePrincipal reads a service principal by object id.
-func (c *restClient) GetServicePrincipal(ctx context.Context, id string) (*ServicePrincipal, error) {
-	var out struct {
-		ID          string `json:"id"`
-		AppID       string `json:"appId"`
-		DisplayName string `json:"displayName"`
-	}
-	endpoint := fmt.Sprintf("%s/servicePrincipals/%s", c.graphURL, url.PathEscape(id))
-	if err := c.do(ctx, http.MethodGet, endpoint, graphScope, nil, &out, id); err != nil {
-		return nil, err
-	}
-	return &ServicePrincipal{ID: out.ID, AppID: out.AppID, DisplayName: out.DisplayName, ObjectID: out.ID}, nil
-}
-
-// CreateServicePrincipal creates a service principal for an application.
-func (c *restClient) CreateServicePrincipal(ctx context.Context, appID string) (*ServicePrincipal, error) {
-	if appID == "" {
-		return nil, fmt.Errorf("azure: application id is required")
-	}
-	var out struct {
-		ID          string `json:"id"`
-		AppID       string `json:"appId"`
-		DisplayName string `json:"displayName"`
-	}
-	body := map[string]string{"appId": appID}
-	if err := c.do(ctx, http.MethodPost, c.graphURL+"/servicePrincipals", graphScope, body, &out, appID); err != nil {
-		return nil, err
-	}
-	return &ServicePrincipal{ID: out.ID, AppID: out.AppID, DisplayName: out.DisplayName, ObjectID: out.ID}, nil
-}
-
-// DeleteServicePrincipal deletes a service principal by object id.
-func (c *restClient) DeleteServicePrincipal(ctx context.Context, id string) error {
-	endpoint := fmt.Sprintf("%s/servicePrincipals/%s", c.graphURL, url.PathEscape(id))
-	return c.do(ctx, http.MethodDelete, endpoint, graphScope, nil, nil, id)
-}
-
-// GetFederatedIdentityCredential reads one credential on an application.
-func (c *restClient) GetFederatedIdentityCredential(ctx context.Context, appID, credentialID string) (*FederatedIdentityCredential, error) {
-	var out wireFIC
-	endpoint := fmt.Sprintf("%s/applications/%s/federatedIdentityCredentials/%s",
-		c.graphURL, url.PathEscape(appID), url.PathEscape(credentialID))
-	if err := c.do(ctx, http.MethodGet, endpoint, graphScope, nil, &out, credentialID); err != nil {
-		return nil, err
-	}
-	return out.toDomain(), nil
-}
-
-// ListFederatedIdentityCredentials lists the credentials on an application.
-func (c *restClient) ListFederatedIdentityCredentials(ctx context.Context, appID string) ([]*FederatedIdentityCredential, error) {
-	var page struct {
-		Value []wireFIC `json:"value"`
-	}
-	endpoint := fmt.Sprintf("%s/applications/%s/federatedIdentityCredentials",
-		c.graphURL, url.PathEscape(appID))
-	if err := c.do(ctx, http.MethodGet, endpoint, graphScope, nil, &page, appID); err != nil {
-		return nil, err
-	}
-	out := make([]*FederatedIdentityCredential, 0, len(page.Value))
-	for i := range page.Value {
-		out = append(out, page.Value[i].toDomain())
 	}
 	return out, nil
 }
 
-// CreateFederatedIdentityCredential adds a credential to an application.
+func (c *restClient) CreateApplication(ctx context.Context, app *Application) (*Application, error) {
+	if app == nil || app.DisplayName == "" {
+		return nil, fmt.Errorf("azure: application display name is required")
+	}
+	// Single tenant unless asked otherwise.
+	body := Application{DisplayName: app.DisplayName, SignInAudience: "AzureADMyOrg", Tags: app.Tags}
+	if app.SignInAudience != "" {
+		body.SignInAudience = app.SignInAudience
+	}
+	out := &Application{}
+	if err := c.graphDo(ctx, http.MethodPost, c.graphPath("applications"), body, out, app.DisplayName); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// DeleteApplication deletes an application by object id.
+func (c *restClient) DeleteApplication(ctx context.Context, id string) error {
+	return c.graphDo(ctx, http.MethodDelete, c.graphPath("applications", id), nil, nil, id)
+}
+
+// ListApplications lists applications in the tenant, following Graph paging.
+func (c *restClient) ListApplications(ctx context.Context) ([]*Application, error) {
+	return graphList[Application](ctx, c, c.graphPath("applications"), "applications")
+}
+
+func (c *restClient) CreateServicePrincipal(ctx context.Context, appID string) (*ServicePrincipal, error) {
+	if appID == "" {
+		return nil, fmt.Errorf("azure: application id is required")
+	}
+	out := &ServicePrincipal{}
+	body := map[string]string{"appId": appID}
+	if err := c.graphDo(ctx, http.MethodPost, c.graphPath("servicePrincipals"), body, out, appID); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *restClient) GetFederatedIdentityCredential(ctx context.Context, appID, credentialID string) (*FederatedIdentityCredential, error) {
+	out := &FederatedIdentityCredential{}
+	endpoint := c.graphPath("applications", appID, "federatedIdentityCredentials", credentialID)
+	if err := c.graphDo(ctx, http.MethodGet, endpoint, nil, out, credentialID); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *restClient) ListFederatedIdentityCredentials(ctx context.Context, appID string) ([]*FederatedIdentityCredential, error) {
+	return graphList[FederatedIdentityCredential](ctx, c, c.graphPath("applications", appID, "federatedIdentityCredentials"), appID)
+}
+
 func (c *restClient) CreateFederatedIdentityCredential(ctx context.Context, appID string, cred *FederatedIdentityCredential) (*FederatedIdentityCredential, error) {
 	if err := validateFIC(cred); err != nil {
 		return nil, err
 	}
-
 	existing, err := c.ListFederatedIdentityCredentials(ctx, appID)
 	if err != nil {
 		return nil, fmt.Errorf("azure: counting existing federated credentials: %w", err)
@@ -201,38 +189,21 @@ func (c *restClient) CreateFederatedIdentityCredential(ctx context.Context, appI
 	if err := checkFICCapacity(len(existing), appID); err != nil {
 		return nil, err
 	}
-
-	var out wireFIC
-	endpoint := fmt.Sprintf("%s/applications/%s/federatedIdentityCredentials",
-		c.graphURL, url.PathEscape(appID))
-	if err := c.createFICPaced(ctx, endpoint, graphScope, cred, &out); err != nil {
+	// The id is the server's to assign.
+	body := *cred
+	body.ID = ""
+	out := &FederatedIdentityCredential{}
+	err = c.paced(ctx, func() error {
+		return c.graphDo(ctx, http.MethodPost, c.graphPath("applications", appID, "federatedIdentityCredentials"), body, out, cred.Name)
+	})
+	if err != nil {
 		return nil, err
 	}
-	return out.toDomain(), nil
+	return out, nil
 }
 
-// DeleteFederatedIdentityCredential removes a credential from an application.
 func (c *restClient) DeleteFederatedIdentityCredential(ctx context.Context, appID, credentialID string) error {
-	endpoint := fmt.Sprintf("%s/applications/%s/federatedIdentityCredentials/%s",
-		c.graphURL, url.PathEscape(appID), url.PathEscape(credentialID))
-	return c.do(ctx, http.MethodDelete, endpoint, graphScope, nil, nil, credentialID)
-}
-
-// createFICPaced serializes and paces federated-credential creation.
-func (c *restClient) createFICPaced(ctx context.Context, endpoint, scope string, cred *FederatedIdentityCredential, out any) error {
-	c.ficMu.Lock()
-	defer c.ficMu.Unlock()
-
-	if !c.lastFIC.IsZero() {
-		if wait := c.ficInterval - c.now().Sub(c.lastFIC); wait > 0 {
-			if err := c.sleep(ctx, wait); err != nil {
-				return err
-			}
-		}
-	}
-	err := c.do(ctx, http.MethodPost, endpoint, scope, ficFromDomain(cred), out, cred.Name)
-	c.lastFIC = c.now()
-	return err
+	return c.graphDo(ctx, http.MethodDelete, c.graphPath("applications", appID, "federatedIdentityCredentials", credentialID), nil, nil, credentialID)
 }
 
 // checkFICCapacity refuses the credential that would exceed Azure's cap.
@@ -283,26 +254,17 @@ func validateFIC(cred *FederatedIdentityCredential) error {
 	return nil
 }
 
-// FindServicePrincipalByAppID implements GraphClient.
 func (c *restClient) FindServicePrincipalByAppID(ctx context.Context, appID string) (*ServicePrincipal, error) {
 	if appID == "" {
 		return nil, fmt.Errorf("azure: application id is required")
 	}
+	// Percent-encoded, which Graph requires: it rejects '+' for a space in $filter.
+	endpoint := c.graphPath("servicePrincipals") + "?$filter=" + url.PathEscape("appId eq '"+appID+"'")
 	var page struct {
-		Value []struct {
-			ID          string `json:"id"`
-			AppID       string `json:"appId"`
-			DisplayName string `json:"displayName"`
-		} `json:"value"`
+		Value []*ServicePrincipal `json:"value"`
 	}
-	// Percent-encoded, not form-encoded: Graph rejects '+' for a space in $filter.
-	endpoint := c.graphURL + "/servicePrincipals?$filter=" + url.PathEscape("appId eq '"+appID+"'")
-	if err := c.do(ctx, http.MethodGet, endpoint, graphScope, nil, &page, appID); err != nil {
+	if err := c.graphDo(ctx, http.MethodGet, endpoint, nil, &page, appID); err != nil || len(page.Value) == 0 {
 		return nil, err
 	}
-	if len(page.Value) == 0 {
-		return nil, nil
-	}
-	sp := page.Value[0]
-	return &ServicePrincipal{ID: sp.ID, AppID: sp.AppID, DisplayName: sp.DisplayName, ObjectID: sp.ID}, nil
+	return page.Value[0], nil
 }

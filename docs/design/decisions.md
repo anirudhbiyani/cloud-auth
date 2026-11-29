@@ -79,3 +79,30 @@ Cloudflare Access has no workload identity federation — only service tokens an
 mTLS, which are shared secrets. Its 2026 change was prefixing those secrets with
 checksums so scanners can spot them: a mitigation, not an elimination. A client
 for it would have meant this project vending the thing it exists to remove.
+
+## Microsoft Graph is called without the Graph SDK
+
+Everything else that talks to a cloud goes through the vendor's SDK. Graph does
+not, and the reason is measured rather than a matter of taste: with
+`msgraph-sdk-go` the CLI binary was 182 MB.
+
+Two things combined. The SDK models every Graph resource, and gRPC (reached
+through `google.golang.org/api`) imports `golang.org/x/net/trace`, which makes
+the linker keep every exported method of every reachable type. The provider
+uses three resources; the binary carried all of them.
+
+Generating a client with Kiota from Microsoft's Graph description, limited to
+the five paths in use, still produced 3,689 files and an 87 MB binary, because
+`application` and `servicePrincipal` reference most of the model. Generating
+from a hand-trimmed description gave 60 MB, but the wire shapes were then
+hand-declared anyway, with a .NET generator added to the toolchain.
+
+So `provider/azure/client_graph.go` sends its requests through the `azcore`
+pipeline. Token acquisition, retries and the pinned transport are still the
+Azure SDK's; only the request and response shapes for applications, service
+principals and federated identity credentials are written here. That is 60 MB,
+or 41 MB with the tag below, and eight fewer modules.
+
+The `grpcnotrace` build tag is gRPC's own switch for dropping the `x/net/trace`
+import. The install instructions use it, and CI tests with it and fails if the
+stripped binary passes 60 MB, so a dependency that undoes this is noticed.

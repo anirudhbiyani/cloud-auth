@@ -1,11 +1,11 @@
 package source
 
 import (
+	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"sync"
@@ -14,11 +14,41 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
-	"github.com/anirudhbiyani/cloud-auth/internal/imds"
-	"github.com/anirudhbiyani/cloud-auth/internal/jwt"
+	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
 )
+
+// defaultIMDSEndpoint is the link-local EC2 instance metadata endpoint.
+const defaultIMDSEndpoint = "http://169.254.169.254"
+
+// imdsTimeout bounds one metadata request: off EC2 nothing answers at the link-local address.
+const imdsTimeout = 2 * time.Second
+
+// newIMDSClient builds the SDK's instance-metadata client the way this source uses it: IMDSv2 only (a failed session-token request is an error, never a token-less IMDSv1 read), one attempt, the endpoint given rather than one from the environment, and responses capped at 1 MiB. A nil hc is a client with no proxy that refuses redirects.
+func newIMDSClient(endpoint string, hc *http.Client) *imds.Client {
+	if hc == nil {
+		hc = httpx.NewMetadataClient(imdsTimeout)
+	}
+	return imds.New(imds.Options{
+		Endpoint:          endpoint,
+		HTTPClient:        httpx.LimitResponses(hc, 1<<20),
+		EnableFallback:    aws.FalseTernary,
+		ClientEnableState: imds.ClientEnabled,
+		Retryer:           aws.NopRetryer{},
+	})
+}
+
+// imdsGet reads one path under /latest/meta-data.
+func (a *AWS) imdsGet(ctx context.Context, path string) ([]byte, error) {
+	out, err := a.imds.GetMetadata(ctx, &imds.GetMetadataInput{Path: path})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = out.Content.Close() }()
+	return io.ReadAll(out.Content)
+}
 
 // DefaultSTSEndpoint is the global AWS STS endpoint used to build the GetCallerIdentity proof.
 const DefaultSTSEndpoint = "https://sts.amazonaws.com"
@@ -30,12 +60,9 @@ const defaultSigningRegion = "us-east-1"
 const credentialResolveTimeout = 10 * time.Second
 
 // emptyPayloadHash is SHA-256 of the empty string (GetCallerIdentity has no body).
-var emptyPayloadHash = func() string {
-	sum := sha256.Sum256(nil)
-	return hex.EncodeToString(sum[:])
-}()
+const emptyPayloadHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
-// AWS is the Source Identity Provider for EC2, ECS, Lambda, and EKS.
+// AWS is the Source Identity Provider for EC2, ECS, Lambda, and EKS (IRSA and Pod Identity).
 type AWS struct {
 	getenv      func(string) string
 	readFile    func(string) ([]byte, error)
@@ -54,15 +81,17 @@ type AWS struct {
 	outbound outboundState
 
 	// The ambient config is resolved once and reused.
-	cfgOnce sync.Once
+	cfgMu   sync.Mutex
+	cfgDone bool
 	cfg     aws.Config
 	cfgErr  error
 }
 
-// AWSOption configures an AWS provider.
 type AWSOption func(*AWS)
 
-func WithAWSEnv(f func(string) string) AWSOption             { return func(a *AWS) { a.getenv = f } }
+func WithAWSEnv(f func(string) string) AWSOption { return func(a *AWS) { a.getenv = f } }
+
+// WithAWSIMDS replaces the instance-metadata client. The default is IMDSv2 only; a replacement keeps that only if it sets EnableFallback to aws.FalseTernary.
 func WithAWSIMDS(c *imds.Client) AWSOption                   { return func(a *AWS) { a.imds = c } }
 func WithAWSRegion(r string) AWSOption                       { return func(a *AWS) { a.region = r } }
 func WithAWSCredentials(p aws.CredentialsProvider) AWSOption { return func(a *AWS) { a.creds = p } }
@@ -70,12 +99,11 @@ func WithAWSCredentials(p aws.CredentialsProvider) AWSOption { return func(a *AW
 // WithAWSK8sTokenClient injects a Kubernetes TokenRequest client used by the EKS-IRSA mint path to dynamically re-mint a projected token for a requested audience.
 func WithAWSK8sTokenClient(c k8sTokenMinter) AWSOption { return func(a *AWS) { a.k8sClient = c } }
 
-// NewAWS builds an AWS provider with defaults.
 func NewAWS(opts ...AWSOption) *AWS {
 	a := &AWS{
 		getenv:      os.Getenv,
 		readFile:    os.ReadFile,
-		imds:        imds.New(),
+		imds:        newIMDSClient(defaultIMDSEndpoint, nil),
 		stsEndpoint: DefaultSTSEndpoint,
 	}
 	for _, o := range opts {
@@ -94,7 +122,7 @@ func (a *AWS) subRuntime() string {
 		// Lambda vends task-role credentials in-process; it mints the SigV4 GetCallerIdentity proof, same as EC2/ECS.
 		return "lambda"
 	case a.getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI") != "":
-		// EKS Pod Identity agent vends creds over the full URI; not OIDC.
+		// The EKS Pod Identity agent vends the pod's role credentials over the full URI. There is no OIDC token on disk, so the proof comes from STS, as on EC2.
 		return "eks-pod-identity"
 	case a.getenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") != "",
 		a.getenv("ECS_CONTAINER_METADATA_URI_V4") != "",
@@ -112,17 +140,19 @@ func (a *AWS) Detect(ctx context.Context) (*core.Runtime, error) {
 	switch sub {
 	case "eks-irsa":
 		rt.Subject = a.getenv("AWS_ROLE_ARN")
-	case "eks-pod-identity":
-		rt.Federatable = false // deliberately not externally federatable
 	case "ec2":
-		arn, err := a.imds.Get(ctx, "/latest/meta-data/iam/info")
+		arn, err := a.imdsGet(ctx, "iam/info")
 		if err != nil {
 			// Try a lighter probe; if IMDS is unreachable, we're not on EC2.
-			if _, err2 := a.imds.Get(ctx, "/latest/meta-data/instance-id"); err2 != nil {
+			if _, err2 := a.imdsGet(ctx, "instance-id"); err2 != nil {
 				return nil, fmt.Errorf("%w: %v", core.ErrNotThisRuntime, err2)
 			}
 		} else {
-			rt.Subject = string(arn)
+			// iam/info is a JSON document; the subject is the instance profile inside it, not the whole body.
+			var info struct{ InstanceProfileArn string }
+			if json.Unmarshal(arn, &info) == nil {
+				rt.Subject = info.InstanceProfileArn
+			}
 		}
 	}
 	return rt, nil
@@ -136,50 +166,23 @@ func (a *AWS) Mint(ctx context.Context, audience string) (*core.SourceToken, err
 	switch a.subRuntime() {
 	case "eks-irsa":
 		return a.mintIRSA(ctx, audience)
-	case "eks-pod-identity":
-		return nil, fmt.Errorf("%w: EKS Pod Identity vends AWS-internal credentials that are not an "+
-			"externally-verifiable token; use an OIDC-native source such as EKS IRSA for cross-cloud federation",
-			core.ErrNonFederatableSource)
-	default: // ec2, ecs, lambda
+	default: // ec2, ecs, lambda, eks-pod-identity
 		return a.mintPrincipalProof(ctx, audience)
 	}
 }
 
 func (a *AWS) mintIRSA(ctx context.Context, audience string) (*core.SourceToken, error) {
-	raw, err := a.readFile(a.getenv("AWS_WEB_IDENTITY_TOKEN_FILE"))
-	if err != nil {
-		return nil, fmt.Errorf("aws: reading projected web identity token: %w", err)
-	}
-	claims, err := jwt.ParseUnverified(string(raw))
-	if err != nil {
-		return nil, fmt.Errorf("aws: parsing web identity token: %w", err)
-	}
-	// Fast path: the on-disk projected token already carries the requested aud.
-	if claims.HasAudience(audience) {
-		return oidcToken(string(raw), claims, audience), nil
-	}
-	// The projected SA token's aud is fixed by the pod's projected volume.
-	if token, available, err := mintDynamicAudienceToken(ctx, a.k8sClient, a.getenv, a.readFile, claims, audience); available {
-		if err != nil {
-			return nil, fmt.Errorf("aws: %w", err)
-		}
-		minted, _ := jwt.ParseUnverified(token)
-		return oidcToken(token, minted, audience), nil
-	}
-	// Not in-cluster (or TokenRequest unavailable): fail closed with guidance.
-	return nil, fmt.Errorf(
+	return mintProjected(ctx, "aws", "web identity token", a.getenv("AWS_WEB_IDENTITY_TOKEN_FILE"), a.k8sClient, a.getenv, a.readFile, audience,
 		"aws: projected web identity token audience %v does not include the requested audience %q; "+
-			"set the projected service-account token's audience to match the target",
-		claims.Audiences, audience)
+			"set the projected service-account token's audience to match the target")
 }
 
 // mintSigV4 builds and SigV4-signs a GetCallerIdentity request, then serializes it into the GCP-expected token shape ({url, method, headers}).
 func (a *AWS) mintSigV4(ctx context.Context, audience string) (*core.SourceToken, error) {
-	creds, region, src, err := a.resolveCreds(ctx)
+	creds, region, err := a.resolveCreds(ctx)
 	if err != nil {
 		return nil, err
 	}
-	_ = src // recorded on the token below
 	// The credential scope's region must match the endpoint: the global endpoint only accepts us-east-1, so sign against the regional one.
 	// ponytail: commercial partition only; aws-cn/aws-us-gov need their own DNS suffix when someone asks.
 	endpoint := a.stsEndpoint
@@ -219,60 +222,43 @@ func (a *AWS) mintSigV4(ctx context.Context, audience string) (*core.SourceToken
 		Kind:  core.AWSSigV4,
 		Value: string(value),
 		// Best-effort: the real principal is resolved by STS from the signature.
-		Subject:  src.AccessKeyID,
+		Subject:  creds.AccessKeyID,
 		Audience: audience,
 	}, nil
 }
 
 // ambientConfig loads the SDK's default configuration once.
 func (a *AWS) ambientConfig(ctx context.Context) (aws.Config, error) {
-	a.cfgOnce.Do(func() {
-		// Bound the lookup: the chain ends at link-local IMDS, and off-EC2 nothing answers there.
-		loadCtx, cancel := context.WithTimeout(ctx, credentialResolveTimeout)
-		defer cancel()
-		a.cfg, a.cfgErr = awsconfig.LoadDefaultConfig(loadCtx,
-			awsconfig.WithRetryMaxAttempts(2))
-	})
+	a.cfgMu.Lock()
+	defer a.cfgMu.Unlock()
+	if a.cfgDone {
+		return a.cfg, a.cfgErr
+	}
+	// Bound the lookup: the chain ends at link-local IMDS, and off-EC2 nothing answers there.
+	loadCtx, cancel := context.WithTimeout(ctx, credentialResolveTimeout)
+	defer cancel()
+	cfg, err := awsconfig.LoadDefaultConfig(loadCtx, awsconfig.WithRetryMaxAttempts(2))
+	// The caller's own cancellation is not an answer worth remembering for the life of the process.
+	if ctx.Err() != nil {
+		return cfg, err
+	}
+	a.cfg, a.cfgErr, a.cfgDone = cfg, err, true
 	return a.cfg, a.cfgErr
 }
 
-// CredentialSource describes which identity resolveCreds used, for diagnostics.
-type CredentialSource struct {
-	// Injected is true when the caller supplied a credentials provider.
-	Injected bool
-	// Provider is the SDK's name for the resolved source, when it reports one.
-	Provider string
-	// AccessKeyID is the resolved key id.
-	AccessKeyID string
-}
-
-// resolveCreds returns the credentials and region for SigV4 signing, plus which identity they came from.
-func (a *AWS) resolveCreds(ctx context.Context) (aws.Credentials, string, CredentialSource, error) {
-	region := a.region
-	if a.creds != nil {
-		c, err := a.creds.Retrieve(ctx)
+// resolveCreds returns the credentials and region for SigV4 signing, from the injected provider or else the ambient chain.
+func (a *AWS) resolveCreds(ctx context.Context) (aws.Credentials, string, error) {
+	provider, cfgRegion := a.creds, ""
+	if provider == nil {
+		cfg, err := a.ambientConfig(ctx)
 		if err != nil {
-			return aws.Credentials{}, "", CredentialSource{}, fmt.Errorf("aws: retrieving credentials: %w", err)
+			return aws.Credentials{}, "", fmt.Errorf("aws: loading config: %w", err)
 		}
-		if region == "" {
-			region = defaultSigningRegion
-		}
-		return c, region, CredentialSource{Injected: true, Provider: c.Source, AccessKeyID: c.AccessKeyID}, nil
+		provider, cfgRegion = cfg.Credentials, cfg.Region
 	}
-
-	cfg, err := a.ambientConfig(ctx)
+	c, err := provider.Retrieve(ctx)
 	if err != nil {
-		return aws.Credentials{}, "", CredentialSource{}, fmt.Errorf("aws: loading config: %w", err)
+		return aws.Credentials{}, "", fmt.Errorf("aws: retrieving credentials: %w", err)
 	}
-	c, err := cfg.Credentials.Retrieve(ctx)
-	if err != nil {
-		return aws.Credentials{}, "", CredentialSource{}, fmt.Errorf("aws: retrieving credentials: %w", err)
-	}
-	if region == "" {
-		region = cfg.Region
-	}
-	if region == "" {
-		region = defaultSigningRegion
-	}
-	return c, region, CredentialSource{Provider: c.Source, AccessKeyID: c.AccessKeyID}, nil
+	return c, cmp.Or(a.region, cfgRegion, defaultSigningRegion), nil
 }

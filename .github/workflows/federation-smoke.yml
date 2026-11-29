@@ -37,7 +37,7 @@ jobs:
           go-version: "1.27.4"
 
       - name: Build
-        run: go build -o cloud-auth .
+        run: go build -tags grpcnotrace -o cloud-auth .
 
       # Detection alone proves the half that needs no cloud account: that the
       # runner is recognised, the subject is reconstructed, and a token can be
@@ -63,7 +63,7 @@ jobs:
         run: |
           ./cloud-auth doctor \
             --to aws --role "${{ steps.role.outputs.arn }}" \
-            --audience sts.amazonaws.com --explain
+            --audience sts.amazonaws.com
 
           ./cloud-auth exec \
             --to aws --role "${{ steps.role.outputs.arn }}" \

@@ -7,7 +7,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
 )
@@ -115,5 +118,140 @@ func TestGCPMintPinsAudience(t *testing.T) {
 	}
 	if tok.Value == "" {
 		t.Error("token value (the JWT) must be set")
+	}
+}
+
+func TestGCPDetectCloudRun(t *testing.T) {
+	srv := fakeGCPMetadata(t, true)
+	g := NewGCP(WithGCPMetadataURL(srv.URL), WithGCPHTTPClient(srv.Client()),
+		WithGCPEnv(envFunc(map[string]string{"K_SERVICE": "my-service"})))
+	rt, err := g.Detect(context.Background())
+	if err != nil {
+		t.Fatalf("Detect: %v", err)
+	}
+	if rt.SubRuntime != "cloud-run" {
+		t.Errorf("subruntime = %q, want cloud-run", rt.SubRuntime)
+	}
+	if rt.Cloud != core.GCP || !rt.Federatable {
+		t.Errorf("runtime = %+v, want federatable gcp", rt)
+	}
+}
+
+func TestGCPDetectCloudFunctions(t *testing.T) {
+	srv := fakeGCPMetadata(t, true)
+	g := NewGCP(WithGCPMetadataURL(srv.URL), WithGCPHTTPClient(srv.Client()),
+		WithGCPEnv(envFunc(map[string]string{"FUNCTION_TARGET": "handler"})))
+	rt, err := g.Detect(context.Background())
+	if err != nil {
+		t.Fatalf("Detect: %v", err)
+	}
+	if rt.SubRuntime != "cloud-functions" {
+		t.Errorf("subruntime = %q, want cloud-functions", rt.SubRuntime)
+	}
+}
+
+func TestGCPCloudRunMintUsesMetadataIdentity(t *testing.T) {
+	srv := fakeGCPMetadata(t, true)
+	g := NewGCP(WithGCPMetadataURL(srv.URL), WithGCPHTTPClient(srv.Client()),
+		WithGCPEnv(envFunc(map[string]string{"K_SERVICE": "my-service"})))
+	tok, err := g.Mint(context.Background(), "sts.amazonaws.com")
+	if err != nil {
+		t.Fatalf("Mint: %v", err)
+	}
+	if tok.Kind != core.OIDC || tok.Audience != "sts.amazonaws.com" {
+		t.Errorf("token = %+v", tok)
+	}
+}
+
+// GKE hint (KUBERNETES_SERVICE_HOST) must still win over the serverless hints, preserving the existing detection ordering.
+func TestGCPDetectGKEStillPreferredOverServerless(t *testing.T) {
+	srv := fakeGCPMetadata(t, true)
+	g := NewGCP(WithGCPMetadataURL(srv.URL), WithGCPHTTPClient(srv.Client()),
+		WithGCPEnv(envFunc(map[string]string{
+			"KUBERNETES_SERVICE_HOST": "10.0.0.1",
+			"K_SERVICE":               "should-not-win",
+		})))
+	rt, err := g.Detect(context.Background())
+	if err != nil {
+		t.Fatalf("Detect: %v", err)
+	}
+	if rt.SubRuntime != "gke" {
+		t.Errorf("subruntime = %q, want gke", rt.SubRuntime)
+	}
+}
+
+// metadata.google.internal is a DNS name, and a name can be hijacked.
+func TestGCPRefusesAServerThatDoesNotEchoMetadataFlavor(t *testing.T) {
+	spoof := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Serves plausible content, but is not the metadata server.
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/identity"):
+			_, _ = w.Write([]byte(gcpJWT("sts.amazonaws.com")))
+		default:
+			_, _ = w.Write([]byte("ok"))
+		}
+	}))
+	defer spoof.Close()
+
+	g := NewGCP(WithGCPMetadataURL(spoof.URL), WithGCPHTTPClient(spoof.Client()),
+		WithGCPEnv(envFunc(nil)))
+
+	if _, err := g.Detect(context.Background()); err == nil {
+		t.Fatal("Detect accepted a server that is not the metadata service")
+	}
+
+	_, err := g.Mint(context.Background(), "sts.amazonaws.com")
+	if err == nil {
+		t.Fatal("Mint accepted a token from a server that is not the metadata service")
+	}
+	if !strings.Contains(err.Error(), "Metadata-Flavor") {
+		t.Errorf("error should name the failed check, got %v", err)
+	}
+}
+
+// The metadata library retries a failing server by itself; the read must still end within the budget rather than run the library's full schedule.
+func TestGCPMetadataRetriesAreBounded(t *testing.T) {
+	var calls int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt64(&calls, 1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	g := NewGCP(WithGCPMetadataURL(srv.URL), WithGCPHTTPClient(srv.Client()), WithGCPEnv(envFunc(nil)))
+	start := time.Now()
+	_, err := g.Mint(context.Background(), "sts.amazonaws.com")
+	if err == nil {
+		t.Fatal("want an error from a server that only answers 503")
+	}
+	if elapsed := time.Since(start); elapsed > gcpMetadataTimeout+time.Second {
+		t.Errorf("the read took %v; the budget is %v", elapsed, gcpMetadataTimeout)
+	}
+	if n := atomic.LoadInt64(&calls); n < 2 || n > 6 {
+		t.Errorf("made %d requests, want a retried but bounded read (2 to 6)", n)
+	}
+}
+
+// A redirect from the metadata address would carry the request, and the answer's trust, to another host.
+func TestGCPMetadataRefusesRedirects(t *testing.T) {
+	var reached bool
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached = true
+		w.Header().Set("Metadata-Flavor", "Google")
+		_, _ = w.Write([]byte(gcpJWT("sts.amazonaws.com")))
+	}))
+	defer elsewhere.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	// The default client, not the test server's: the refusal is the default client's property.
+	g := NewGCP(WithGCPMetadataURL(redirector.URL), WithGCPEnv(envFunc(nil)))
+	if _, err := g.Mint(context.Background(), "sts.amazonaws.com"); err == nil {
+		t.Fatal("Mint followed a redirect")
+	}
+	if reached {
+		t.Error("the redirect target was contacted")
 	}
 }

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
     branches: [main]
 
@@ -95,10 +95,30 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: go test -run 'Fuzz' ./...
 
+      # The integration harness is its own module, so ./... above does not reach it.
+      - name: Test (harness module)
+        shell: bash
+        run: go vet -C test/harness ./... && go test -C test/harness -race ./...
+
       # Build
       - name: Build
         shell: bash
         run: go build -v ./...
+
+      # The documented install uses -tags grpcnotrace: without it gRPC's
+      # x/net/trace import stops the linker pruning unused methods, which costs
+      # about 20 MB here (and cost over 100 MB while the full Microsoft Graph SDK
+      # was linked). Test with the tag so that build is
+      # exercised, and bound the size so a dependency that bloats the binary
+      # again fails here instead of going unnoticed.
+      - name: Build and test with the documented tag
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          go test -tags grpcnotrace ./...
+          go build -tags grpcnotrace -trimpath -ldflags='-s -w' -o /tmp/cloud-auth .
+          size=$(stat -c%s /tmp/cloud-auth)
+          echo "binary size: $size bytes"
+          test "$size" -lt 60000000
 
       # Security
       #

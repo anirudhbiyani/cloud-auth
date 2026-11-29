@@ -479,7 +479,7 @@ func TestLoadRejectsAnUnusableSourceDetect(t *testing.T) {
 			t.Errorf("Load accepted source.detect %q", bad)
 		}
 	}
-	for _, good := range []string{"auto", "aws", "aws-ec2", "gcp-gke"} {
+	for _, good := range []string{"auto", "aws", "aws-ec2", "gcp-gke", "azure-functions"} {
 		if _, err := Load(write(good)); err != nil {
 			t.Errorf("Load rejected valid source.detect %q: %v", good, err)
 		}
@@ -542,5 +542,57 @@ targets:
     scope: https://storage.azure.com/.default
 `); err != nil {
 		t.Errorf("a valid azure target should load: %v", err)
+	}
+}
+
+// A misspelled key must be an error: `sorce:` dropped silently lifts the runtime restriction the operator wrote.
+func TestLoadRejectsUnknownKeys(t *testing.T) {
+	typo := strings.Replace(validYAML, "source:", "sorce:", 1)
+	if typo == validYAML {
+		t.Fatal("validYAML has no source: block; the test proves nothing")
+	}
+	if _, err := Load(writeConfig(t, typo)); err == nil {
+		t.Error("Load accepted a config with the misspelled key `sorce:`")
+	}
+}
+
+func TestConfigExpressesAnthropicAndOpenAITargets(t *testing.T) {
+	c, err := Load(writeConfig(t, `
+version: 1
+targets:
+  - name: claude
+    cloud: anthropic
+    federation_rule: fdrl_1
+    organization: 00000000-0000-0000-0000-000000000000
+    service_account_id: svac_1
+    workspace: wrkspc_1
+    audience: https://api.anthropic.com
+  - name: gpt
+    cloud: openai
+    identity_provider: wip_1
+    service_account_id: sa_1
+`))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if tgt, err := c.Target("claude"); err != nil || tgt.Cloud() != core.Anthropic {
+		t.Errorf("claude: %v %v", tgt, err)
+	}
+	if tgt, err := c.Target("gpt"); err != nil || tgt.Cloud() != core.OpenAI {
+		t.Errorf("gpt: %v %v", tgt, err)
+	}
+}
+
+func TestServiceAccountIDIsForeignToAWS(t *testing.T) {
+	_, err := Load(writeConfig(t, `
+version: 1
+targets:
+  - name: a
+    cloud: aws
+    role: arn:aws:iam::123456789012:role/r
+    service_account_id: svac_1
+`))
+	if err == nil {
+		t.Error("service_account_id on an AWS target was accepted")
 	}
 }

@@ -77,7 +77,7 @@ done
 if [[ -n "${LAMBDA:-}" && " ${ACTIVE[*]} " == *" aws "* ]]; then
   info "building verifier for Lambda (linux/amd64 bootstrap)"
   ( cd "$REPO_ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-      go build -trimpath -ldflags='-s -w' -o "$STATE_DIR/bootstrap" ./test/harness/verifier )
+      go build -C test/harness -trimpath -ldflags='-s -w' -o "$STATE_DIR/bootstrap" ./verifier )
   ( cd "$STATE_DIR" && rm -f verifier-lambda.zip && zip -q -j verifier-lambda.zip bootstrap )
   tofu_apply aws lambda -var "zip_path=$STATE_DIR/verifier-lambda.zip" -var "region=${AWS_REGION:-us-east-1}"
 fi
@@ -108,7 +108,7 @@ fi
 # The SigV4 provider trusts ONE role: the Lambda's when present, else the EC2 instance's, else a
 # placeholder that matches nothing (the module requires a non-empty name).
 # ponytail: single role; make gcp/stage2 take a list if both runtimes must pass in one run.
-sigv4_role="$(jq -r '.lambda_role_name.value // empty' "$STATE_DIR/aws-lambda.json" 2>/dev/null)"
+sigv4_role="$(jq -r '.lambda_role_name.value // empty' "$STATE_DIR/aws-lambda.json" 2>/dev/null || true)"
 [[ -n "$sigv4_role" ]] || sigv4_role="$(fact aws ec2_role_name)"
 [[ -n "$sigv4_role" ]] || sigv4_role="cloud-auth-test-no-sigv4-source"
 
