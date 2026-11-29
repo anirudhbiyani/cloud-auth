@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/internal/providerkit"
 )
 
 // recordingWIF answers existence probes however the test wants and records every destructive call.
@@ -24,6 +25,8 @@ type recordingWIF struct {
 	providerGetErr   error
 	createProvErr    error
 	deleteErr        error
+	onCreateProv     func() // runs inside the provider create, e.g. to cancel the caller's context
+	deleteCtxErr     error  // the context error the pool delete saw
 	deletedPools     []string
 	deletedProviders []string
 
@@ -41,8 +44,9 @@ func (r *recordingWIF) GetWorkloadIdentityPool(context.Context, string) (*Worklo
 func (r *recordingWIF) CreateWorkloadIdentityPool(context.Context, string, string, *WorkloadIdentityPool) (*WorkloadIdentityPool, error) {
 	return &WorkloadIdentityPool{}, nil
 }
-func (r *recordingWIF) DeleteWorkloadIdentityPool(_ context.Context, name string) error {
+func (r *recordingWIF) DeleteWorkloadIdentityPool(ctx context.Context, name string) error {
 	r.deletedPools = append(r.deletedPools, name)
+	r.deleteCtxErr = ctx.Err()
 	return r.deleteErr
 }
 func (r *recordingWIF) GetWorkloadIdentityPoolProvider(context.Context, string) (*WorkloadIdentityPoolProvider, error) {
@@ -52,6 +56,9 @@ func (r *recordingWIF) GetWorkloadIdentityPoolProvider(context.Context, string) 
 	return &WorkloadIdentityPoolProvider{}, r.providerGetErr
 }
 func (r *recordingWIF) CreateWorkloadIdentityPoolProvider(context.Context, string, string, *WorkloadIdentityPoolProvider) (*WorkloadIdentityPoolProvider, error) {
+	if r.onCreateProv != nil {
+		r.onCreateProv()
+	}
 	return nil, r.createProvErr
 }
 func (r *recordingWIF) DeleteWorkloadIdentityPoolProvider(_ context.Context, name string) error {
@@ -105,6 +112,30 @@ func TestRollbackLeavesAPreexistingPool(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "failed to create workload identity provider") {
 		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+// A caller that cancels mid-setup must not orphan the pool this run created: the rollback runs on a detached context.
+func TestPoolRollbackSurvivesACancelledCaller(t *testing.T) {
+	notFound := core.ErrNotFound("resource", "x")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	wif := &recordingWIF{
+		poolGetErr:     notFound,
+		providerGetErr: notFound,
+		createProvErr:  context.Canceled,
+		onCreateProv:   cancel,
+	}
+	p := New(WithWorkloadIdentityClient(wif), WithIAMClient(&setupIAM{policy: &IAMPolicy{}}))
+
+	if _, err := p.Setup(ctx, scopedSpec(), core.SetupOptions{}); err == nil {
+		t.Fatal("want the create failure to surface")
+	}
+	if len(wif.deletedPools) != 1 {
+		t.Fatalf("deleted pools = %v, want the one this run created", wif.deletedPools)
+	}
+	if wif.deleteCtxErr != nil {
+		t.Errorf("the pool delete ran on a dead context: %v", wif.deleteCtxErr)
 	}
 }
 
@@ -285,10 +316,10 @@ func TestSetupRefusesAnExistingProviderThatDiffers(t *testing.T) {
 
 // "404" inside a refusal's text (a project number, a resource name) is not absence.
 func TestNotFoundIsTypedNotTextual(t *testing.T) {
-	if isNotFoundError(errors.New("403 permission denied on projects/140400000000/serviceAccounts/x")) {
+	if providerkit.IsNotFound(errors.New("403 permission denied on projects/140400000000/serviceAccounts/x")) {
 		t.Error("a 403 whose message contains 404 was treated as not-found")
 	}
-	if !isNotFoundError(&apiError{StatusCode: 404}) {
+	if !providerkit.IsNotFound(&apiError{StatusCode: 404}) {
 		t.Error("a typed 404 was not treated as not-found")
 	}
 }

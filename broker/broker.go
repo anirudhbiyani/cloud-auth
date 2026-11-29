@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/internal/exchange"
 	"github.com/anirudhbiyani/cloud-auth/source"
 	"github.com/anirudhbiyani/cloud-auth/target"
 )
@@ -31,7 +32,7 @@ func WithExchangerFor(f func(core.Cloud) (core.Exchanger, error)) Option {
 
 // New builds a Broker with the default registry (GitHub Actions→AWS→GCP→Azure) and the default exchanger dispatcher.
 func New(opts ...Option) *Broker {
-	b := &Broker{registry: source.Default(), exchangerFor: target.For, retryDelay: 500 * time.Millisecond}
+	b := &Broker{registry: source.Default(), exchangerFor: target.For, retryDelay: exchange.DefaultRetryDelay}
 	for _, o := range opts {
 		o(b)
 	}
@@ -57,23 +58,7 @@ func (b *Broker) Exchange(ctx context.Context, target core.Target) (*core.Creden
 	if err != nil {
 		return nil, rt, err
 	}
-	tok, err := prov.Mint(ctx, target.Audience())
-	if err != nil {
-		return nil, rt, err
-	}
-	creds, err := ex.Exchange(ctx, tok, target)
-	// An Anthropic proof is single-use, so its exchanger never resends one. A transient failure is retried here instead, with a freshly minted proof each time.
-	for attempt := 1; err != nil && attempt <= 2 && target.Cloud() == core.Anthropic && core.IsRetryable(err); attempt++ {
-		select {
-		case <-ctx.Done():
-			return nil, rt, ctx.Err()
-		case <-time.After(time.Duration(attempt) * b.retryDelay):
-		}
-		if tok, err = prov.Mint(ctx, target.Audience()); err != nil {
-			return nil, rt, err
-		}
-		creds, err = ex.Exchange(ctx, tok, target)
-	}
+	creds, err := exchange.Do(ctx, prov, ex, target, b.retryDelay)
 	if err != nil {
 		return nil, rt, err
 	}

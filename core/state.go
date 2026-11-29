@@ -115,7 +115,7 @@ func NewFileStateStore(filePath string) (*FileStateStore, error) {
 		},
 	}
 
-	if err := s.load(); err != nil && !os.IsNotExist(err) {
+	if err := s.load(); err != nil {
 		return nil, fmt.Errorf("failed to load state: %w", err)
 	}
 
@@ -238,7 +238,7 @@ func (s *FileStateStore) update(ctx context.Context, op string, fn func() bool) 
 	}
 
 	// Re-read inside the lock: our in-memory copy may predate another process's writes, and saving over them would lose its records — which makes the resources they describe undeletable.
-	if err := s.load(); err != nil && !os.IsNotExist(err) {
+	if err := s.load(); err != nil {
 		return fmt.Errorf("failed to re-read state before %s: %w", op, err)
 	}
 	if !fn() {
@@ -258,7 +258,7 @@ func (s *FileStateStore) Save(ctx context.Context, ref MechanismRef) error {
 func (s *FileStateStore) Get(ctx context.Context, id string) (*MechanismRef, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.load(); err != nil && !os.IsNotExist(err) {
+	if err := s.load(); err != nil {
 		return nil, fmt.Errorf("failed to re-read state: %w", err)
 	}
 
@@ -272,7 +272,7 @@ func (s *FileStateStore) Get(ctx context.Context, id string) (*MechanismRef, err
 func (s *FileStateStore) List(ctx context.Context, filter ListFilter) ([]MechanismRef, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.load(); err != nil && !os.IsNotExist(err) {
+	if err := s.load(); err != nil {
 		return nil, fmt.Errorf("failed to re-read state: %w", err)
 	}
 

@@ -5,16 +5,13 @@ import (
 	"context"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/internal/exchange"
 )
 
 // newCache builds a credential cache whose fetch mints a source proof and exchanges it at the target.
 func newCache(src core.SourceProvider, ex core.Exchanger, target core.Target, opts []Option) *credCache {
 	fetch := func(ctx context.Context) (*core.Credentials, error) {
-		tok, err := src.Mint(ctx, target.Audience())
-		if err != nil {
-			return nil, err
-		}
-		return ex.Exchange(ctx, tok, target)
+		return exchange.Do(ctx, src, ex, target, exchange.DefaultRetryDelay)
 	}
 	return newCredCache(fetch, opts...)
 }

@@ -143,13 +143,12 @@ func TestBuildReportSummaryAndExitCode(t *testing.T) {
 	results := []CaseResult{
 		{Name: "a", Status: StatusPass, Probe: ProbeResult{Status: ProbeOK}},
 		{Name: "b", Status: StatusFail, Error: "boom"},
-		{Name: "c", Status: StatusSkip},
 		{Name: "d", Status: StatusPass, Probe: ProbeResult{Status: ProbeSoftFail}},
 		{Name: "e", Status: StatusPass, Probe: ProbeResult{Status: ProbeUnimplemented}},
 	}
 	rep := BuildReport("run-1", RuntimeAWSEC2, nil, results, time.Now(), 5*time.Millisecond)
 
-	want := Summary{Total: 5, Passed: 3, Failed: 1, Skipped: 1, SoftProbeFailures: 1, ProbesUnimplemented: 1}
+	want := Summary{Total: 4, Passed: 3, Failed: 1, SoftProbeFailures: 1, ProbesUnimplemented: 1}
 	if rep.Summary != want {
 		t.Errorf("summary = %+v, want %+v", rep.Summary, want)
 	}

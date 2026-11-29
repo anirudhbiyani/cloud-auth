@@ -36,11 +36,11 @@
 ## Install
 
 ```bash
-go install github.com/anirudhbiyani/cloud-auth@latest   # CLI
+go install -tags grpcnotrace github.com/anirudhbiyani/cloud-auth@latest   # CLI
 go get github.com/anirudhbiyani/cloud-auth              # library
 ```
 
-cloud-auth is installed from source; no pre-built binaries are published. You need Go 1.27.4 or newer, and the first build takes a minute or so because it compiles the cloud vendors' SDKs. Pin a release with `@v<version>` in place of `@latest`.
+cloud-auth is installed from source; no pre-built binaries are published. You need Go 1.27.4 or newer, and the first build takes a minute or so because it compiles the cloud vendors' SDKs. Pin a release with `@v<version>` in place of `@latest`. The `grpcnotrace` tag is optional but cuts the binary from about 60 MB to about 40 MB: it drops gRPC's debug tracing, which cloud-auth does not use and which otherwise stops the linker pruning unused SDK code.
 
 ## Quick start
 

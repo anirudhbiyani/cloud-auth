@@ -848,3 +848,15 @@ func TestErrorDetailsReachStderr(t *testing.T) {
 		t.Errorf("an error without details printed %q", stderr.String())
 	}
 }
+
+// providers takes no arguments; a stray one is refused like on every other command, not silently ignored.
+func TestProvidersRejectsArguments(t *testing.T) {
+	for _, args := range [][]string{{"--bogus"}, {"extra"}} {
+		if err := cmdProviders(t.Context(), args); err == nil {
+			t.Errorf("providers %v: want an error", args)
+		}
+	}
+	if err := cmdProviders(t.Context(), nil); err != nil {
+		t.Errorf("providers: %v", err)
+	}
+}

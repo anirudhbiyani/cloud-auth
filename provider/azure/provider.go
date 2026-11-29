@@ -3,7 +3,6 @@ package azure
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/anirudhbiyani/cloud-auth/broker"
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/internal/providerkit"
 )
 
 type Provider struct {
@@ -228,7 +228,7 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 		if p.graphClient != nil {
 			var err error
 			if existing, err = p.findApplicationByDisplayName(ctx, spec.ApplicationDisplayName); err != nil {
-				return nil, permErr("failed to look up application by display name", err)
+				return nil, providerkit.PermErr(core.Azure, "failed to look up application by display name", err)
 			}
 		}
 		// A display name is not an identity: anyone who can register an application can take a predictable one first, and adopting theirs would hang this trust on an app they own. Only one carrying the tag this tool writes is adopted.
@@ -252,7 +252,7 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 				Tags:           []string{cloudAuthAppTag},
 			})
 			if err != nil {
-				return nil, permErr("failed to create application", err)
+				return nil, providerkit.PermErr(core.Azure, "failed to create application", err)
 			}
 			appID = app.AppID
 			appObjectID = app.ID
@@ -270,13 +270,13 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 		if !createdApp {
 			var err error
 			if sp, err = p.graphClient.FindServicePrincipalByAppID(ctx, appID); err != nil {
-				return nil, permErr("failed to look up service principal", err)
+				return nil, providerkit.PermErr(core.Azure, "failed to look up service principal", err)
 			}
 		}
 		if sp == nil {
 			var err error
 			if sp, err = p.graphClient.CreateServicePrincipal(ctx, appID); err != nil {
-				return nil, undo(ctx, createdApp, permErr("failed to create service principal", err), "application/"+appObjectID, func(rctx context.Context) error {
+				return nil, undo(ctx, createdApp, providerkit.PermErr(core.Azure, "failed to create service principal", err), "application/"+appObjectID, func(rctx context.Context) error {
 					return p.graphClient.DeleteApplication(rctx, appObjectID)
 				})
 			}
@@ -292,7 +292,7 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 		if !createdApp {
 			existing, err := p.graphClient.ListFederatedIdentityCredentials(ctx, appObjectID)
 			if err != nil {
-				return nil, permErr("failed to list federated credentials", err)
+				return nil, providerkit.PermErr(core.Azure, "failed to list federated credentials", err)
 			}
 			for _, c := range existing {
 				if c != nil && c.Name == spec.FederatedCredentialName {
@@ -319,7 +319,7 @@ func (p *Provider) setupAppRegistrationFederated(ctx context.Context, spec *core
 			Description: "Created by cloud-auth",
 		})
 		if err != nil {
-			return nil, undo(ctx, createdApp, permErr("failed to create federated credential", err), "application/"+appObjectID, func(rctx context.Context) error {
+			return nil, undo(ctx, createdApp, providerkit.PermErr(core.Azure, "failed to create federated credential", err), "application/"+appObjectID, func(rctx context.Context) error {
 				return p.graphClient.DeleteApplication(rctx, appObjectID)
 			})
 		}
@@ -394,9 +394,9 @@ func (p *Provider) setupManagedIdentityFederated(ctx context.Context, spec *core
 		switch {
 		case err == nil:
 			identityExists = true
-		case isNotFoundError(err):
+		case providerkit.IsNotFound(err):
 		default:
-			return nil, permErr("could not determine whether the managed identity exists", err)
+			return nil, providerkit.PermErr(core.Azure, "could not determine whether the managed identity exists", err)
 		}
 	}
 
@@ -408,7 +408,7 @@ func (p *Provider) setupManagedIdentityFederated(ctx context.Context, spec *core
 			var err error
 			mi, err = p.armClient.CreateManagedIdentity(ctx, spec.SubscriptionID, spec.ResourceGroup, spec.ManagedIdentityName, "eastus")
 			if err != nil {
-				return nil, permErr("failed to create managed identity", err)
+				return nil, providerkit.PermErr(core.Azure, "failed to create managed identity", err)
 			}
 			createdIdentity = true
 		}
@@ -439,7 +439,7 @@ func (p *Provider) setupManagedIdentityFederated(ctx context.Context, spec *core
 				Audiences: audiencesOrDefault(spec),
 			})
 		if err != nil {
-			return nil, undo(ctx, createdIdentity, permErr("failed to create federated credential", err), "managed-identity/"+spec.ManagedIdentityName, func(rctx context.Context) error {
+			return nil, undo(ctx, createdIdentity, providerkit.PermErr(core.Azure, "failed to create federated credential", err), "managed-identity/"+spec.ManagedIdentityName, func(rctx context.Context) error {
 				return p.armClient.DeleteManagedIdentity(rctx, spec.SubscriptionID, spec.ResourceGroup, spec.ManagedIdentityName)
 			})
 		}
@@ -537,14 +537,14 @@ func (p *Provider) Delete(ctx context.Context, ref core.MechanismRef, opts core.
 		// Delete federated credential first
 		if appID := ref.ResourceIDs["app_object_id"]; appID != "" {
 			if credID := ref.ResourceIDs["federated_credential_id"]; credID != "" {
-				if err := p.graphClient.DeleteFederatedIdentityCredential(ctx, appID, credID); err != nil && !isNotFoundError(err) {
-					return permErr("failed to delete federated credential", err)
+				if err := p.graphClient.DeleteFederatedIdentityCredential(ctx, appID, credID); err != nil && !providerkit.IsNotFound(err) {
+					return providerkit.PermErr(core.Azure, "failed to delete federated credential", err)
 				}
 			}
 
 			if ref.Owned {
-				if err := p.graphClient.DeleteApplication(ctx, appID); err != nil && !isNotFoundError(err) {
-					return permErr("failed to delete application", err)
+				if err := p.graphClient.DeleteApplication(ctx, appID); err != nil && !providerkit.IsNotFound(err) {
+					return providerkit.PermErr(core.Azure, "failed to delete application", err)
 				}
 			}
 		}
@@ -561,8 +561,8 @@ func (p *Provider) Delete(ctx context.Context, ref core.MechanismRef, opts core.
 					ref.ResourceIDs["subscription_id"],
 					ref.ResourceIDs["resource_group"],
 					identityName, credName)
-				if err != nil && !isNotFoundError(err) {
-					return permErr("failed to delete federated credential", err)
+				if err != nil && !providerkit.IsNotFound(err) {
+					return providerkit.PermErr(core.Azure, "failed to delete federated credential", err)
 				}
 			}
 
@@ -571,26 +571,14 @@ func (p *Provider) Delete(ctx context.Context, ref core.MechanismRef, opts core.
 					ref.ResourceIDs["subscription_id"],
 					ref.ResourceIDs["resource_group"],
 					identityName)
-				if err != nil && !isNotFoundError(err) {
-					return permErr("failed to delete managed identity", err)
+				if err != nil && !providerkit.IsNotFound(err) {
+					return providerkit.PermErr(core.Azure, "failed to delete managed identity", err)
 				}
 			}
 		}
 	}
 
 	return nil
-}
-
-// isNotFoundError reports whether err means "the resource is absent", as opposed to "we could not tell" — a distinction Setup's create-or-update decision and the delete path both depend on.
-func isNotFoundError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if core.IsCategory(err, core.ErrCategoryNotFound) {
-		return true
-	}
-	var notFound interface{ NotFound() bool }
-	return errors.As(err, &notFound) && notFound.NotFound()
 }
 
 // Validators
@@ -681,7 +669,7 @@ func undo(ctx context.Context, owned bool, failure error, resource string, remov
 		return failure
 	}
 	// The failure may be the caller's context ending, and cleanup must still run.
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	rctx, cancel := providerkit.RollbackContext(ctx)
 	defer cancel()
 	if err := remove(rctx); err != nil {
 		return &core.RollbackError{OriginalError: failure, RollbackErrors: []error{err}, OrphanedResources: []string{resource}}
@@ -706,7 +694,7 @@ func credentialMismatch(live *FederatedIdentityCredential, spec *core.AzureFeder
 // audiencesOrDefault returns the spec's audiences, or the token-exchange audience Entra expects when none is given.
 func audiencesOrDefault(spec *core.AzureFederatedCredentialSpec) []string {
 	if len(spec.Audiences) == 0 {
-		return []string{"api://AzureADTokenExchange"}
+		return []string{core.DefaultAzureAudience}
 	}
 	return spec.Audiences
 }
@@ -783,10 +771,10 @@ func (p *Provider) revokeRoles(ctx context.Context, ref core.MechanismRef) error
 		}
 		live, err := p.armClient.ListRoleAssignments(ctx, scope, principalID)
 		if err != nil {
-			if isNotFoundError(err) {
+			if providerkit.IsNotFound(err) {
 				continue
 			}
-			return permErr("failed to list role assignments", err)
+			return providerkit.PermErr(core.Azure, "failed to list role assignments", err)
 		}
 		for _, a := range live {
 			// Only the assignment made AT this scope: one inherited from above was not created here.
@@ -794,15 +782,10 @@ func (p *Provider) revokeRoles(ctx context.Context, ref core.MechanismRef) error
 				continue
 			}
 			id := a.ID[strings.LastIndex(a.ID, "/")+1:]
-			if err := p.armClient.DeleteRoleAssignment(ctx, scope, id); err != nil && !isNotFoundError(err) {
-				return permErr("failed to delete role assignment", err)
+			if err := p.armClient.DeleteRoleAssignment(ctx, scope, id); err != nil && !providerkit.IsNotFound(err) {
+				return providerkit.PermErr(core.Azure, "failed to delete role assignment", err)
 			}
 		}
 	}
 	return nil
-}
-
-// permErr is a permission failure from this provider, wrapping the API error that caused it.
-func permErr(msg string, err error) *core.CloudAuthError {
-	return core.ErrPermission(msg).WithCause(err).WithProvider(core.Azure)
 }

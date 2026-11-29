@@ -4,7 +4,6 @@ package gcp
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/anirudhbiyani/cloud-auth/broker"
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/internal/providerkit"
 )
 
 type Provider struct {
@@ -210,7 +210,7 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 		_, err := p.wifClient.GetWorkloadIdentityPool(ctx, poolName)
 		// Anything but success or "not found" leaves the pool's existence unknown.
 		poolExists = err == nil
-		poolKnown = poolExists || isNotFoundError(err)
+		poolKnown = poolExists || providerkit.IsNotFound(err)
 	}
 
 	if !poolExists {
@@ -230,7 +230,7 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 					Description: "Created by cloud-auth",
 				})
 			if err != nil {
-				return nil, permErr("failed to create workload identity pool", err)
+				return nil, providerkit.PermErr(core.GCP, "failed to create workload identity pool", err)
 			}
 			createdPool = true
 		}
@@ -276,8 +276,11 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 			_, err := p.wifClient.CreateWorkloadIdentityPoolProvider(ctx, poolName, spec.ProviderID, providerConfig)
 			if err != nil {
 				// Roll the pool back only if THIS run created it.
-				failure := permErr("failed to create workload identity provider", err)
+				failure := providerkit.PermErr(core.GCP, "failed to create workload identity provider", err)
 				if createdPool {
+					// The failure may BE the caller's context ending; cleanup must still run.
+					ctx, cancel := providerkit.RollbackContext(ctx)
+					defer cancel()
 					if delErr := p.wifClient.DeleteWorkloadIdentityPool(ctx, poolName); delErr != nil {
 						return nil, &core.RollbackError{
 							OriginalError:     failure,
@@ -301,7 +304,7 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 	// A failure from here on must take the pool and provider this run created with it: a live run left an ACTIVE pool behind when the binding was refused. A dry run created nothing.
 	rollback := func(failure error) error {
 		// The failure may BE the caller's context ending; cleanup must still run.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		ctx, cancel := providerkit.RollbackContext(ctx)
 		defer cancel()
 		var errs []error
 		var orphaned []string
@@ -345,7 +348,7 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 			if !opts.DryRun && p.iamClient != nil {
 				_, err := p.iamClient.CreateServiceAccount(ctx, spec.ProjectID, accountID, "Cloud-auth managed SA")
 				if err != nil {
-					return nil, rollback(permErr("failed to create service account", err))
+					return nil, rollback(providerkit.PermErr(core.GCP, "failed to create service account", err))
 				}
 			}
 		}
@@ -358,7 +361,7 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 		saResource := fmt.Sprintf("projects/%s/serviceAccounts/%s", spec.ProjectID, spec.ServiceAccountEmail)
 		policy, err := p.iamClient.GetIAMPolicy(ctx, saResource)
 		if err != nil {
-			return nil, rollback(permErr("failed to get service account IAM policy", err))
+			return nil, rollback(providerkit.PermErr(core.GCP, "failed to get service account IAM policy", err))
 		}
 
 		// Add workload identity user binding, scoped as narrowly as the spec allows.
@@ -373,7 +376,7 @@ func (p *Provider) setupWorkloadIdentityPool(ctx context.Context, spec *core.GCP
 		}
 
 		if err := p.iamClient.SetIAMPolicy(ctx, saResource, policy); err != nil {
-			return nil, rollback(permErr("failed to set service account IAM policy", err))
+			return nil, rollback(providerkit.PermErr(core.GCP, "failed to set service account IAM policy", err))
 		}
 	}
 
@@ -517,8 +520,8 @@ func (p *Provider) deleteWorkloadIdentityPool(ctx context.Context, ref core.Mech
 
 	// Step 1: Delete this mechanism's provider.
 	if providerName := ref.ResourceIDs["provider_name"]; providerName != "" {
-		if err := p.wifClient.DeleteWorkloadIdentityPoolProvider(ctx, providerName); err != nil && !isNotFoundError(err) {
-			return permErr("failed to delete workload identity provider", err)
+		if err := p.wifClient.DeleteWorkloadIdentityPoolProvider(ctx, providerName); err != nil && !providerkit.IsNotFound(err) {
+			return providerkit.PermErr(core.GCP, "failed to delete workload identity provider", err)
 		}
 	}
 
@@ -526,8 +529,8 @@ func (p *Provider) deleteWorkloadIdentityPool(ctx context.Context, ref core.Mech
 	shared := false
 	if poolName != "" {
 		others, err := p.wifClient.ListWorkloadIdentityPoolProviders(ctx, poolName)
-		if err != nil && !isNotFoundError(err) {
-			return permErr("failed to list the pool's remaining providers", err)
+		if err != nil && !providerkit.IsNotFound(err) {
+			return providerkit.PermErr(core.GCP, "failed to list the pool's remaining providers", err)
 		}
 		for _, o := range others {
 			if o != nil && o.State != "DELETED" {
@@ -552,12 +555,12 @@ func (p *Provider) deleteWorkloadIdentityPool(ctx context.Context, ref core.Mech
 		}
 		saResource := fmt.Sprintf("projects/%s/serviceAccounts/%s", ref.ResourceIDs["project_id"], sa)
 		policy, err := p.iamClient.GetIAMPolicy(ctx, saResource)
-		if err != nil && !isNotFoundError(err) {
-			return permErr("failed to get service account IAM policy", err)
+		if err != nil && !providerkit.IsNotFound(err) {
+			return providerkit.PermErr(core.GCP, "failed to get service account IAM policy", err)
 		}
 		if policy != nil && removeMembers(policy, drop) {
 			if err := p.iamClient.SetIAMPolicy(ctx, saResource, policy); err != nil {
-				return permErr("failed to revoke impersonation on the service account", err)
+				return providerkit.PermErr(core.GCP, "failed to revoke impersonation on the service account", err)
 			}
 		}
 	}
@@ -565,8 +568,8 @@ func (p *Provider) deleteWorkloadIdentityPool(ctx context.Context, ref core.Mech
 	// Step 3: Delete the pool only if this mechanism created it and nothing else uses it. Older refs did not record who created the pool; for those, Owned is all there is.
 	created, known := ref.ResourceIDs["created_pool"]
 	if poolName != "" && !shared && (created == "true" || (!known && ref.Owned)) {
-		if err := p.wifClient.DeleteWorkloadIdentityPool(ctx, poolName); err != nil && !isNotFoundError(err) {
-			return permErr("failed to delete workload identity pool", err)
+		if err := p.wifClient.DeleteWorkloadIdentityPool(ctx, poolName); err != nil && !providerkit.IsNotFound(err) {
+			return providerkit.PermErr(core.GCP, "failed to delete workload identity pool", err)
 		}
 	}
 
@@ -688,19 +691,6 @@ func buildCredentialsConfig(spec *core.GCPWorkloadIdentityPoolSpec) (string, err
 	return string(out), nil
 }
 
-// isNotFoundError reports whether err means "the resource is absent", as opposed to "we could not tell" — a distinction Setup's create-or-update decision and the rollback both depend on.
-func isNotFoundError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if core.IsCategory(err, core.ErrCategoryNotFound) {
-		return true
-	}
-	// Typed checks only. Matching "404" or "not found" in the text also matches a 403 whose message quotes a project number or resource name containing it, and Delete would then report success on a resource it was refused.
-	var apiErr interface{ NotFound() bool }
-	return errors.As(err, &apiErr) && apiErr.NotFound()
-}
-
 // Resource-name shapes: ids are lowercase letters, digits and hyphens, so nothing in them can add a path segment or a query.
 var (
 	poolNameRE     = regexp.MustCompile(`^projects/[a-z0-9-]+/locations/global/workloadIdentityPools/[a-z0-9-]+$`)
@@ -776,8 +766,3 @@ func serviceAccountExists(client IAMClient, projectID, email string) core.Valida
 }
 
 func init() { core.MustRegister(New()) }
-
-// permErr is a permission failure from this provider, wrapping the API error that caused it.
-func permErr(msg string, err error) *core.CloudAuthError {
-	return core.ErrPermission(msg).WithCause(err).WithProvider(core.GCP)
-}

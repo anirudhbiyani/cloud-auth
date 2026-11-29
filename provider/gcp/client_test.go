@@ -14,8 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/anirudhbiyani/cloud-auth/core"
 	"golang.org/x/oauth2"
+
+	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/internal/providerkit"
 )
 
 // A fake GCP.
@@ -98,7 +100,7 @@ func TestAPIErrorIsTypedNotFound(t *testing.T) {
 	if !apiErr.NotFound() {
 		t.Error("NotFound() = false for a 404 NOT_FOUND")
 	}
-	if !isNotFoundError(err) {
+	if !providerkit.IsNotFound(err) {
 		t.Error("isNotFoundError = false; the typed path did not fire")
 	}
 }
@@ -120,7 +122,7 @@ func TestAPIErrorDistinguishesPermissionFromAbsence(t *testing.T) {
 		t.Fatal("want an error")
 	}
 	// This is the distinction the destructive-rollback fix depends on: a denied read is NOT evidence the pool is absent.
-	if isNotFoundError(err) {
+	if providerkit.IsNotFound(err) {
 		t.Errorf("a 403 read as absence: %v", err)
 	}
 }

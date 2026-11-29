@@ -16,8 +16,10 @@ import (
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+
 	"github.com/anirudhbiyani/cloud-auth/core"
 	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
+	"github.com/anirudhbiyani/cloud-auth/internal/providerkit"
 )
 
 // A fake Azure speaking the documented Graph, ARM and Entra wire shapes.
@@ -271,7 +273,7 @@ func TestCreateFICIsSerializedAndPaced(t *testing.T) {
 
 // Entra hides the actionable identifier inside error_description; the code field is "invalid_client" for a dozen distinct causes.
 func TestParseAPIErrorExtractsTheAADSTSCode(t *testing.T) {
-	err := parseAPIError(http.StatusUnauthorized, []byte(
+	err := newAPIError(http.StatusUnauthorized, []byte(
 		`{"error":"invalid_client","error_description":"AADSTS70021: No matching federated identity record found."}`), "")
 
 	var apiErr *apiError
@@ -284,7 +286,7 @@ func TestParseAPIErrorExtractsTheAADSTSCode(t *testing.T) {
 }
 
 func TestAPIErrorIsTypedNotFound(t *testing.T) {
-	err := parseAPIError(http.StatusNotFound, []byte(
+	err := newAPIError(http.StatusNotFound, []byte(
 		`{"error":{"code":"Request_ResourceNotFound","message":"Resource does not exist."}}`), "app")
 
 	var apiErr *apiError
@@ -294,16 +296,16 @@ func TestAPIErrorIsTypedNotFound(t *testing.T) {
 	if !apiErr.NotFound() {
 		t.Error("NotFound() = false for Request_ResourceNotFound")
 	}
-	if !isNotFoundError(err) {
+	if !providerkit.IsNotFound(err) {
 		t.Error("isNotFoundError = false; the typed path did not fire")
 	}
 }
 
 // A denied read is not evidence of absence — the distinction the rollback logic turns on.
 func TestForbiddenIsNotAbsence(t *testing.T) {
-	err := parseAPIError(http.StatusForbidden, []byte(
+	err := newAPIError(http.StatusForbidden, []byte(
 		`{"error":{"code":"Authorization_RequestDenied","message":"Insufficient privileges."}}`), "app")
-	if isNotFoundError(err) {
+	if providerkit.IsNotFound(err) {
 		t.Errorf("a 403 read as absence: %v", err)
 	}
 }
@@ -311,7 +313,7 @@ func TestForbiddenIsNotAbsence(t *testing.T) {
 // Entra error descriptions echo the assertion back.
 func TestTokenErrorRedactsTheEchoedAssertion(t *testing.T) {
 	const assertion = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJyZXBvOm9yZy9yZXBvIn0.c2lnbmF0dXJlLXRoYXQtaXMtbG9uZy1hbmQtc2VjcmV0LTEyMzQ1Njc4OTAxMjM0NTY"
-	err := parseAPIError(http.StatusUnauthorized, []byte(fmt.Sprintf(
+	err := newAPIError(http.StatusUnauthorized, []byte(fmt.Sprintf(
 		`{"error":"invalid_client","error_description":"AADSTS700027: Client assertion %s failed signature validation."}`,
 		assertion)), "")
 
@@ -353,8 +355,8 @@ func TestGraphAndARMRequestDifferentScopes(t *testing.T) {
 	if scopes[0] != graphScope {
 		t.Errorf("Graph call used scope %q, want %q", scopes[0], graphScope)
 	}
-	if scopes[1] != armScope {
-		t.Errorf("ARM call used scope %q, want %q", scopes[1], armScope)
+	if scopes[1] != armAudience+"/.default" {
+		t.Errorf("ARM call used scope %q, want %q", scopes[1], armAudience+"/.default")
 	}
 }
 
@@ -579,5 +581,29 @@ func TestNextPageStaysOnTheSameHost(t *testing.T) {
 	}
 	if _, err := nextPage(cur, cur+"?$skiptoken=x", maxPages); err == nil {
 		t.Error("paging has no cap")
+	}
+}
+
+// A write is re-sent only when the answer says it was not processed; a read may also be retried after a gateway timeout.
+func TestGraphShouldRetry(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		status int
+		want   bool
+	}{
+		{http.MethodPost, http.StatusTooManyRequests, true},
+		{http.MethodPost, http.StatusServiceUnavailable, true},
+		{http.MethodPost, http.StatusGatewayTimeout, false},
+		{http.MethodPost, http.StatusInternalServerError, false},
+		{http.MethodGet, http.StatusGatewayTimeout, true},
+		{http.MethodGet, http.StatusNotFound, false},
+	} {
+		resp := &http.Response{StatusCode: tc.status, Request: &http.Request{Method: tc.method}}
+		if got := graphShouldRetry(resp, nil); got != tc.want {
+			t.Errorf("%s %d: retry = %t, want %t", tc.method, tc.status, got, tc.want)
+		}
+	}
+	if graphShouldRetry(nil, errors.New("dial failed")) {
+		t.Error("a request that got no response was retried")
 	}
 }

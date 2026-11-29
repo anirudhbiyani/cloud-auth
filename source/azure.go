@@ -121,30 +121,21 @@ func (a *Azure) imdsGet(ctx context.Context, path, rawQuery string) ([]byte, err
 
 // Detect resolves AKS Workload Identity (via env), App Service / Functions / Container Apps (via env), or a VM/VMSS (via IMDS).
 func (a *Azure) Detect(ctx context.Context) (*core.Runtime, error) {
-	if a.usesWorkloadIdentity() {
-		return &core.Runtime{
-			Cloud:       core.Azure,
-			SubRuntime:  "aks-workload-identity",
-			Federatable: true,
-			Subject:     a.getenv("AZURE_CLIENT_ID"),
-		}, nil
-	}
 	// Managed identity: federatable, but only for a dedicated audience; see mintManagedIdentity. The issuer and the subject (the identity's principal id) are in the token and not knowable before one is minted; AZURE_CLIENT_ID names a user-assigned identity when set.
-	if sub := a.managedIdentitySubRuntime(); sub != "" {
-		return &core.Runtime{
-			Cloud:       core.Azure,
-			SubRuntime:  sub,
-			Federatable: true,
-			Subject:     a.getenv("AZURE_CLIENT_ID"),
-		}, nil
+	sub := a.managedIdentitySubRuntime()
+	switch {
+	case a.usesWorkloadIdentity():
+		sub = "aks-workload-identity"
+	case sub == "":
+		if _, err := a.imdsGet(ctx, "/metadata/instance", "api-version=2021-02-01"); err != nil {
+			return nil, fmt.Errorf("%w: %v", core.ErrNotThisRuntime, err)
+		}
+		// A scale-set instance reports "vm" too. IMDS answers whether or not an identity is assigned; a VM without one is found out at Mint.
+		sub = "vm"
 	}
-	if _, err := a.imdsGet(ctx, "/metadata/instance", "api-version=2021-02-01"); err != nil {
-		return nil, fmt.Errorf("%w: %v", core.ErrNotThisRuntime, err)
-	}
-	// A scale-set instance reports "vm" too. IMDS answers whether or not an identity is assigned; a VM without one is found out at Mint.
 	return &core.Runtime{
 		Cloud:       core.Azure,
-		SubRuntime:  "vm",
+		SubRuntime:  sub,
 		Federatable: true,
 		Subject:     a.getenv("AZURE_CLIENT_ID"),
 	}, nil

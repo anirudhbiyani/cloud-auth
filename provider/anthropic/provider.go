@@ -14,6 +14,7 @@ import (
 
 	"github.com/anirudhbiyani/cloud-auth/broker"
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/internal/providerkit"
 )
 
 // Provider manages Claude Platform federation rules.
@@ -84,7 +85,7 @@ func (p *Provider) Setup(ctx context.Context, in core.MechanismSpec, opts core.S
 
 	var cleanup []func() error
 	// Cleanup runs on its own context: the failure being rolled back may be the caller's context ending.
-	rctx, cancelRollback := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	rctx, cancelRollback := providerkit.RollbackContext(ctx)
 	defer cancelRollback()
 	rollback := func(cause error) error {
 		rb := &core.RollbackError{OriginalError: cause}

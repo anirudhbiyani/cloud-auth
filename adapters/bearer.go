@@ -9,10 +9,8 @@ import (
 	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/internal/exchange"
 )
-
-// bearerRetryDelay is the base wait before re-minting for a single-use-proof target, as in the broker.
-const bearerRetryDelay = 500 * time.Millisecond
 
 // bearerHosts are the API hosts each bearer-token platform's token is sent to unless ForHosts says otherwise.
 var bearerHosts = map[core.Cloud][]string{
@@ -31,26 +29,10 @@ type BearerProvider struct {
 }
 
 func NewBearer(src core.SourceProvider, ex core.Exchanger, target core.Target, opts ...Option) *BearerProvider {
-	p := &BearerProvider{cloud: target.Cloud(), hosts: bearerHosts[target.Cloud()], retryDelay: bearerRetryDelay}
+	p := &BearerProvider{cloud: target.Cloud(), hosts: bearerHosts[target.Cloud()], retryDelay: exchange.DefaultRetryDelay}
 	fetch := func(ctx context.Context) (*core.Credentials, error) {
-		tok, err := src.Mint(ctx, target.Audience())
-		if err != nil {
-			return nil, err
-		}
-		creds, err := ex.Exchange(ctx, tok, target)
-		// An Anthropic proof is single-use, so its exchanger never resends one; a transient failure is retried here with a freshly minted proof, as the broker does.
-		for attempt := 1; err != nil && attempt <= 2 && target.Cloud() == core.Anthropic && core.IsRetryable(err); attempt++ {
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(time.Duration(attempt) * p.retryDelay):
-			}
-			if tok, err = src.Mint(ctx, target.Audience()); err != nil {
-				return nil, err
-			}
-			creds, err = ex.Exchange(ctx, tok, target)
-		}
-		return creds, err
+		// The delay is read per fetch: tests shorten it after construction.
+		return exchange.Do(ctx, src, ex, target, p.retryDelay)
 	}
 	p.cache = newCredCache(fetch, opts...)
 	return p

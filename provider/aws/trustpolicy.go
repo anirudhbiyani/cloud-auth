@@ -196,9 +196,9 @@ func (p *Provider) GrantedPolicies(ctx context.Context, ref core.MechanismRef) (
 	return out, nil
 }
 
-// urlDecodeIfNeeded percent-decodes an IAM policy document when the API returned it URL-encoded (the raw IAM API does; some SDK paths pre-decode).
+// urlDecodeIfNeeded percent-decodes an IAM policy document when it arrives URL-encoded, as the raw IAM API returns it. This package's own IAM client has already decoded it, and a document that is already JSON is left alone: decoding it again would rewrite any literal "%xx" or "+" inside a condition value.
 func urlDecodeIfNeeded(doc string) (string, error) {
-	if !strings.Contains(doc, "%") {
+	if strings.HasPrefix(strings.TrimSpace(doc), "{") {
 		return doc, nil
 	}
 	return url.QueryUnescape(doc)

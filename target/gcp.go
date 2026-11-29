@@ -21,10 +21,9 @@ const (
 	// DefaultGCPIAMEndpoint is the IAM Credentials API for SA impersonation.
 	DefaultGCPIAMEndpoint = "https://iamcredentials.googleapis.com"
 
-	gcpScope           = "https://www.googleapis.com/auth/cloud-platform"
-	subjectTypeJWT     = "urn:ietf:params:oauth:token-type:jwt"
-	subjectTypeAWS4    = "urn:ietf:params:aws:token-type:aws4_request"
-	grantTypeTokenExch = "urn:ietf:params:oauth:grant-type:token-exchange"
+	gcpScope        = "https://www.googleapis.com/auth/cloud-platform"
+	subjectTypeJWT  = "urn:ietf:params:oauth:token-type:jwt"
+	subjectTypeAWS4 = "urn:ietf:params:aws:token-type:aws4_request"
 )
 
 // GCPExchanger exchanges a source proof for GCP credentials via Workload Identity Federation.

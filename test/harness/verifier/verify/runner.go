@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/core"
+	"github.com/anirudhbiyani/cloud-auth/source"
 )
 
 // Exchanger is the one cloud-touching dependency of the runner.
@@ -271,18 +272,15 @@ func (id *Identity) scrub(s *Scrubber) {
 	id.STSRequestID = s.Scrub(id.STSRequestID)
 }
 
-// awsProofEnv mirrors source.AWSProofEnv without importing the source package into the verifier core.
-const awsProofEnv = "CLOUD_AUTH_AWS_PROOF"
-
 // exchangerFor applies the case's AWS proof pin and returns the exchanger to use for it.
 func (r *Runner) exchangerFor(c Case) Exchanger {
 	if r.NewExchanger == nil {
 		return r.Exchanger
 	}
 	if c.AWSProof != "" {
-		_ = os.Setenv(awsProofEnv, c.AWSProof)
+		_ = os.Setenv(source.AWSProofEnv, c.AWSProof)
 	} else {
-		_ = os.Unsetenv(awsProofEnv)
+		_ = os.Unsetenv(source.AWSProofEnv)
 	}
 	return r.NewExchanger()
 }

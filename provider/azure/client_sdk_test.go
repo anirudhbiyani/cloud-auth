@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/anirudhbiyani/cloud-auth/internal/providerkit"
 )
 
 // What the SDKs must not be allowed to change: where a token can be sent, how errors classify and read, and how long a failing call can run.
@@ -189,7 +191,7 @@ func TestSDKErrorsKeepTheirClassification(t *testing.T) {
 				if apiErr.StatusCode != tc.status {
 					t.Errorf("%s: StatusCode = %d, want %d", surface, apiErr.StatusCode, tc.status)
 				}
-				if got := isNotFoundError(err); got != tc.wantNotFound {
+				if got := providerkit.IsNotFound(err); got != tc.wantNotFound {
 					t.Errorf("%s: isNotFoundError = %v, want %v (%v)", surface, got, tc.wantNotFound, err)
 				}
 				if got := apiErr.Conflict(); got != tc.wantConflict {
@@ -410,7 +412,7 @@ func TestRedirectsAreStillRefused(t *testing.T) {
 	}
 }
 
-// The fields the provider reads survive the trip through the SDK models.
+// The fields the provider reads survive the trip to Graph and back.
 func TestGraphModelsRoundTrip(t *testing.T) {
 	f := newFakeAzure(t)
 	const appID = "00000000-0000-0000-0000-000000000000"

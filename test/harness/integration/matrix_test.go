@@ -66,10 +66,11 @@ func TestPairMatrix(t *testing.T) {
 	key := detectRuntime(t)
 
 	runner := &verify.Runner{
-		Exchanger: broker.New(),
-		Probes:    verify.DefaultProbes(),
-		Scrubber:  verify.NewScrubber(),
-		Timeout:   caseTimeout,
+		// A fresh broker per case, so a case's aws_proof pin is honoured.
+		NewExchanger: func() verify.Exchanger { return broker.New() },
+		Probes:       verify.DefaultProbes(),
+		Scrubber:     verify.NewScrubber(),
+		Timeout:      caseTimeout,
 	}
 
 	for _, c := range plan.Cases {

@@ -11,6 +11,14 @@ import (
 
 // openStateStore resolves --state to a store.
 func openStateStore(ctx context.Context, location string) (core.StateStore, error) {
+	store, err := newStateStore(ctx, location)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize state store: %w", err)
+	}
+	return store, nil
+}
+
+func newStateStore(ctx context.Context, location string) (core.StateStore, error) {
 	if strings.HasPrefix(location, "s3://") {
 		bucket, key, ok := state.ParseS3URL(location)
 		if !ok {

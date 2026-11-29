@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -49,10 +50,10 @@ func NewS3ObjectsWithAPI(api s3API, bucket, key string) *S3Objects {
 
 // ParseS3URL splits an s3://bucket/key location.
 func ParseS3URL(raw string) (bucket, key string, ok bool) {
-	if !strings.HasPrefix(raw, "s3://") {
+	rest, ok := strings.CutPrefix(raw, "s3://")
+	if !ok {
 		return "", "", false
 	}
-	rest := strings.TrimPrefix(raw, "s3://")
 	bucket, key, found := strings.Cut(rest, "/")
 	if !found || bucket == "" || key == "" {
 		return "", "", false
@@ -88,7 +89,7 @@ func (o *S3Objects) Put(ctx context.Context, data []byte, expectedVersion string
 	in := &s3.PutObjectInput{
 		Bucket:      aws.String(o.bucket),
 		Key:         aws.String(o.key),
-		Body:        strings.NewReader(string(data)),
+		Body:        bytes.NewReader(data),
 		ContentType: aws.String("application/json"),
 	}
 	if expectedVersion == "" {

@@ -340,10 +340,7 @@ func buildAWSSpec(opts *setupOpts, source core.Cloud) (*core.AWSRoleTrustOIDCSpe
 	}
 
 	if opts.policyARNs != "" {
-		spec.PolicyARNs = strings.Split(opts.policyARNs, ",")
-		for i, arn := range spec.PolicyARNs {
-			spec.PolicyARNs[i] = strings.TrimSpace(arn)
-		}
+		spec.PolicyARNs = splitCSV(opts.policyARNs)
 	}
 
 	return spec, nil
@@ -481,11 +478,7 @@ func buildK8sSpec(opts *setupOpts) (*core.K8sServiceAccountFederationSpec, error
 			AccountID: opts.accountID,
 		}
 		if opts.policyARNs != "" {
-			arns := strings.Split(opts.policyARNs, ",")
-			for i, arn := range arns {
-				arns[i] = strings.TrimSpace(arn)
-			}
-			spec.AWSConfig.PolicyARNs = arns
+			spec.AWSConfig.PolicyARNs = splitCSV(opts.policyARNs)
 		}
 
 	case "gcp", "google":
@@ -551,7 +544,7 @@ func cmdSetup(ctx context.Context, args []string) error {
 
 	stateStore, err := openStateStore(ctx, opts.statePath)
 	if err != nil {
-		return fmt.Errorf("failed to initialize state store: %w", err)
+		return err
 	}
 
 	manager := core.NewManager(core.WithStateStore(stateStore))
@@ -655,7 +648,7 @@ func cmdValidate(ctx context.Context, args []string) error {
 
 	stateStore, err := openStateStore(ctx, opts.statePath)
 	if err != nil {
-		return fmt.Errorf("failed to initialize state store: %w", err)
+		return err
 	}
 
 	ref, err := stateStore.Get(ctx, opts.refID)
@@ -762,7 +755,7 @@ func cmdDelete(ctx context.Context, args []string) error {
 
 	stateStore, err := openStateStore(ctx, opts.statePath)
 	if err != nil {
-		return fmt.Errorf("failed to initialize state store: %w", err)
+		return err
 	}
 
 	ref, err := stateStore.Get(ctx, opts.refID)
@@ -846,7 +839,7 @@ func cmdList(ctx context.Context, args []string) error {
 
 	stateStore, err := openStateStore(ctx, opts.statePath)
 	if err != nil {
-		return fmt.Errorf("failed to initialize state store: %w", err)
+		return err
 	}
 
 	filter := core.ListFilter{}
@@ -928,7 +921,7 @@ func cmdDescribe(ctx context.Context, args []string) error {
 
 	stateStore, err := openStateStore(ctx, statePath)
 	if err != nil {
-		return fmt.Errorf("failed to initialize state store: %w", err)
+		return err
 	}
 
 	ref, err := stateStore.Get(ctx, refID)
@@ -954,7 +947,10 @@ func cmdDescribe(ctx context.Context, args []string) error {
 	return nil
 }
 
-func cmdProviders(_ context.Context, _ []string) error {
+func cmdProviders(_ context.Context, args []string) error {
+	if err := parseFlags(newFlagSet("providers"), args); err != nil {
+		return err
+	}
 	providers := core.DescribeProviders()
 
 	fmt.Println("=== Available Providers ===")
@@ -967,15 +963,12 @@ func cmdProviders(_ context.Context, _ []string) error {
 			lifecycle = "yes"
 		}
 
-		caps := ""
+		caps := make([]string, len(p.Capabilities))
 		for i, c := range p.Capabilities {
-			if i > 0 {
-				caps += ", "
-			}
-			caps += string(c)
+			caps[i] = string(c)
 		}
 
-		fmt.Printf("%-15s %-12s %s\n", p.Name, lifecycle, caps)
+		fmt.Printf("%-15s %-12s %s\n", p.Name, lifecycle, strings.Join(caps, ", "))
 	}
 
 	return nil
@@ -1124,4 +1117,13 @@ func warnSubjectBreadth(spec core.MechanismSpec, opts *setupOpts) error {
 	fmt.Fprintf(os.Stderr, "warning: subject %q is %s breadth — it admits %s\n  %s\n",
 		subject, a.Breadth, a.Admits, a.Advice)
 	return nil
+}
+
+// splitCSV splits a comma-separated flag value and trims each element.
+func splitCSV(s string) []string {
+	parts := strings.Split(s, ",")
+	for i, p := range parts {
+		parts[i] = strings.TrimSpace(p)
+	}
+	return parts
 }

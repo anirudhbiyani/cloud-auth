@@ -116,19 +116,13 @@ func firstCaseOnlyHint(values []string, expected string) string {
 
 // isUnscoped reports whether a subject pattern admits essentially anything.
 func isUnscoped(pattern string) bool {
-	trimmed := strings.TrimSpace(pattern)
-	switch trimmed {
-	case "", "*", "**", "?*", "*:*":
-		return true
-	}
-	// A pattern whose every segment is a wildcard pins nothing either: "*:*:*" and "repo:*" differ, and only the first is unscoped.
-	segments := strings.Split(trimmed, ":")
-	for _, seg := range segments {
+	// A pattern whose every segment is a wildcard (or empty) pins nothing: "", "*", "?*" and "*:*:*" are unscoped, "repo:*" is not.
+	for seg := range strings.SplitSeq(strings.TrimSpace(pattern), ":") {
 		if strings.Trim(seg, "*?") != "" {
 			return false
 		}
 	}
-	return len(segments) > 0
+	return true
 }
 
 // unexpectedGrants reports audiences and subjects the live policy admits that the recorded intent never asked for.

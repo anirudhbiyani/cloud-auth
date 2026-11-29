@@ -11,12 +11,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iam/v1"
 	"google.golang.org/api/option"
+
+	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
 )
 
 // This file is the concrete client behind provider/gcp's two interfaces: Google's generated IAM client, plus what it leaves to the caller (write pacing, waiting on operations, error classification).
@@ -103,11 +104,8 @@ type restClient struct {
 	// writeMu and lastWrite pace workload-identity mutations against the 60-per-minute project quota.
 	writeMu   sync.Mutex
 	lastWrite time.Time
-	// writeInterval is the minimum gap between mutations.
-	writeInterval time.Duration
 
-	// now and sleep are injectable so pacing can be tested without spending real seconds.
-	now   func() time.Time
+	// sleep is injectable so pacing can be tested without spending real seconds.
 	sleep func(context.Context, time.Duration) error
 }
 
@@ -128,11 +126,9 @@ func WithEndpoints(iam string) ClientOption {
 // NewClients resolves Application Default Credentials and returns clients for the IAM and Workload Identity surfaces.
 func NewClients(ctx context.Context, opts ...ClientOption) (*Clients, error) {
 	c := &restClient{
-		iamURL:        iamEndpoint,
-		pollInterval:  operationPollInterval,
-		writeInterval: time.Minute / wifWritesPerMinute,
-		now:           time.Now,
-		sleep:         httpx.Sleep,
+		iamURL:       iamEndpoint,
+		pollInterval: operationPollInterval,
+		sleep:        httpx.Sleep,
 	}
 	for _, o := range opts {
 		o(c)
@@ -162,7 +158,7 @@ func NewClients(ctx context.Context, opts ...ClientOption) (*Clients, error) {
 func (c *restClient) createAwait(ctx context.Context, create func() (*iam.Operation, error), out any, id string) error {
 	c.writeMu.Lock()
 	if !c.lastWrite.IsZero() {
-		if wait := c.writeInterval - c.now().Sub(c.lastWrite); wait > 0 {
+		if wait := time.Minute/wifWritesPerMinute - time.Since(c.lastWrite); wait > 0 {
 			if err := c.sleep(ctx, wait); err != nil {
 				c.writeMu.Unlock()
 				return err
@@ -170,7 +166,7 @@ func (c *restClient) createAwait(ctx context.Context, create func() (*iam.Operat
 		}
 	}
 	op, err := create()
-	c.lastWrite = c.now()
+	c.lastWrite = time.Now()
 	c.writeMu.Unlock()
 	if err != nil {
 		return fail(err, id)

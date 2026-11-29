@@ -120,8 +120,7 @@ func brokerFor(sel core.Selector) *broker.Broker {
 func cmdDoctor(ctx context.Context, args []string) error {
 	fs := newFlagSet("doctor")
 	getTarget := targetFlags(fs)
-	configPath := fs.String("config", "", "config file to resolve a named target (optional)")
-	targetName := fs.String("target", "", "named target from --config to preflight")
+	configPath, targetName := configFlags(fs)
 	format := fs.String("format", "text", "output format: text|json")
 	if err := parseOnly(fs, args); err != nil {
 		return err

@@ -23,12 +23,11 @@ const (
 
 // credCache is the in-memory credential cache behind every adapter: it memoizes credentials and refreshes them before they expire.
 type credCache struct {
-	fetch        func(ctx context.Context) (*core.Credentials, error) // obtains fresh credentials
-	buffer       time.Duration
-	jitter       time.Duration
-	errorTTL     time.Duration
-	fetchTimeout time.Duration
-	clock        core.Clock
+	fetch    func(ctx context.Context) (*core.Credentials, error) // obtains fresh credentials
+	buffer   time.Duration
+	jitter   time.Duration
+	errorTTL time.Duration
+	clock    core.Clock
 
 	mu       sync.Mutex
 	cached   *core.Credentials
@@ -55,12 +54,11 @@ func withErrorTTL(d time.Duration) Option { return func(x *credCache) { x.errorT
 
 func newCredCache(fetch func(context.Context) (*core.Credentials, error), opts ...Option) *credCache {
 	c := &credCache{
-		fetch:        fetch,
-		buffer:       defaultBuffer,
-		jitter:       defaultJitter,
-		errorTTL:     defaultErrorTTL,
-		fetchTimeout: defaultFetchTimeout,
-		clock:        core.SystemClock{},
+		fetch:    fetch,
+		buffer:   defaultBuffer,
+		jitter:   defaultJitter,
+		errorTTL: defaultErrorTTL,
+		clock:    core.SystemClock{},
 	}
 	for _, o := range opts {
 		o(c)
@@ -141,7 +139,7 @@ func (c *credCache) startRefreshLocked() chan struct{} {
 
 	go func() {
 		// Detached from any caller's context: a caller that cancels must not abort a refresh the other waiters depend on.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), c.fetchTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), defaultFetchTimeout)
 		defer cancel()
 
 		fresh, err := c.fetch(ctx)

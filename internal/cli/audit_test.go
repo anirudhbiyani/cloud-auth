@@ -60,7 +60,7 @@ func auditRecords(t *testing.T, stderr string) []audit.Event {
 	return out
 }
 
-func TestAuditorEmitsExactlyOnce(t *testing.T) {
+func TestAuditorEmitsOneRecord(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		err         error
@@ -72,11 +72,8 @@ func TestAuditorEmitsExactlyOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var buf bytes.Buffer
 			a := newAuditor(audit.OpExchange)
-			a.log = audit.New(&buf)
-
-			// Called twice on purpose: finish is deferred at some call sites and also returned explicitly at others, and two records for one operation would double-count in a SIEM.
+			a.w = &buf
 			_ = a.finish(tc.err)
-			_ = a.finish(errors.New("a second, different error"))
 
 			lines := strings.Count(strings.TrimSpace(buf.String()), "\n") + 1
 			if buf.Len() == 0 {
@@ -114,7 +111,7 @@ func TestAuditErrorIsRedacted(t *testing.T) {
 	const assertion = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJyZXBvOm9yZy9yZXBvIn0.c2lnbmF0dXJlLW1hdGVyaWFsLXRoYXQtaXMtc2VjcmV0"
 	var buf bytes.Buffer
 	a := newAuditor(audit.OpExchange)
-	a.log = audit.New(&buf)
+	a.w = &buf
 	_ = a.finish(errors.New("STS rejected assertion " + assertion))
 
 	if strings.Contains(buf.String(), "c2lnbmF0dXJlLW1hdGVyaWFs") {

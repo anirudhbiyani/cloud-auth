@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"io"
 	"os"
 	"time"
 
@@ -9,19 +10,18 @@ import (
 
 // Audit wiring for the CLI.
 
-// auditor accumulates one event and emits it exactly once.
+// auditor accumulates one event; finish emits it.
 type auditor struct {
-	log      *audit.Logger
-	event    audit.Event
-	start    time.Time
-	finished bool
+	w     io.Writer // audit records go to stderr
+	event audit.Event
+	start time.Time
 }
 
 // newAuditor starts recording an operation.
 func newAuditor(op audit.Operation) *auditor {
 	start := time.Now()
 	return &auditor{
-		log:   audit.New(os.Stderr), // audit records go to stderr,
+		w:     os.Stderr,
 		start: start,
 		event: audit.Event{
 			Timestamp: start.UTC(),
@@ -32,19 +32,14 @@ func newAuditor(op audit.Operation) *auditor {
 	}
 }
 
-// finish emits the record. Safe to call more than once; only the first counts.
+// finish records the outcome, emits the record and returns err. Every call site calls it once per path.
 func (a *auditor) finish(err error) error {
-	if a.finished {
-		return err
-	}
-	a.finished = true
-
 	a.event.LatencyMS = time.Since(a.start).Milliseconds()
 	if err != nil {
-		a.event.Outcome, a.event.Error = audit.OutcomeFailure, err.Error()
+		a.event.Error = err.Error()
 	} else {
-		a.event.Outcome, a.event.Error = audit.OutcomeSuccess, ""
+		a.event.Outcome = audit.OutcomeSuccess
 	}
-	a.log.Emit(a.event)
+	audit.Emit(a.w, a.event)
 	return err
 }

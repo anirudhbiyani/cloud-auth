@@ -224,6 +224,14 @@ func exchangeAdvisory(target core.Target) string {
 		return fmt.Sprintf(
 			"exchange would request a token for tenant %q, client %q.\n    Ensure a federated identity credential matches the issuer/subject/audience EXACTLY (case-sensitive) (else: %v).",
 			t.Tenant, t.ClientID, core.ErrTrustMissing)
+	case core.AnthropicTarget:
+		return fmt.Sprintf(
+			"exchange would request a Claude Platform token under federation rule %q.\n    Ensure THIS rule's conditions accept the source issuer, subject and audience, and that it names the service account (else: %v).",
+			t.FederationRuleID, core.ErrTrustMissing)
+	case core.OpenAITarget:
+		return fmt.Sprintf(
+			"exchange would request an OpenAI token from identity provider %q for service account %q.\n    Ensure the provider trusts the source issuer and an enabled mapping matches the token's claims (else: %v).",
+			t.IdentityProviderID, t.ServiceAccountID, core.ErrTrustMissing)
 	default:
 		return fmt.Sprintf("unsupported target %T", target)
 	}

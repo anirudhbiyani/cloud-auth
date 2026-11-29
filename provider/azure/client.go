@@ -1,7 +1,6 @@
 package azure
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,9 +17,9 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/authorization/armauthorization/v2"
-	msgraphsdk "github.com/microsoftgraph/msgraph-sdk-go"
 
 	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
 	"github.com/anirudhbiyani/cloud-auth/internal/redact"
@@ -34,9 +33,8 @@ const (
 	// armEndpoint is the Azure Resource Manager base.
 	armEndpoint = "https://management.azure.com"
 
-	// graphScope and armScope are the token audiences for each surface.
+	// graphScope is the Graph token audience.
 	graphScope = "https://graph.microsoft.com/.default"
-	armScope   = armAudience + "/.default"
 	// armAudience is what the ARM SDK appends "/.default" to.
 	armAudience = "https://management.azure.com"
 
@@ -109,18 +107,16 @@ type restClient struct {
 	armMSI     map[string]*msiClients
 	armRoles   *armauthorization.RoleAssignmentsClient
 
-	// The Graph SDK client, built on first use.
+	// The Graph pipeline, built on first use.
 	graphOnce sync.Once
-	graph     *msgraphsdk.GraphServiceClient
+	graph     runtime.Pipeline
 	graphErr  error
 
 	// ficPace serializes federated-credential creation.
-	ficMu       sync.Mutex
-	lastFIC     time.Time
-	ficInterval time.Duration
+	ficMu   sync.Mutex
+	lastFIC time.Time
 
-	// now and sleep are injectable so the pacing can be tested without spending real seconds.
-	now   func() time.Time
+	// sleep is injectable so the pacing can be tested without spending real seconds.
 	sleep func(context.Context, time.Duration) error
 }
 
@@ -139,12 +135,10 @@ func WithClientEndpoints(graph, arm string) ClientOption {
 // NewClients resolves Azure credentials and returns Graph and ARM clients.
 func NewClients(_ context.Context, opts ...ClientOption) (*Clients, error) {
 	c := &restClient{
-		http:        httpx.NewSTSClient(requestTimeout),
-		graphURL:    graphEndpoint,
-		armURL:      armEndpoint,
-		ficInterval: ficCreateInterval,
-		now:         time.Now,
-		sleep:       httpx.Sleep,
+		http:     httpx.NewSTSClient(requestTimeout),
+		graphURL: graphEndpoint,
+		armURL:   armEndpoint,
+		sleep:    httpx.Sleep,
 	}
 	for _, o := range opts {
 		o(c)
@@ -171,7 +165,7 @@ func (l lazyCredential) GetToken(ctx context.Context, opts policy.TokenRequestOp
 	return tok, nil
 }
 
-// pinnedTransport is the transport under both SDKs. It sends through the client's own HTTP client, which refuses redirects, and it refuses any request that is not for the configured endpoint.
+// pinnedTransport is the transport under the ARM SDK and the Graph pipeline. It sends through the client's own HTTP client, which refuses redirects, and it refuses any request that is not for the configured endpoint.
 type pinnedTransport struct {
 	c *restClient
 	// host is the endpoint's host with its port, hostname without.
@@ -186,20 +180,6 @@ func newPinnedTransport(c *restClient, base string) (*pinnedTransport, error) {
 	return &pinnedTransport{c: c, scheme: u.Scheme, host: u.Host, hostname: u.Hostname()}, nil
 }
 
-// responseNote is what the transport saw of a failed call's last response: the Graph SDK reports an error body it cannot parse as OData without the status, and isNotFoundError needs the status.
-type responseNote struct {
-	status int
-	body   []byte
-}
-
-type responseNoteKey struct{}
-
-// withResponseNote returns a context under which pinnedTransport records an error response.
-func withResponseNote(ctx context.Context) (context.Context, *responseNote) {
-	note := &responseNote{}
-	return context.WithValue(ctx, responseNoteKey{}, note), note
-}
-
 // foreignHostError is the refusal to send an SDK-built request anywhere but the configured endpoint.
 type foreignHostError struct{ host string }
 
@@ -212,7 +192,7 @@ func (*foreignHostError) NonRetriable() {}
 
 // Do implements the ARM SDK's transport interface.
 func (t *pinnedTransport) Do(req *http.Request) (*http.Response, error) {
-	// The ARM pager requests a server-supplied nextLink verbatim with the bearer token attached, so the check nextPage makes for Graph has to hold here, below anything either SDK does.
+	// The ARM pager requests a server-supplied nextLink verbatim with the bearer token attached, so the check nextPage makes for Graph has to hold here, below anything the SDK does.
 	if req.URL.Scheme != t.scheme || req.URL.Host != t.host {
 		return nil, &foreignHostError{host: t.host}
 	}
@@ -228,18 +208,8 @@ func (t *pinnedTransport) Do(req *http.Request) (*http.Response, error) {
 	}
 	// Cap the read: a misdirected endpoint should not be able to stream into memory.
 	resp.Body = &cappedBody{Reader: io.LimitReader(resp.Body, responseBodyLimit), Closer: resp.Body}
-
-	if note, ok := req.Context().Value(responseNoteKey{}).(*responseNote); ok && resp.StatusCode >= http.StatusBadRequest {
-		raw, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		note.status, note.body = resp.StatusCode, raw
-		resp.Body = io.NopCloser(bytes.NewReader(raw))
-	}
 	return resp, nil
 }
-
-// RoundTrip implements http.RoundTripper, which is what the Graph SDK's middleware chain ends in.
-func (t *pinnedTransport) RoundTrip(req *http.Request) (*http.Response, error) { return t.Do(req) }
 
 // cappedBody is a response body that ends at responseBodyLimit.
 type cappedBody struct {
@@ -268,9 +238,6 @@ func deref[T any](p *T) T {
 	}
 	return *p
 }
-
-// redactBody prepares upstream text for an error message: secrets scrubbed, length capped.
-func redactBody(s string) string { return redact.Body(s, errorBodyLimit) }
 
 // withPrefix marks an error that is not an API response — a refused argument, a cancelled context — as this package's.
 func withPrefix(err error) error {
@@ -305,23 +272,18 @@ func (c *restClient) paced(ctx context.Context, create func() error) error {
 	defer c.ficMu.Unlock()
 
 	if !c.lastFIC.IsZero() {
-		if wait := c.ficInterval - c.now().Sub(c.lastFIC); wait > 0 {
+		if wait := ficCreateInterval - time.Since(c.lastFIC); wait > 0 {
 			if err := c.sleep(ctx, wait); err != nil {
 				return err
 			}
 		}
 	}
 	err := create()
-	c.lastFIC = c.now()
+	c.lastFIC = time.Now()
 	return err
 }
 
-// parseAPIError decodes the two error envelopes Azure uses.
-func parseAPIError(status int, raw []byte, resource string) error {
-	return newAPIError(status, raw, resource)
-}
-
-// newAPIError is parseAPIError with the concrete type, for a caller that fills in what the body left out.
+// newAPIError decodes the two error envelopes Azure uses.
 func newAPIError(status int, raw []byte, resource string) *apiError {
 	e := &apiError{StatusCode: status, Resource: resource}
 

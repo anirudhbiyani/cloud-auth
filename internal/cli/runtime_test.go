@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"flag"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -128,7 +126,7 @@ func TestTargetFlagsNeverReturnsNilTarget(t *testing.T) {
 		{"--audience", "sts.amazonaws.com"},
 	} {
 		t.Run(strings.Join(append([]string{"flags:"}, args...), " "), func(t *testing.T) {
-			fs := newTestFlagSet(t)
+			fs := newFlagSet(t.Name())
 			getTarget := targetFlags(fs)
 			if err := fs.Parse(args); err != nil {
 				t.Fatalf("parse: %v", err)
@@ -225,12 +223,4 @@ func TestDiagnoseToleratesAnUnsetTarget(t *testing.T) {
 	if buf.Len() == 0 {
 		t.Error("writeDiagnoses produced nothing")
 	}
-}
-
-// newTestFlagSet returns a flag set that reports parse errors instead of calling os.Exit, which the production ExitOnError sets would do inside a test binary.
-func newTestFlagSet(t *testing.T) *flag.FlagSet {
-	t.Helper()
-	fs := flag.NewFlagSet(t.Name(), flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	return fs
 }

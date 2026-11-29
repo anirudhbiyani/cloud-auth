@@ -115,7 +115,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 	}
 
 	runner := &verify.Runner{
-		Exchanger:    newExchanger(),
 		NewExchanger: newExchanger,
 		Probes:       verify.DefaultProbes(),
 		Scrubber:     verify.NewScrubber(),

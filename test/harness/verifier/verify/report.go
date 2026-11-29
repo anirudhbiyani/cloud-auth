@@ -26,7 +26,6 @@ type Status string
 const (
 	StatusPass Status = "pass"
 	StatusFail Status = "fail"
-	StatusSkip Status = "skip"
 )
 
 // ProbeStatus is the outcome of the optional post-exchange credential probe.
@@ -90,7 +89,6 @@ type Summary struct {
 	Total               int `json:"total"`
 	Passed              int `json:"passed"`
 	Failed              int `json:"failed"`
-	Skipped             int `json:"skipped"`
 	SoftProbeFailures   int `json:"soft_probe_failures"`
 	ProbesUnimplemented int `json:"probes_unimplemented"`
 }
@@ -117,7 +115,6 @@ type Report struct {
 	DurationMS     int64        `json:"duration_ms"`
 	Summary        Summary      `json:"summary"`
 	Results        []CaseResult `json:"results"`
-	Notes          []string     `json:"notes,omitempty"`
 	CredentialsNot string       `json:"credentials_note"`
 }
 
@@ -161,8 +158,6 @@ func summarize(results []CaseResult) Summary {
 			s.Passed++
 		case StatusFail:
 			s.Failed++
-		case StatusSkip:
-			s.Skipped++
 		}
 		switch r.Probe.Status {
 		case ProbeSoftFail:
@@ -231,15 +226,12 @@ func (r Report) WriteHuman(w io.Writer, s *Scrubber) {
 	}
 
 	fmt.Fprintf(w, "%s\n", strings.Repeat("-", 60))
-	fmt.Fprintf(w, "  %d passed, %d failed, %d skipped", r.Summary.Passed, r.Summary.Failed, r.Summary.Skipped)
+	fmt.Fprintf(w, "  %d passed, %d failed", r.Summary.Passed, r.Summary.Failed)
 	if r.Summary.SoftProbeFailures > 0 || r.Summary.ProbesUnimplemented > 0 {
 		fmt.Fprintf(w, " (probes: %d soft-fail, %d unimplemented — not counted as failures)",
 			r.Summary.SoftProbeFailures, r.Summary.ProbesUnimplemented)
 	}
 	fmt.Fprintf(w, "\n")
-	for _, n := range r.Notes {
-		fmt.Fprintf(w, "  note: %s\n", scrub(n))
-	}
 }
 
 func identityLine(id Identity) string {
@@ -260,14 +252,10 @@ func identityLine(id Identity) string {
 }
 
 func symbol(s Status) string {
-	switch s {
-	case StatusPass:
+	if s == StatusPass {
 		return "✓"
-	case StatusSkip:
-		return "-"
-	default:
-		return "✗"
 	}
+	return "✗"
 }
 
 func orNone(s string) string {

@@ -34,7 +34,7 @@ jobs:
 
       # The install is from source and must work for the tag itself.
       - name: Build
-        run: go build -o /dev/null .
+        run: go build -o /dev/null . && go build -tags grpcnotrace -o /dev/null .
 
       # No binaries are published: cloud-auth is installed with
       # `go install github.com/anirudhbiyani/cloud-auth@<tag>`, and the Go

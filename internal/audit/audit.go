@@ -4,7 +4,6 @@ package audit
 import (
 	"encoding/json"
 	"io"
-	"sync"
 	"time"
 
 	"github.com/anirudhbiyani/cloud-auth/internal/redact"
@@ -53,16 +52,8 @@ type Event struct {
 	LatencyMS int64  `json:"latency_ms"`
 }
 
-// Logger writes audit events as JSON lines.
-type Logger struct {
-	mu sync.Mutex
-	w  io.Writer
-}
-
-func New(w io.Writer) *Logger { return &Logger{w: w} }
-
-// Emit writes one event as a JSON line.
-func (l *Logger) Emit(e Event) {
+// Emit writes one event to w as a JSON line, in a single Write.
+func Emit(w io.Writer, e Event) {
 	e.Error = redact.String(e.Error)
 	if e.Timestamp.IsZero() {
 		e.Timestamp = time.Now().UTC()
@@ -71,9 +62,5 @@ func (l *Logger) Emit(e Event) {
 	if err != nil {
 		return
 	}
-	b = append(b, '\n')
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	_, _ = l.w.Write(b)
+	_, _ = w.Write(append(b, '\n'))
 }

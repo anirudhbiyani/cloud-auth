@@ -177,6 +177,8 @@ func TestExchangeAdvisoryPerCloud(t *testing.T) {
 		{core.AWSTarget{RoleARN: "arn:aws:iam::123456789012:role/x"}, "AssumeRoleWithWebIdentity"},
 		{core.GCPTarget{WorkloadIdentityPool: "//iam.googleapis.com/projects/1/p"}, "workload identity pool"},
 		{core.AzureTarget{Tenant: "11111111-1111-1111-1111-111111111111", ClientID: "22222222-2222-2222-2222-222222222222", Scope: "s"}, "federated identity credential"},
+		{core.AnthropicTarget{FederationRuleID: "fdrl_x"}, "federation rule"},
+		{core.OpenAITarget{IdentityProviderID: "wip_x", ServiceAccountID: "sa_x"}, "identity provider"},
 	}
 	for _, c := range cases {
 		got := exchangeAdvisory(c.target)

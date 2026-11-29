@@ -178,16 +178,9 @@ func (a *AWS) mintOIDC(ctx context.Context, audience string) (*core.SourceToken,
 			"requested for %q alone; refusing to present a proof bound to another party",
 			claims.Audiences, audience)
 	}
-	tok := &core.SourceToken{
-		Kind:  core.OIDC,
-		Value: raw,
-		// The real issuer and subject, not a guess: iss is the account's STS issuer, sub the calling principal's ARN.
-		Issuer:   claims.Issuer,
-		Subject:  claims.Subject,
-		Audience: audience,
-		// STS reports the expiry directly; prefer it over the exp claim.
-		Expiry: claims.Expiry,
-	}
+	// The real issuer and subject, not a guess: iss is the account's STS issuer, sub the calling principal's ARN.
+	tok := oidcToken(raw, claims, audience)
+	// STS reports the expiry directly; prefer it over the exp claim.
 	if out.Expiration != nil {
 		tok.Expiry = *out.Expiration
 	}

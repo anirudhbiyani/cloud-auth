@@ -9,8 +9,7 @@ import (
 
 func TestEmitWritesStructuredJSONLine(t *testing.T) {
 	var buf bytes.Buffer
-	l := New(&buf)
-	l.Emit(Event{
+	Emit(&buf, Event{
 		Timestamp:      time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC),
 		SourceIdentity: "sa@proj.iam",
 		TargetCloud:    "aws",

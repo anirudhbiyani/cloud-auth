@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -606,4 +607,15 @@ func conditionsFor(tp *core.TrustPolicy, claims ...string) []core.TrustCondition
 		}
 	}
 	return out
+}
+
+// A document that is already JSON is not decoded a second time: that would rewrite a literal "%2F" or "+" inside a condition value.
+func TestURLDecodeIfNeededLeavesJSONAlone(t *testing.T) {
+	const doc = `{"Statement":[{"Condition":{"StringEquals":{"x:sub":"a%2Fb+c"}}}]}`
+	if got, err := urlDecodeIfNeeded(doc); err != nil || got != doc {
+		t.Errorf("JSON was rewritten: %q, %v", got, err)
+	}
+	if got, err := urlDecodeIfNeeded(url.QueryEscape(doc)); err != nil || got != doc {
+		t.Errorf("an encoded document was not decoded: %q, %v", got, err)
+	}
 }

@@ -105,6 +105,21 @@ jobs:
         shell: bash
         run: go build -v ./...
 
+      # The documented install uses -tags grpcnotrace: without it gRPC's
+      # x/net/trace import stops the linker pruning unused methods, which costs
+      # about 20 MB here (and cost over 100 MB while the full Microsoft Graph SDK
+      # was linked). Test with the tag so that build is
+      # exercised, and bound the size so a dependency that bloats the binary
+      # again fails here instead of going unnoticed.
+      - name: Build and test with the documented tag
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          go test -tags grpcnotrace ./...
+          go build -tags grpcnotrace -trimpath -ldflags='-s -w' -o /tmp/cloud-auth .
+          size=$(stat -c%s /tmp/cloud-auth)
+          echo "binary size: $size bytes"
+          test "$size" -lt 60000000
+
       # Security
       #
       # Known vulnerabilities in dependencies, gated. govulncheck reports only
