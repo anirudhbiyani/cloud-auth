@@ -317,7 +317,7 @@ func (c *restClient) ListRoleAssignments(ctx context.Context, scope, principalID
 	var opts armauthorization.RoleAssignmentsClientListForScopeOptions
 	if principalID != "" {
 		// The SDK appends $filter to the query verbatim, so the encoding is the caller's.
-		opts.Filter = to.Ptr(url.QueryEscape(fmt.Sprintf("principalId eq '%s'", principalID)))
+		opts.Filter = to.Ptr(url.QueryEscape("principalId eq " + odataString(principalID)))
 	}
 
 	out := []*RoleAssignment{}

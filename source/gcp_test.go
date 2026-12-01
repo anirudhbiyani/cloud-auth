@@ -255,3 +255,17 @@ func TestGCPMetadataRefusesRedirects(t *testing.T) {
 		t.Error("the redirect target was contacted")
 	}
 }
+
+// A metadata endpoint that answers with a token for a different audience must not have it relabelled as the requested one.
+func TestGCPMintRefusesATokenForAnotherAudience(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Metadata-Flavor", "Google")
+		w.Write([]byte(gcpJWT("someone-else")))
+	}))
+	defer srv.Close()
+	g := NewGCP(WithGCPMetadataURL(srv.URL), WithGCPHTTPClient(srv.Client()),
+		WithGCPEnv(func(string) string { return "" }))
+	if tok, err := g.Mint(context.Background(), "sts.amazonaws.com"); err == nil {
+		t.Errorf("a token for another audience was accepted: %+v", tok)
+	}
+}

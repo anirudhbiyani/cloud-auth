@@ -81,10 +81,12 @@ type AWS struct {
 	outbound outboundState
 
 	// The ambient config is resolved once and reused.
-	cfgMu   sync.Mutex
-	cfgDone bool
-	cfg     aws.Config
-	cfgErr  error
+	// loadConfig loads the SDK's default configuration; a field so a test can make it fail.
+	loadConfig func(context.Context) (aws.Config, error)
+	cfgMu      sync.Mutex
+	cfgDone    bool
+	cfg        aws.Config
+	cfgErr     error
 }
 
 type AWSOption func(*AWS)
@@ -105,6 +107,9 @@ func NewAWS(opts ...AWSOption) *AWS {
 		readFile:    os.ReadFile,
 		imds:        newIMDSClient(defaultIMDSEndpoint, nil),
 		stsEndpoint: DefaultSTSEndpoint,
+		loadConfig: func(ctx context.Context) (aws.Config, error) {
+			return awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRetryMaxAttempts(2))
+		},
 	}
 	for _, o := range opts {
 		o(a)
@@ -237,7 +242,7 @@ func (a *AWS) ambientConfig(ctx context.Context) (aws.Config, error) {
 	// Bound the lookup: the chain ends at link-local IMDS, and off-EC2 nothing answers there.
 	loadCtx, cancel := context.WithTimeout(ctx, credentialResolveTimeout)
 	defer cancel()
-	cfg, err := awsconfig.LoadDefaultConfig(loadCtx, awsconfig.WithRetryMaxAttempts(2))
+	cfg, err := a.loadConfig(loadCtx)
 	// The caller's own cancellation is not an answer worth remembering for the life of the process.
 	if ctx.Err() != nil {
 		return cfg, err

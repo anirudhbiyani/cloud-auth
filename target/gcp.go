@@ -73,6 +73,9 @@ func (s mintedSubject) SubjectToken(context.Context, externalaccount.SupplierOpt
 
 // Exchange performs the RFC 8693 token exchange, then optional impersonation, through golang.org/x/oauth2/google/externalaccount.
 func (e *GCPExchanger) Exchange(ctx context.Context, tok *core.SourceToken, target core.Target) (*core.Credentials, error) {
+	if tok == nil {
+		return nil, fmt.Errorf("gcp: a source proof is required")
+	}
 	t, err := bindTarget[core.GCPTarget]("a GCPTarget", tok, target)
 	if err != nil {
 		return nil, err

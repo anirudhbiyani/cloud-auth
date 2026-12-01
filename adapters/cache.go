@@ -32,6 +32,8 @@ type credCache struct {
 	mu       sync.Mutex
 	cached   *core.Credentials
 	inflight chan struct{} // non-nil while a refresh is running
+	// gen counts invalidations: a refresh that started before one must not store what it fetched.
+	gen      uint64
 	lastErr  error
 	errUntil time.Time
 	// skew is the jitter drawn for the current credentials.
@@ -104,15 +106,17 @@ func (c *credCache) Get(ctx context.Context) (*core.Credentials, error) {
 
 	// Take whatever that refresh produced.
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	if creds := c.serveLocked(c.clock.Now()); creds != nil {
+		c.mu.Unlock()
 		return creds, nil
 	}
-	if c.lastErr != nil {
-		return nil, c.lastErr
+	err := c.lastErr
+	c.mu.Unlock()
+	if err != nil {
+		return nil, err
 	}
-	return nil, errNoCredentials
+	// The refresh stored nothing: it was invalidated while running. Wait on the one that replaces it.
+	return c.Get(ctx)
 }
 
 // serveLocked returns a copy of the cached credentials if they are usable, or nil.
@@ -130,12 +134,16 @@ func (c *credCache) Invalidate() {
 	c.cached = nil
 	c.lastErr = nil
 	c.errUntil = time.Time{}
+	// A refresh already running fetched, or is fetching, what is being discarded: disown it, so the next Get starts a new one.
+	c.gen++
+	c.inflight = nil
 }
 
 // startRefreshLocked begins one refresh and returns the channel that closes when it finishes.
 func (c *credCache) startRefreshLocked() chan struct{} {
 	done := make(chan struct{})
 	c.inflight = done
+	gen := c.gen
 
 	go func() {
 		// Detached from any caller's context: a caller that cancels must not abort a refresh the other waiters depend on.
@@ -147,6 +155,8 @@ func (c *credCache) startRefreshLocked() chan struct{} {
 		c.mu.Lock()
 		now := c.clock.Now()
 		switch {
+		case c.gen != gen:
+			// Invalidated while fetching: the result predates the invalidation, and a newer refresh owns the cache.
 		case err != nil:
 			c.storeErrLocked(err, now)
 		// A fetch that succeeds but hands back credentials which are already expired — a nil result, or the zero Expiry that Credentials.Expired treats as unusable — must be an error, not a value.
@@ -158,7 +168,9 @@ func (c *credCache) startRefreshLocked() chan struct{} {
 			c.cached, c.lastErr, c.errUntil = fresh, nil, time.Time{}
 			c.skew = c.drawJitter()
 		}
-		c.inflight = nil
+		if c.inflight == done {
+			c.inflight = nil
+		}
 		c.mu.Unlock()
 
 		close(done)

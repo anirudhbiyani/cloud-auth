@@ -94,9 +94,9 @@ type outboundState struct {
 	// off records that the account has outbound federation disabled, so the AWSProofAuto fallback costs one STS call per process rather than one per mint.
 	off atomic.Bool
 
-	once sync.Once
-	api  webIdentityTokenAPI
-	err  error
+	// mu guards api, which is kept only once it has been built: a failed or cancelled first attempt must not be the answer for the life of the process.
+	mu  sync.Mutex
+	api webIdentityTokenAPI
 }
 
 // mintPrincipalProof mints a proof of the ambient IAM principal for a runtime that has no OIDC token of its own: EC2, ECS, Lambda and EKS Pod Identity.
@@ -187,26 +187,28 @@ func (a *AWS) mintOIDC(ctx context.Context, audience string) (*core.SourceToken,
 	return tok, nil
 }
 
-// webIdentityAPI builds the STS client once.
+// webIdentityAPI builds the STS client on first success and reuses it.
 func (a *AWS) webIdentityAPI(ctx context.Context) (webIdentityTokenAPI, error) {
 	if a.stsAPI != nil {
 		return a.stsAPI, nil
 	}
-	a.outbound.once.Do(func() {
-		if a.creds != nil {
-			// Caller-supplied identity: do not load the ambient chain at all, or a host with no ambient credentials would fail before using the ones it was handed.
-			a.outbound.api = sts.NewFromConfig(aws.Config{Region: cmp.Or(a.region, defaultSigningRegion), Credentials: a.creds})
-			return
-		}
-		cfg, err := a.ambientConfig(ctx)
-		if err != nil {
-			a.outbound.err = fmt.Errorf("aws: loading config: %w", err)
-			return
-		}
-		region := cmp.Or(a.region, cfg.Region, defaultSigningRegion)
-		a.outbound.api = sts.NewFromConfig(cfg, func(o *sts.Options) { o.Region = region })
-	})
-	return a.outbound.api, a.outbound.err
+	a.outbound.mu.Lock()
+	defer a.outbound.mu.Unlock()
+	if a.outbound.api != nil {
+		return a.outbound.api, nil
+	}
+	if a.creds != nil {
+		// Caller-supplied identity: do not load the ambient chain at all, or a host with no ambient credentials would fail before using the ones it was handed.
+		a.outbound.api = sts.NewFromConfig(aws.Config{Region: cmp.Or(a.region, defaultSigningRegion), Credentials: a.creds})
+		return a.outbound.api, nil
+	}
+	cfg, err := a.ambientConfig(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("aws: loading config: %w", err)
+	}
+	region := cmp.Or(a.region, cfg.Region, defaultSigningRegion)
+	a.outbound.api = sts.NewFromConfig(cfg, func(o *sts.Options) { o.Region = region })
+	return a.outbound.api, nil
 }
 
 // isAccessDenied recognises IAM's refusal of sts:GetWebIdentityToken, which STS reports as the AccessDenied error code.

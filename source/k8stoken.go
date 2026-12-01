@@ -136,16 +136,17 @@ func namespaceAndServiceAccount(readFile func(string) ([]byte, error), subject s
 		ns, sa = strings.TrimSpace(string(b)), name
 	}
 	// The subject comes from a JWT read at an env-supplied path and both halves name the API-server resource the request is sent to.
-	if !isDNSLabel(ns) || !isDNSLabel(sa) {
+	if !dnsLabel.MatchString(ns) || len(sa) > 253 || !dnsSubdomain.MatchString(sa) {
 		return "", "", false
 	}
 	return ns, sa, true
 }
 
-// dnsLabel matches a Kubernetes namespace or service-account name.
-var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
-
-func isDNSLabel(s string) bool { return dnsLabel.MatchString(s) }
+// A Kubernetes namespace is a DNS-1123 label. A service-account name is a DNS-1123 subdomain: labels joined by dots, up to 253 characters, so "app.worker" is valid. Neither shape can carry a path separator or an empty segment.
+var (
+	dnsLabel     = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
+	dnsSubdomain = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+)
 
 // In-cluster service-account volume.
 const (

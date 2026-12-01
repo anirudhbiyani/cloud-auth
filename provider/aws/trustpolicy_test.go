@@ -619,3 +619,18 @@ func TestURLDecodeIfNeededLeavesJSONAlone(t *testing.T) {
 		t.Errorf("an encoded document was not decoded: %q, %v", got, err)
 	}
 }
+
+// A role that trusts a second identity provider must not read as trusting only the first.
+func TestTrustPolicyReportsEveryFederatedPrincipal(t *testing.T) {
+	const doc = `{"Statement":[
+	 {"Effect":"Allow","Principal":{"Federated":["arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com","arn:aws:iam::123456789012:oidc-provider/evil.example.com"]},
+	  "Condition":{"StringEquals":{"token.actions.githubusercontent.com:sub":"repo:o/r:ref:refs/heads/main"}}}]}`
+	p := New(WithIAMClient(&policyIAM{doc: doc}))
+	tp, err := p.TrustPolicy(context.Background(), core.MechanismRef{ResourceIDs: map[string]string{"role_name": "r"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(tp.Issuer, "token.actions.githubusercontent.com") || !strings.Contains(tp.Issuer, "evil.example.com") {
+		t.Errorf("Issuer = %q, want both identity providers named", tp.Issuer)
+	}
+}

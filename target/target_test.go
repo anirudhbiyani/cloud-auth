@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -391,5 +392,58 @@ func TestExchangeErrorsAreLengthCapped(t *testing.T) {
 	}
 	if n := len(err.Error()); n > 2000 {
 		t.Errorf("error is %d bytes; an error is a diagnostic, not a transcript", n)
+	}
+}
+
+// Every exchanger is exported, so a nil proof is an error to return, not a panic.
+func TestExchangeRejectsANilProof(t *testing.T) {
+	for _, c := range []core.Cloud{core.AWS, core.GCP, core.Azure, core.Anthropic, core.OpenAI} {
+		ex, err := For(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ex.Exchange(context.Background(), nil, nil); err == nil || !strings.Contains(err.Error(), "source proof is required") {
+			t.Errorf("%s: err = %v, want a refusal naming the missing proof", c, err)
+		}
+	}
+}
+
+// A redirect from the token endpoint is refused, and refused once: every retry would post the proof to the redirecting endpoint again.
+func TestARefusedRedirectIsNotRetried(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		http.Redirect(w, r, "http://127.0.0.1:1/elsewhere", http.StatusFound)
+	}))
+	defer srv.Close()
+	tok := &core.SourceToken{Kind: core.OIDC, Value: "a.b.c", Audience: "aud"}
+	const pool = "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/q"
+
+	for name, exchange := range map[string]func() error{
+		"openai": func() error {
+			_, err := NewOpenAIExchanger(WithOpenAIEndpoint(srv.URL)).Exchange(context.Background(), tok,
+				core.OpenAITarget{IdentityProviderID: "wip_x", ServiceAccountID: "sa_x", TokenAudience: "aud"})
+			return err
+		},
+		"gcp": func() error {
+			gcpTok := *tok
+			gcpTok.Audience = pool
+			_, err := NewGCPExchanger(WithGCPSTSEndpoint(srv.URL)).Exchange(context.Background(), &gcpTok,
+				core.GCPTarget{WorkloadIdentityPool: pool})
+			return err
+		},
+		"aws": func() error {
+			_, err := NewAWSExchanger(WithAWSEndpoint(srv.URL)).Exchange(context.Background(), tok,
+				core.AWSTarget{RoleARN: "arn:aws:iam::123456789012:role/x", TokenAudience: "aud"})
+			return err
+		},
+	} {
+		attempts.Store(0)
+		if err := exchange(); err == nil {
+			t.Errorf("%s: the redirect was followed", name)
+		}
+		if n := attempts.Load(); n != 1 {
+			t.Errorf("%s: %d attempts, want 1", name, n)
+		}
 	}
 }

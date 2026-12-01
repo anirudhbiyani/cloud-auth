@@ -280,6 +280,19 @@ refresh:
 `,
 		},
 		{
+			name: "negative refresh buffer",
+			yaml: `
+version: 1
+targets:
+  - name: t
+    cloud: aws
+    role: r
+    audience: a
+refresh:
+  buffer: -5m
+`,
+		},
+		{
 			name: "malformed yaml",
 			yaml: "version: 1\ntargets: [oops",
 		},

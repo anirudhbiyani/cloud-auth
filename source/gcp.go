@@ -131,5 +131,10 @@ func (g *GCP) Mint(ctx context.Context, audience string) (*core.SourceToken, err
 	if err != nil {
 		return nil, fmt.Errorf("gcp: parsing minted token: %w", err)
 	}
+	// The metadata server was asked for this audience; a token for another one must not be presented as if it were.
+	if !claims.HasAudience(audience) {
+		return nil, fmt.Errorf("gcp: the metadata server returned a token for audience %v, not the requested %q; "+
+			"refusing to present a proof bound to another party", claims.Audiences, audience)
+	}
 	return oidcToken(body, claims, audience), nil
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -234,5 +235,13 @@ func TestSetupRerunKeepsRecordedOwnership(t *testing.T) {
 	}
 	if !got.Owned || got.ResourceIDs["created_issuer"] != "true" {
 		t.Errorf("after the re-run: owned=%v created_issuer=%q, want the first run's ownership kept", got.Owned, got.ResourceIDs["created_issuer"])
+	}
+}
+
+// Map order is random; the provider listing must not be.
+func TestDescribeProvidersIsSorted(t *testing.T) {
+	infos := DescribeProviders()
+	if !slices.IsSortedFunc(infos, func(a, b ProviderInfo) int { return strings.Compare(string(a.Name), string(b.Name)) }) {
+		t.Errorf("providers are not in name order: %v", infos)
 	}
 }

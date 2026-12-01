@@ -335,3 +335,22 @@ func TestOutboundBadEnvFailsClosed(t *testing.T) {
 		t.Errorf("STS called %d times despite the configuration error, want 0", f.calls)
 	}
 }
+
+// A first mint whose context is cancelled while the SDK configuration loads must not be the answer for the life of the process.
+func TestOutboundRecoversAfterACancelledFirstMint(t *testing.T) {
+	a := NewAWS(ec2Env(), WithAWSProof(AWSProofOIDC))
+	a.loadConfig = func(ctx context.Context) (aws.Config, error) {
+		if err := ctx.Err(); err != nil {
+			return aws.Config{}, err
+		}
+		return aws.Config{Region: "us-east-1"}, nil
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := a.webIdentityAPI(cancelled); err == nil {
+		t.Fatal("want the cancelled load to fail")
+	}
+	if api, err := a.webIdentityAPI(context.Background()); err != nil || api == nil {
+		t.Fatalf("the cancellation was cached: %v", err)
+	}
+}

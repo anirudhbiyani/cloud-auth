@@ -259,7 +259,7 @@ func (c *restClient) FindServicePrincipalByAppID(ctx context.Context, appID stri
 		return nil, fmt.Errorf("azure: application id is required")
 	}
 	// Percent-encoded, which Graph requires: it rejects '+' for a space in $filter.
-	endpoint := c.graphPath("servicePrincipals") + "?$filter=" + url.PathEscape("appId eq '"+appID+"'")
+	endpoint := c.graphPath("servicePrincipals") + "?$filter=" + url.PathEscape("appId eq "+odataString(appID))
 	var page struct {
 		Value []*ServicePrincipal `json:"value"`
 	}

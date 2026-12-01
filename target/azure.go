@@ -48,6 +48,9 @@ func NewAzureExchanger(opts ...AzureExchangerOption) *AzureExchanger {
 
 // Exchange performs the Entra client-credentials grant with a client assertion.
 func (e *AzureExchanger) Exchange(ctx context.Context, tok *core.SourceToken, target core.Target) (*core.Credentials, error) {
+	if tok == nil {
+		return nil, fmt.Errorf("azure: a source proof is required")
+	}
 	if tok.Kind != core.OIDC {
 		return nil, fmt.Errorf("%w: Azure Entra accepts only RS256 OIDC JWTs, but the source produced a "+
 			"%s proof. On AWS, enable outbound identity federation for the account "+

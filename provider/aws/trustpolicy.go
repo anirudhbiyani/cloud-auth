@@ -99,15 +99,19 @@ func (p *Provider) TrustPolicy(ctx context.Context, ref core.MechanismRef) (*cor
 	tp := &core.TrustPolicy{Raw: doc}
 	seenAud := map[string]bool{}
 	seenSub := map[string]bool{}
+	var issuers []string
 
 	for _, st := range parsed.Statement {
 		// Only Allow statements grant trust; a Deny doesn't widen it.
 		if st.Effect != "" && !strings.EqualFold(st.Effect, "Allow") {
 			continue
 		}
+		// Every federated principal of every Allow statement is trusted, not just the first.
 		fed := stringOrSlice(st.Principal.Federated)
-		if len(fed) > 0 && tp.Issuer == "" {
-			tp.Issuer = issuerFromFederatedPrincipal(fed[0])
+		for _, principal := range fed {
+			if issuer := issuerFromFederatedPrincipal(principal); !slices.Contains(issuers, issuer) {
+				issuers = append(issuers, issuer)
+			}
 		}
 		// Each statement grants on its own. One that pins no subject admits every subject, whatever a sibling statement pins.
 		pinsSubject := false
@@ -166,6 +170,8 @@ func (p *Provider) TrustPolicy(ctx context.Context, ref core.MechanismRef) (*cor
 		}
 		return strings.Compare(a.Value, b.Value)
 	})
+	// A role that trusts a second identity provider is wider than one issuer, and reporting only the first would let the issuer check pass on it. Naming them all makes that check fail, with every issuer in its evidence.
+	tp.Issuer = strings.Join(issuers, ", ")
 	return tp, nil
 }
 

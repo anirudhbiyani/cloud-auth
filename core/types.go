@@ -3,6 +3,7 @@ package core
 
 import (
 	"encoding/json"
+	"maps"
 	"time"
 )
 
@@ -48,6 +49,12 @@ type MechanismRef struct {
 
 	// Version tracks schema version for migration purposes.
 	Version int `json:"version"`
+}
+
+// clone returns a copy that shares no map with r, so a caller mutating a ref it saved or was handed cannot reach a store's records.
+func (r MechanismRef) clone() MechanismRef {
+	r.ResourceIDs = maps.Clone(r.ResourceIDs)
+	return r
 }
 
 // Outputs contains non-secret outputs from a mechanism setup operation.

@@ -18,6 +18,7 @@ import (
 	"google.golang.org/api/option"
 
 	"github.com/anirudhbiyani/cloud-auth/internal/httpx"
+	"github.com/anirudhbiyani/cloud-auth/internal/redact"
 )
 
 // This file is the concrete client behind provider/gcp's two interfaces: Google's generated IAM client, plus what it leaves to the caller (write pacing, waiting on operations, error classification).
@@ -212,6 +213,9 @@ func result[T any](got any, err error, resource string) (*T, error) {
 	return out, nil
 }
 
+// errorBodyLimit caps how much upstream text an error carries; it is scrubbed of secret-shaped runs first, since an API can echo a request back.
+const errorBodyLimit = 512
+
 // parseAPIError turns a non-2xx body into *apiError, falling back to the status line when the body is not the shape GCP documents.
 func parseAPIError(status int, raw []byte, resource string) error {
 	var envelope struct {
@@ -223,11 +227,11 @@ func parseAPIError(status int, raw []byte, resource string) error {
 	}
 	e := &apiError{StatusCode: status, Resource: resource}
 	if err := json.Unmarshal(raw, &envelope); err == nil && envelope.Error.Message != "" {
-		e.Message = envelope.Error.Message
+		e.Message = redact.Body(envelope.Error.Message, errorBodyLimit)
 		e.Status = envelope.Error.Status
 		return e
 	}
-	e.Message = strings.TrimSpace(string(raw))
+	e.Message = redact.Body(strings.TrimSpace(string(raw)), errorBodyLimit)
 	if e.Message == "" {
 		e.Message = http.StatusText(status)
 	}
@@ -255,7 +259,7 @@ func (c *restClient) await(ctx context.Context, op *iam.Operation, out any) erro
 	for {
 		if op.Done {
 			if op.Error != nil {
-				return &apiError{StatusCode: http.StatusInternalServerError, Message: op.Error.Message}
+				return &apiError{StatusCode: http.StatusInternalServerError, Message: redact.Body(op.Error.Message, errorBodyLimit)}
 			}
 			if out != nil && len(op.Response) > 0 {
 				if err := json.Unmarshal(op.Response, out); err != nil {

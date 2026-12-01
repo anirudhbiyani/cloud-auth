@@ -603,3 +603,20 @@ func TestWorkloadIdentityWritesArePaced(t *testing.T) {
 		}
 	}
 }
+
+// An API can echo a request back; what it says goes into an error scrubbed and bounded.
+func TestAPIErrorMessageIsRedactedAndBounded(t *testing.T) {
+	const jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJyZXBvOm9yZy9yZXBvIn0.c2lnbmF0dXJlLW1hdGVyaWFsLXRoYXQtaXMtc2VjcmV0"
+	for _, raw := range []string{
+		`{"error":{"code":400,"message":"bad assertion ` + jwt + `","status":"INVALID_ARGUMENT"}}`,
+		"<html>" + jwt + strings.Repeat("x ", 4000) + "</html>",
+	} {
+		msg := parseAPIError(400, []byte(raw), "r").Error()
+		if strings.Contains(msg, "c2lnbmF0dXJl") {
+			t.Errorf("the token survived into the error: %.80s", msg)
+		}
+		if len(msg) > 700 {
+			t.Errorf("error is %d bytes", len(msg))
+		}
+	}
+}

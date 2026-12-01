@@ -363,3 +363,43 @@ func TestJitterStaysWithinBounds(t *testing.T) {
 		t.Errorf("withJitter(0) must be deterministic, got %v", d)
 	}
 }
+
+// A refresh that was already fetching when Invalidate was called holds what the caller just declared bad: it must not repopulate the cache, and a caller waiting on it must get the refresh that replaces it.
+func TestInvalidateDisownsAnInflightRefresh(t *testing.T) {
+	clk := core.NewFakeClock(time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC))
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var fetches atomic.Int64
+	c := newCredCache(func(context.Context) (*core.Credentials, error) {
+		n := fetches.Add(1)
+		started <- struct{}{}
+		if n == 1 {
+			<-release
+			return &core.Credentials{Cloud: core.AWS, AccessKeyID: "STALE", Expiry: clk.Now().Add(time.Hour)}, nil
+		}
+		return &core.Credentials{Cloud: core.AWS, AccessKeyID: "FRESH", Expiry: clk.Now().Add(time.Hour)}, nil
+	}, WithClock(clk), withJitter(0))
+
+	got := make(chan *core.Credentials, 1)
+	go func() {
+		creds, err := c.Get(context.Background())
+		if err != nil {
+			t.Error(err)
+		}
+		got <- creds
+	}()
+	<-started // the first fetch is running
+	c.Invalidate()
+	close(release)
+
+	if creds := <-got; creds == nil || creds.Reveal().AccessKeyID != "FRESH" {
+		t.Fatalf("the waiting caller got %+v, want the post-invalidation credentials", creds)
+	}
+	creds, err := c.Get(context.Background())
+	if err != nil || creds.Reveal().AccessKeyID != "FRESH" {
+		t.Errorf("cache holds %+v (%v), want the post-invalidation credentials", creds, err)
+	}
+	if n := fetches.Load(); n != 2 {
+		t.Errorf("fetches = %d, want 2", n)
+	}
+}

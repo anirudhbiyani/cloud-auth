@@ -12,8 +12,11 @@ import (
 // Implements core's trust-policy source so the trust check runs against live GCP state.
 var _ core.TrustPolicySource = (*Provider)(nil)
 
-// celLiteral extracts double-quoted string literals from a CEL attribute condition.
-var celLiteral = regexp.MustCompile(`"([^"]*)"`)
+// celLiteral matches a string literal in a CEL attribute condition. CEL takes either quote, and Google's own examples use single quotes.
+var celLiteral = regexp.MustCompile(`"([^"]*)"|'([^']*)'`)
+
+// celLiteralValue is the text of a celLiteral match, whichever quote it used.
+func celLiteralValue(m []string) string { return m[1] + m[2] }
 
 func subjectsFromAttributeCondition(cond string) []string {
 	if strings.TrimSpace(cond) == "" {
@@ -28,7 +31,7 @@ func subjectsFromAttributeCondition(cond string) []string {
 	subjects := make([]string, 0, len(matches))
 	seen := map[string]bool{}
 	for _, m := range matches {
-		if v := m[1]; v != "" && !seen[v] {
+		if v := celLiteralValue(m); v != "" && !seen[v] {
 			seen[v] = true
 			subjects = append(subjects, v)
 		}
@@ -93,8 +96,8 @@ func firstCELLiteral(cond string) string {
 	if cond == "" {
 		return ""
 	}
-	if m := celLiteral.FindStringSubmatch(cond); len(m) > 1 {
-		return m[1]
+	if m := celLiteral.FindStringSubmatch(cond); m != nil {
+		return celLiteralValue(m)
 	}
 	return ""
 }

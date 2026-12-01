@@ -112,6 +112,10 @@ func testDelete(t *testing.T, newStores storeFactory) {
 	if _, err := b.Get(ctx, "doomed"); err == nil {
 		t.Error("the delete was not visible through a second handle")
 	}
+	// Deleting what is already gone is not a failure, in any store: `delete` removes the record last, and a re-run must get past it.
+	if err := b.Delete(ctx, "doomed"); err != nil {
+		t.Errorf("deleting an absent mechanism: %v", err)
+	}
 }
 
 // Paging must partition the set: every entry exactly once, no repeats, no gaps.

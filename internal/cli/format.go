@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -36,11 +37,15 @@ func bearerTokenJSON(c *core.Credentials) ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// formatEnv renders shell export lines for the credentials.
-func formatEnv(c *core.Credentials) string {
+// formatEnv renders shell export lines for the credentials. The output is meant for eval, and the values come from a remote endpoint, so each one is single-quoted: nothing inside single quotes is interpreted by a POSIX shell. A value with a NUL or a line break is refused, since no credential legitimately has one and a shell variable cannot hold the first.
+func formatEnv(c *core.Credentials) (string, error) {
 	var b strings.Builder
 	for _, kv := range credentialEnv(c) {
-		b.WriteString("export " + kv + "\n")
+		name, value, _ := strings.Cut(kv, "=")
+		if strings.ContainsAny(value, "\x00\r\n") {
+			return "", fmt.Errorf("refusing to print %s for a shell: the value contains a NUL or a line break", name)
+		}
+		b.WriteString("export " + name + "='" + strings.ReplaceAll(value, "'", `'\''`) + "'\n")
 	}
-	return b.String()
+	return b.String(), nil
 }

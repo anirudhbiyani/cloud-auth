@@ -130,3 +130,15 @@ var (
 	_ oauth2.TokenSource     = (*GCPProvider)(nil)
 	_ azcore.TokenCredential = (*AzureProvider)(nil)
 )
+
+// The exchange is bound to one scope; a request for another must be refused, not answered with a token for the wrong service.
+func TestAzureAdapterRefusesAnotherScope(t *testing.T) {
+	base := time.Date(2026, 7, 4, 12, 0, 0, 0, time.UTC)
+	ex := &fakeExchanger{creds: &core.Credentials{Cloud: core.Azure, AccessToken: "entra-tok", Expiry: base.Add(time.Hour)}}
+	p := NewAzure(&fakeSource{}, ex, core.AzureTarget{Scope: "https://storage.azure.com/.default"}, WithClock(core.NewFakeClock(base)))
+
+	_, err := p.GetToken(context.Background(), policy.TokenRequestOptions{Scopes: []string{"https://management.azure.com/.default"}})
+	if err == nil {
+		t.Error("a token for the storage scope was returned for a management request")
+	}
+}

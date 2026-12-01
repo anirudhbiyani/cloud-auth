@@ -3,6 +3,7 @@ package source
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -170,5 +171,23 @@ func TestMintProjectedDerivesTheInClusterClient(t *testing.T) {
 		"sts.amazonaws.com", "token audience %v is not %q")
 	if err == nil || !strings.Contains(err.Error(), `is not "sts.amazonaws.com"`) {
 		t.Errorf("err = %v, want the fail-closed audience error", err)
+	}
+}
+
+// A service-account name is a DNS subdomain, so dots are valid; nothing that could add a path segment is.
+func TestNamespaceAndServiceAccountNames(t *testing.T) {
+	noFile := func(string) ([]byte, error) { return nil, errors.New("no file") }
+	for subject, want := range map[string]bool{
+		"system:serviceaccount:prod:app.worker":                  true,
+		"system:serviceaccount:prod:app":                         true,
+		"system:serviceaccount:prod:app..x":                      false,
+		"system:serviceaccount:prod:.app":                        false,
+		"system:serviceaccount:prod:a/b":                         false,
+		"system:serviceaccount:pr.od:app":                        false,
+		"system:serviceaccount:prod:" + strings.Repeat("a", 254): false,
+	} {
+		if _, _, ok := namespaceAndServiceAccount(noFile, subject); ok != want {
+			t.Errorf("%q: accepted = %t, want %t", subject, ok, want)
+		}
 	}
 }

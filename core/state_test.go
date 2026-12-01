@@ -429,3 +429,66 @@ func TestDetailsOfWalksTheChain(t *testing.T) {
 		}
 	}
 }
+
+// A ref handed to or returned by a store shares no map with the store's own record.
+func TestStoresDoNotAliasResourceIDs(t *testing.T) {
+	file, err := NewFileStateStore(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, store := range map[string]StateStore{"memory": NewMemoryStateStore(), "file": file} {
+		ctx := context.Background()
+		saved := MechanismRef{ID: "m", ResourceIDs: map[string]string{"role": "original"}}
+		if err := store.Save(ctx, saved); err != nil {
+			t.Fatal(err)
+		}
+		saved.ResourceIDs["role"] = "mutated after Save"
+
+		got, err := store.Get(ctx, "m")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.ResourceIDs["role"] != "original" {
+			t.Errorf("%s: Save kept the caller's map: %v", name, got.ResourceIDs)
+		}
+		got.ResourceIDs["role"] = "mutated after Get"
+		listed, err := store.List(ctx, ListFilter{})
+		if err != nil || len(listed) != 1 {
+			t.Fatalf("%s: List = %v, %v", name, listed, err)
+		}
+		if listed[0].ResourceIDs["role"] != "original" {
+			t.Errorf("%s: Get handed out the store's map: %v", name, listed[0].ResourceIDs)
+		}
+		listed[0].ResourceIDs["role"] = "mutated after List"
+		if again, _ := store.Get(ctx, "m"); again.ResourceIDs["role"] != "original" {
+			t.Errorf("%s: List handed out the store's map: %v", name, again.ResourceIDs)
+		}
+	}
+}
+
+// Two paths to one state file, one of them a symlink, must contend on the same lock file.
+func TestLockFollowsASymlinkedStateFile(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real", "state.json")
+	link := filepath.Join(dir, "link.json")
+	direct, err := NewFileStateStore(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := direct.Save(context.Background(), MechanismRef{ID: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	viaLink, err := NewFileStateStore(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := viaLink.Save(context.Background(), MechanismRef{ID: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(link + ".lock"); err == nil {
+		t.Error("a lock file was created beside the symlink, where a process using the real path would not see it")
+	}
+}

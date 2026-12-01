@@ -3,6 +3,7 @@ package gcp
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -143,4 +144,16 @@ func TestGCPTrustPolicyErrors(t *testing.T) {
 
 func TestGCPProviderSatisfiesInterfaces(t *testing.T) {
 	var _ core.TrustPolicySource = (*Provider)(nil)
+}
+
+// CEL takes either quote; Google's own examples use single quotes.
+func TestSubjectsFromSingleQuotedCondition(t *testing.T) {
+	got := subjectsFromAttributeCondition(`assertion.sub == 'repo:o/r:ref:refs/heads/main' || assertion.sub == "repo:o/r2:ref:refs/heads/main"`)
+	want := []string{"repo:o/r:ref:refs/heads/main", "repo:o/r2:ref:refs/heads/main"}
+	if !slices.Equal(got, want) {
+		t.Errorf("subjects = %q, want %q", got, want)
+	}
+	if got := firstCELLiteral(`assertion.sub == 'repo:o/r:ref:refs/heads/main'`); got != want[0] {
+		t.Errorf("firstCELLiteral = %q", got)
+	}
 }

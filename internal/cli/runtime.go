@@ -149,6 +149,9 @@ func cmdDoctor(ctx context.Context, args []string) error {
 		if mErr := sel.Match(rt); mErr != nil {
 			if *format != "json" {
 				fmt.Fprintf(os.Stdout, "\n✗ %v\n", mErr)
+			} else if err := writeDoctorJSON(os.Stdout, preflight{runtime: rt, detectErr: mErr}, nil); err != nil {
+				// json mode owes stdout one document on every path; the refusal goes in runtime.error.
+				return err
 			}
 			return mErr
 		}
@@ -278,7 +281,11 @@ func cmdExchange(ctx context.Context, args []string, defaultFormat string) error
 	}
 
 	if *format == "env" {
-		fmt.Print(formatEnv(creds))
+		out, err := formatEnv(creds)
+		if err != nil {
+			return err
+		}
+		fmt.Print(out)
 		return nil
 	}
 	render := bearerTokenJSON

@@ -239,6 +239,9 @@ func deref[T any](p *T) T {
 	return *p
 }
 
+// odataString quotes s as an OData string literal: a single quote inside one is written twice, so the value cannot close the literal and add to the filter.
+func odataString(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+
 // withPrefix marks an error that is not an API response — a refused argument, a cancelled context — as this package's.
 func withPrefix(err error) error {
 	if err == nil || strings.HasPrefix(err.Error(), "azure: ") {

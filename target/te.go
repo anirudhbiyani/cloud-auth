@@ -82,8 +82,12 @@ func containsErrorCode(body, code string) bool {
 	}
 }
 
-// shouldRetry is go-retryablehttp's default policy (a transport error other than a certificate, scheme, header or redirect-count failure; a 429; any 5xx but 501; never once the context is done) plus the 4xx answers whose body carries a throttle or propagation code, which no status rule can see.
+// shouldRetry is go-retryablehttp's default policy (a transport error other than a refused redirect or a certificate, scheme, header or redirect-count failure; a 429; any 5xx but 501; never once the context is done) plus the 4xx answers whose body carries a throttle or propagation code, which no status rule can see.
 func shouldRetry(ctx context.Context, resp *http.Response, err error) (bool, error) {
+	// A refused redirect is an answer, not a transport failure: re-sending would hand the proof to the same redirecting endpoint again.
+	if errors.Is(err, httpx.ErrRedirect) {
+		return false, nil
+	}
 	retry, checkErr := retryablehttp.DefaultRetryPolicy(ctx, resp, err)
 	if retry || checkErr != nil || err != nil || resp == nil {
 		return retry, checkErr

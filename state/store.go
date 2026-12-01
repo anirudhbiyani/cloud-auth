@@ -167,9 +167,7 @@ func (s *Store) List(ctx context.Context, filter core.ListFilter) ([]core.Mechan
 
 func (s *Store) Delete(ctx context.Context, id string) error {
 	return s.mutate(ctx, func(doc *stateDocument) error {
-		if _, ok := doc.Mechanisms[id]; !ok {
-			return core.ErrNotFound("mechanism", id)
-		}
+		// Deleting what is not there is not an error, as in the file and memory stores: `delete` removes the record after the cloud resources, and must not fail because a previous run got that far.
 		delete(doc.Mechanisms, id)
 		return nil
 	})

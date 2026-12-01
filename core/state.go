@@ -53,7 +53,7 @@ func (s *MemoryStateStore) Save(ctx context.Context, ref MechanismRef) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.state.Mechanisms[ref.ID] = ref
+	s.state.Mechanisms[ref.ID] = ref.clone()
 	return nil
 }
 
@@ -65,6 +65,7 @@ func (s *MemoryStateStore) Get(ctx context.Context, id string) (*MechanismRef, e
 	if !exists {
 		return nil, ErrNotFound("mechanism", id)
 	}
+	ref = ref.clone()
 	return &ref, nil
 }
 
@@ -73,7 +74,7 @@ func (f ListFilter) Apply(mechanisms map[string]MechanismRef) []MechanismRef {
 	refs := []MechanismRef{}
 	for _, ref := range mechanisms {
 		if (f.Type == "" || ref.Type == f.Type) && (f.Provider == "" || ref.Provider == f.Provider) {
-			refs = append(refs, ref)
+			refs = append(refs, ref.clone())
 		}
 	}
 	slices.SortFunc(refs, func(a, b MechanismRef) int { return strings.Compare(a.ID, b.ID) })
@@ -164,10 +165,7 @@ func (s *FileStateStore) save() error {
 	}
 
 	// Write through a symlink, not over it: a state path linked into a synced or shared directory must stay a link.
-	target := s.filePath
-	if resolved, err := filepath.EvalSymlinks(target); err == nil {
-		target = resolved
-	}
+	target := s.resolvedPath()
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("failed to create state directory: %w", err)
@@ -213,6 +211,14 @@ func (s *FileStateStore) save() error {
 	return nil
 }
 
+// resolvedPath is the state file with symlinks followed, or the path as given when it does not resolve (the file does not exist yet).
+func (s *FileStateStore) resolvedPath() string {
+	if resolved, err := filepath.EvalSymlinks(s.filePath); err == nil {
+		return resolved
+	}
+	return s.filePath
+}
+
 // newStateLock is the cross-process lock on the state file's lock sibling, created 0600 on first use.
 func newStateLock(statePath string) *flock.Flock {
 	return flock.New(statePath+".lock", flock.SetFlag(os.O_CREATE|os.O_RDWR), flock.SetPermissions(0600))
@@ -229,7 +235,8 @@ func (s *FileStateStore) update(ctx context.Context, op string, fn func() bool) 
 	}
 	// flock has no implementation off unix and windows; there the store serializes within this process only.
 	if lockingIsReal {
-		lock := newStateLock(s.filePath)
+		// The lock sits beside the file the write lands in, not beside a symlink to it: two processes reaching one state file through different links must contend on one lock.
+		lock := newStateLock(s.resolvedPath())
 		// Polled, not blocking, so ctx can interrupt the wait for another process. 50ms is invisible next to a cloud API call.
 		if _, err := lock.TryLockContext(ctx, 50*time.Millisecond); err != nil {
 			return fmt.Errorf("failed to lock state file: %w", err)
@@ -249,7 +256,7 @@ func (s *FileStateStore) update(ctx context.Context, op string, fn func() bool) 
 
 func (s *FileStateStore) Save(ctx context.Context, ref MechanismRef) error {
 	return s.update(ctx, "save", func() bool {
-		s.state.Mechanisms[ref.ID] = ref
+		s.state.Mechanisms[ref.ID] = ref.clone()
 		return true
 	})
 }
@@ -266,6 +273,7 @@ func (s *FileStateStore) Get(ctx context.Context, id string) (*MechanismRef, err
 	if !exists {
 		return nil, ErrNotFound("mechanism", id)
 	}
+	ref = ref.clone()
 	return &ref, nil
 }
 

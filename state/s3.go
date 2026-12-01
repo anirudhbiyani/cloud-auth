@@ -18,6 +18,9 @@ import (
 
 // S3 as a shared state backend.
 
+// maxStateObject bounds how much of the state object is read.
+const maxStateObject = 16 << 20
+
 // s3API is the subset used here, so the store can be tested against a fake.
 type s3API interface {
 	GetObject(context.Context, *s3.GetObjectInput, ...func(*s3.Options)) (*s3.GetObjectOutput, error)
@@ -77,9 +80,13 @@ func (o *S3Objects) Get(ctx context.Context) ([]byte, string, error) {
 	}
 	defer func() { _ = out.Body.Close() }()
 
-	data, err := io.ReadAll(out.Body)
+	// A state document is a few kilobytes per mechanism; an object far beyond that is not one, and is not read into memory.
+	data, err := io.ReadAll(io.LimitReader(out.Body, maxStateObject+1))
 	if err != nil {
 		return nil, "", fmt.Errorf("reading the object body: %w", err)
+	}
+	if len(data) > maxStateObject {
+		return nil, "", fmt.Errorf("the object is larger than %d MiB, which no state document is", maxStateObject>>20)
 	}
 	return data, aws.ToString(out.ETag), nil
 }

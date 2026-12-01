@@ -2,6 +2,8 @@ package core
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 )
 
@@ -74,5 +76,7 @@ func DescribeProviders() []ProviderInfo {
 		_, info.IsLifecycle = p.(LifecycleProvider)
 		infos = append(infos, info)
 	}
+	// Map order is random; a listing that reorders itself between runs cannot be diffed or scripted against.
+	slices.SortFunc(infos, func(a, b ProviderInfo) int { return strings.Compare(string(a.Name), string(b.Name)) })
 	return infos
 }

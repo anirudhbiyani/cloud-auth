@@ -60,6 +60,13 @@ func (e *AWSExchanger) client() *sts.Client {
 		HTTPClient:   httpx.LimitResponses(e.httpClient, maxResponseBody),
 		Retryer: retry.NewStandard(func(o *retry.StandardOptions) {
 			o.MaxAttempts = max(e.maxRetries, 0) + 1
+			// A refused redirect is an answer, not a transport failure: re-sending would hand the proof to the same redirecting endpoint again.
+			o.Retryables = append([]retry.IsErrorRetryable{retry.IsErrorRetryableFunc(func(err error) aws.Ternary {
+				if errors.Is(err, httpx.ErrRedirect) {
+					return aws.FalseTernary
+				}
+				return aws.UnknownTernary
+			})}, o.Retryables...)
 			o.MaxBackoff = maxBackoff
 			// The SDK decides what is retried; the wait is the schedule every exchanger shares, which honours Retry-After.
 			o.Backoff = retry.BackoffDelayerFunc(func(attempt int, err error) (time.Duration, error) {
@@ -76,6 +83,9 @@ func (e *AWSExchanger) client() *sts.Client {
 
 // Exchange performs sts:AssumeRoleWithWebIdentity.
 func (e *AWSExchanger) Exchange(ctx context.Context, tok *core.SourceToken, target core.Target) (*core.Credentials, error) {
+	if tok == nil {
+		return nil, fmt.Errorf("aws: a source proof is required")
+	}
 	// The concrete type carries only AWS's fields, so a caller cannot hand this exchanger an Azure tenant and have it silently ignored.
 	t, ok := target.(core.AWSTarget)
 	if !ok {

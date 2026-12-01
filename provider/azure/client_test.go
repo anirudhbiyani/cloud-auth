@@ -607,3 +607,10 @@ func TestGraphShouldRetry(t *testing.T) {
 		t.Error("a request that got no response was retried")
 	}
 }
+
+// A quote in an id must not close the OData literal and extend the filter.
+func TestODataStringEscapesQuotes(t *testing.T) {
+	if got := odataString("x' or '1' eq '1"); got != "'x'' or ''1'' eq ''1'" {
+		t.Errorf("odataString = %s", got)
+	}
+}

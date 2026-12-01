@@ -113,7 +113,7 @@ func (c *Config) Validate() error {
 		}
 	}
 	if c.Refresh.Buffer != "" {
-		if _, err := time.ParseDuration(c.Refresh.Buffer); err != nil {
+		if _, err := c.RefreshBuffer(); err != nil {
 			return fmt.Errorf("config: refresh.buffer %q: %w", c.Refresh.Buffer, err)
 		}
 	}
@@ -134,7 +134,12 @@ func (c *Config) RefreshBuffer() (time.Duration, error) {
 	if c.Refresh.Buffer == "" {
 		return 5 * time.Minute, nil
 	}
-	return time.ParseDuration(c.Refresh.Buffer)
+	d, err := time.ParseDuration(c.Refresh.Buffer)
+	if err == nil && d < 0 {
+		// A negative buffer would silently turn proactive refresh off.
+		err = errors.New("must not be negative")
+	}
+	return d, err
 }
 
 // Target resolves a named target into a core.Target.

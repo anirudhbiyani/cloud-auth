@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -222,5 +223,33 @@ func TestDiagnoseToleratesAnUnsetTarget(t *testing.T) {
 	writeDiagnoses(&buf, p, ds) // must not panic
 	if buf.Len() == 0 {
 		t.Error("writeDiagnoses produced nothing")
+	}
+}
+
+// json mode owes stdout one document on every path, including a runtime the config forbids.
+func TestDoctorJSONReportsASourceRestrictionViolation(t *testing.T) {
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://example.invalid/token")
+	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "request-token")
+	path := filepath.Join(t.TempDir(), "cloud-auth.yaml")
+	body := "version: 1\nsource:\n  detect: aws\ntargets:\n" +
+		"  - name: t\n    cloud: aws\n    role: arn:aws:iam::123456789012:role/r\n    audience: a\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := captureStdout(t, func() error {
+		return cmdDoctor(t.Context(), []string{"--format", "json", "--config", path, "--target", "t"})
+	})
+	if err == nil {
+		t.Fatal("want the restriction violation as an error")
+	}
+	var report struct {
+		Runtime struct{ Error string } `json:"runtime"`
+	}
+	if jerr := json.Unmarshal([]byte(out), &report); jerr != nil {
+		t.Fatalf("stdout is not one JSON document (%v): %q", jerr, out)
+	}
+	if report.Runtime.Error == "" {
+		t.Errorf("the report does not carry the refusal: %s", out)
 	}
 }
