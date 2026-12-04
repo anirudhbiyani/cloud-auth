@@ -113,7 +113,7 @@ if [[ -n "$(g "$GCP2" test_bucket)" ]]; then
     then .probe="gcs-get-object" | .target.bucket=$b else . end)' <<<"$cases")"
 fi
 
-# 9/10. Anthropic and OpenAI: neither has a tofu provider, so the trust is set up by hand (docs/testing/test-plan.md)
+# 9/10. Anthropic and OpenAI: neither has a tofu provider, so the trust is set up by hand (docs/runtime/ai-platforms.md)
 # and described in a hand-written state/anthropic.json / state/openai.json:
 #   {"source_runtime":"gcp-gke","audience":"...","federation_rule_id":"fdrl_...","organization_id":"...","service_account_id":"svac_...","workspace_id":"wrkspc_..."}
 #   {"source_runtime":"gcp-gke","audience":"https://api.openai.com/v1","identity_provider_id":"...","service_account_id":"..."}

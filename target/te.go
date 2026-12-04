@@ -188,6 +188,20 @@ func checkAudienceBinding(tok *core.SourceToken, want string) error {
 		"target's audience", tok.Audience, want)
 }
 
+// requireOIDC refuses a missing proof, and any proof that is not a signed JWT, for a target that verifies one against the issuer's JWKS. accepts says what the target takes and alternative names the OIDC-native sources to fall back on.
+func requireOIDC(cloud, accepts, alternative string, tok *core.SourceToken) error {
+	if tok == nil {
+		return fmt.Errorf("%s: a source proof is required", cloud)
+	}
+	if tok.Kind != core.OIDC {
+		return fmt.Errorf("%w: %s, but the source produced a %s proof. On AWS, enable outbound identity "+
+			"federation for the account (iam:EnableOutboundWebIdentityFederation) so EC2, ECS and Lambda "+
+			"can mint a real OIDC token via sts:GetWebIdentityToken; failing that, use an OIDC-native "+
+			"source such as %s", core.ErrNoFirstClassPath, accepts, tok.Kind, alternative)
+	}
+	return nil
+}
+
 // categorize maps an exchange failure onto the shared taxonomy, so a caller of broker.Exchange can branch on core.CategoryOf(err) instead of matching on message text.
 func categorize(raw error, classified error) error {
 	if classified == nil {

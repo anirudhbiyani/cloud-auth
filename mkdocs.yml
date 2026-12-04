@@ -8,7 +8,6 @@ copyright: Apache-2.0 · Anirudh Biyani
 
 docs_dir: docs
 exclude_docs: |
-  internal/**
   _hooks/**
 
 hooks:
@@ -109,10 +108,8 @@ nav:
           - provider/anthropic: sdk/reference/provider-anthropic.md
   - Testing:
       - Integration harness: testing/harness.md
-      - Test plan, open items: testing/test-plan.md
   - Design:
       - Architecture: design/architecture.md
-      - Baseline: design/baseline.md
       - Decisions: design/decisions.md
   - Contributing: contributing.md
   - Changelog: changelog.md

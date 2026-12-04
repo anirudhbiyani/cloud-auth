@@ -55,15 +55,8 @@ func NewOpenAIExchanger(opts ...OpenAIOption) *OpenAIExchanger {
 
 // Exchange performs the RFC 8693 token exchange against OpenAI.
 func (e *OpenAIExchanger) Exchange(ctx context.Context, tok *core.SourceToken, target core.Target) (*core.Credentials, error) {
-	if tok == nil {
-		return nil, fmt.Errorf("openai: a source proof is required")
-	}
-	if tok.Kind != core.OIDC {
-		return nil, fmt.Errorf("%w: OpenAI verifies a signed JWT against the registered provider's "+
-			"JWKS, but the source produced a %s proof. On AWS, enable outbound identity federation "+
-			"(iam:EnableOutboundWebIdentityFederation) so EC2, ECS and Lambda can mint a real OIDC "+
-			"token; failing that, use an OIDC-native source such as EKS IRSA or GitHub Actions",
-			core.ErrNoFirstClassPath, tok.Kind)
+	if err := requireOIDC("openai", "OpenAI verifies a signed JWT against the registered provider's JWKS", "EKS IRSA or GitHub Actions", tok); err != nil {
+		return nil, err
 	}
 	t, err := bindTarget[core.OpenAITarget]("an OpenAITarget", tok, target)
 	if err != nil {

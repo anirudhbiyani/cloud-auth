@@ -50,7 +50,7 @@ jobs:
       # Lint. Pinned rather than 'latest', so a lint failure is attributable to a
       # change in this repository and not to a linter release that landed
       # overnight — and it no longer carries continue-on-error, which made the
-      # whole step advisory. It passes clean today; see docs/BASELINE.md.
+      # whole step advisory. It passes clean today.
       - name: golangci-lint
         if: matrix.os == 'ubuntu-latest'
         uses: golangci/golangci-lint-action@v9
@@ -118,7 +118,7 @@ jobs:
           go build -tags grpcnotrace -trimpath -ldflags='-s -w' -o /tmp/cloud-auth .
           size=$(stat -c%s /tmp/cloud-auth)
           echo "binary size: $size bytes"
-          test "$size" -lt 60000000
+          test "$size" -lt 40000000
 
       # Security
       #
