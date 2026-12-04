@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/anirudhbiyani/cloud-auth v0.0.0
-	github.com/aws/aws-sdk-go-v2 v1.48.1
+	github.com/aws/aws-sdk-go-v2 v1.49.0
 )
 
 require (
