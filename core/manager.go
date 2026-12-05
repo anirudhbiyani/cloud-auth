@@ -124,7 +124,7 @@ func summarize(checks []ValidationCheck) ValidationSummary {
 
 // Delete removes a mechanism and its state record.
 func (m *DefaultManager) Delete(ctx context.Context, ref MechanismRef, opts DeleteOptions) error {
-	if opts.OwnedOnly || (!opts.Force && !opts.OwnedOnly) {
+	if opts.OwnedOnly || !opts.Force {
 		storedRef, err := m.stateStore.Get(ctx, ref.ID)
 		if err != nil {
 			if IsCategory(err, ErrCategoryNotFound) {

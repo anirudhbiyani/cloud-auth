@@ -135,6 +135,40 @@ func TestTokenRequestMintPostsTokenRequest(t *testing.T) {
 	}
 }
 
+// A throttled TokenRequest is retried once, after the wait the API server asks for; a second 429 is the answer.
+func TestTokenRequestRetriesOneThrottle(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		throttles int32
+		wantToken string
+		wantCalls int32
+	}{
+		{"throttled once", 1, "minted-jwt", 2},
+		{"throttled twice", 2, "", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := fakeAPIServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) <= tc.throttles {
+					w.Header().Set("Retry-After", "0")
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(tokenRequestJSON("minted-jwt")))
+			})
+			c := testTokenRequestClient(t, srv, "t", "ns", "sa", certPEM(srv.Certificate()))
+			tok, err := c.Mint(context.Background(), "aud")
+			if tok != tc.wantToken || (tc.wantToken == "") != (err != nil) {
+				t.Errorf("Mint = %q, %v; want token %q", tok, err, tc.wantToken)
+			}
+			if n := calls.Load(); n != tc.wantCalls {
+				t.Errorf("the API server was called %d time(s), want %d", n, tc.wantCalls)
+			}
+		})
+	}
+}
+
 func TestTokenRequestMintErrorsOnNon2xx(t *testing.T) {
 	for name, respond := range map[string]http.HandlerFunc{
 		"plain body": func(w http.ResponseWriter, r *http.Request) {

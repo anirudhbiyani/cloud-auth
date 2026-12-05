@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -193,35 +194,31 @@ func (c *tokenRequestClient) Mint(ctx context.Context, audience string) (string,
 	// namespaceAndServiceAccount already refused anything but DNS names; PathEscape keeps each a single path segment regardless, since both derive from a JWT nobody verified.
 	endpoint := c.base + "/api/v1/namespaces/" + url.PathEscape(c.namespace) +
 		"/serviceaccounts/" + url.PathEscape(c.serviceAcct) + "/token"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return "", fmt.Errorf("k8stoken: building TokenRequest: %w", err)
+	status, raw, retryAfter, err := c.post(ctx, endpoint, body)
+	if err == nil && status == http.StatusTooManyRequests {
+		// A throttled request is retried once, after the wait the API server asks for; tokenRequestTimeout still bounds the whole Mint.
+		wait := time.Second
+		if n, perr := strconv.Atoi(retryAfter); perr == nil && n >= 0 {
+			wait = time.Duration(n) * time.Second
+		}
+		if err = httpx.Sleep(ctx, wait); err == nil {
+			status, raw, _, err = c.post(ctx, endpoint, body)
+		}
 	}
-	req.Header.Set("Authorization", "Bearer "+c.bearer)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		// net/http's error carries the URL, which is the API server address and two validated names: nothing secret.
-		return "", fmt.Errorf("k8stoken: calling TokenRequest API: %w", err)
+		return "", err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, tokenRequestMaxBody))
-	if err != nil {
-		return "", fmt.Errorf("k8stoken: reading TokenRequest response: %w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+	if status < 200 || status > 299 {
 		reason := redact.Body(string(raw), 512)
-		if resp.StatusCode == http.StatusForbidden {
+		if status == http.StatusForbidden {
 			// Nothing grants a service account the right to request tokens for itself by default.
 			return "", fmt.Errorf("k8stoken: TokenRequest returned status %d: %s. The pod's service account needs RBAC "+
 				"permission to create serviceaccounts/token for itself (a Role with verb create on resource "+
 				"serviceaccounts/token, resourceNames [%s], bound to it in namespace %s); or mount a projected "+
 				"serviceAccountToken volume that already carries this audience",
-				resp.StatusCode, reason, c.serviceAcct, c.namespace)
+				status, reason, c.serviceAcct, c.namespace)
 		}
-		return "", fmt.Errorf("k8stoken: TokenRequest returned status %d: %s", resp.StatusCode, reason)
+		return "", fmt.Errorf("k8stoken: TokenRequest returned status %d: %s", status, reason)
 	}
 	var out struct {
 		Status struct {
@@ -236,4 +233,27 @@ func (c *tokenRequestClient) Mint(ctx context.Context, audience string) (string,
 		return "", fmt.Errorf("k8stoken: TokenRequest response contained no token")
 	}
 	return out.Status.Token, nil
+}
+
+// post sends one TokenRequest and returns the status, the capped body and the Retry-After header.
+func (c *tokenRequestClient) post(ctx context.Context, endpoint string, body []byte) (status int, raw []byte, retryAfter string, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, "", fmt.Errorf("k8stoken: building TokenRequest: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.bearer)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		// net/http's error carries the URL, which is the API server address and two validated names: nothing secret.
+		return 0, nil, "", fmt.Errorf("k8stoken: calling TokenRequest API: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err = io.ReadAll(io.LimitReader(resp.Body, tokenRequestMaxBody))
+	if err != nil {
+		return 0, nil, "", fmt.Errorf("k8stoken: reading TokenRequest response: %w", err)
+	}
+	return resp.StatusCode, raw, resp.Header.Get("Retry-After"), nil
 }

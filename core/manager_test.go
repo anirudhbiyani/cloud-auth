@@ -239,8 +239,27 @@ func TestSetupRerunKeepsRecordedOwnership(t *testing.T) {
 }
 
 // Map order is random; the provider listing must not be.
+// namedProvider is a provider that is nothing but its name.
+type namedProvider Cloud
+
+func (n namedProvider) Name() Cloud                { return Cloud(n) }
+func (n namedProvider) Capabilities() []Capability { return nil }
+
 func TestDescribeProvidersIsSorted(t *testing.T) {
+	// The core package registers no providers of its own, so an empty listing would pass as sorted: register several.
+	saved := DefaultRegistry
+	t.Cleanup(func() { DefaultRegistry = saved })
+	DefaultRegistry = NewRegistry()
+	names := []Cloud{"gcp", "azure", "openai", "aws", "anthropic", "zeta", "beta"}
+	for _, n := range names {
+		if err := DefaultRegistry.Register(namedProvider(n)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	infos := DescribeProviders()
+	if len(infos) != len(names) {
+		t.Fatalf("listed %d providers, want %d", len(infos), len(names))
+	}
 	if !slices.IsSortedFunc(infos, func(a, b ProviderInfo) int { return strings.Compare(string(a.Name), string(b.Name)) }) {
 		t.Errorf("providers are not in name order: %v", infos)
 	}
