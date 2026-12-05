@@ -32,8 +32,8 @@ func NewMetadataClient(timeout time.Duration) *http.Client {
 	}
 }
 
-// LimitResponseBody wraps rt so no response body yields more than max bytes: a client library that reads a body to EOF cannot be made to buffer an unbounded one. A longer body is cut short, which its decoder reports.
-func LimitResponseBody(rt http.RoundTripper, max int64) http.RoundTripper {
+// limitResponseBody wraps rt so no response body yields more than max bytes: a client library that reads a body to EOF cannot be made to buffer an unbounded one. A longer body is cut short, which its decoder reports.
+func limitResponseBody(rt http.RoundTripper, max int64) http.RoundTripper {
 	return limitedBody{rt, max}
 }
 
@@ -72,6 +72,6 @@ func LimitResponses(c *http.Client, n int64) *http.Client {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	limited.Transport = LimitResponseBody(base, n)
+	limited.Transport = limitResponseBody(base, n)
 	return &limited
 }

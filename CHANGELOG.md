@@ -12,6 +12,7 @@ While the major version is 0, the Go API may change in a minor release. Full det
 - **Security:** `exchange --format env` single-quotes every value, so a token cannot inject shell when the output is `eval`'d; a refused redirect from a token endpoint is no longer retried, which re-sent the proof; the GCP source refuses a metadata token minted for another audience; GCP control-plane errors are redacted and bounded.
 - **Fixed:** exchangers return an error for a nil proof instead of panicking; `Invalidate` discards a refresh already in flight; a cancelled first mint no longer disables the AWS OIDC proof for the life of the process; state stores no longer share `ResourceIDs` maps with callers, and the file store locks beside a symlinked state file's target; service-account names with dots are accepted; AWS `validate` reports every federated principal and GCP `validate` reads single-quoted CEL; deleting a mechanism already absent from S3 state succeeds; `doctor --format json` emits its document on a source-restriction violation; `adapters.AzureProvider` refuses a scope other than its own; a negative `refresh.buffer` is rejected; `providers` lists in name order.
 - **Breaking:** removed the Vault provider, the `audit` command and `doctor --explain`, and a large part of the unused exported Go API in `core` and the providers.
+- **Breaking:** removed `source.GitHub.Name`, which nothing called and no interface required.
 
 ## [0.1.0] - 2026-08-29
 
