@@ -180,7 +180,7 @@ func TestTokenRequestMintErrorsOnEmptyToken(t *testing.T) {
 	}
 }
 
-// The pod's bearer token is attached by client-go's transport, below the redirect logic, so a followed redirect would carry it to whatever host the answer names.
+// The pod's bearer token is attached to the request, so a followed redirect would carry it to whatever host the answer names.
 func TestTokenRequestRefusesRedirects(t *testing.T) {
 	var elsewhereHits atomic.Int32
 	elsewhere := fakeAPIServer(t, func(w http.ResponseWriter, r *http.Request) {

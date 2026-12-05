@@ -48,15 +48,8 @@ func NewAzureExchanger(opts ...AzureExchangerOption) *AzureExchanger {
 
 // Exchange performs the Entra client-credentials grant with a client assertion.
 func (e *AzureExchanger) Exchange(ctx context.Context, tok *core.SourceToken, target core.Target) (*core.Credentials, error) {
-	if tok == nil {
-		return nil, fmt.Errorf("azure: a source proof is required")
-	}
-	if tok.Kind != core.OIDC {
-		return nil, fmt.Errorf("%w: Azure Entra accepts only RS256 OIDC JWTs, but the source produced a "+
-			"%s proof. On AWS, enable outbound identity federation for the account "+
-			"(iam:EnableOutboundWebIdentityFederation) so EC2, ECS and Lambda can mint a real OIDC "+
-			"token via sts:GetWebIdentityToken; failing that, use an OIDC-native source such as EKS "+
-			"IRSA, or a self-hosted OIDC broker", core.ErrNoFirstClassPath, tok.Kind)
+	if err := requireOIDC("azure", "Azure Entra accepts only RS256 OIDC JWTs", "EKS IRSA, or a self-hosted OIDC broker", tok); err != nil {
+		return nil, err
 	}
 	// The default Azure audience, api://AzureADTokenExchange, is not bound to a tenant: any tenant holding a federated credential for this issuer and subject will accept the same assertion.
 	t, err := bindTarget[core.AzureTarget]("an AzureTarget", tok, target)

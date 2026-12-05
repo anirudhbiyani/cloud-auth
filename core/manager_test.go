@@ -245,3 +245,23 @@ func TestDescribeProvidersIsSorted(t *testing.T) {
 		t.Errorf("providers are not in name order: %v", infos)
 	}
 }
+
+// The package-level Delete defaults to OwnedOnly: a mechanism cloud-auth has no record of is refused, not handed to the provider.
+func TestPackageDeleteRefusesWhatItDoesNotOwn(t *testing.T) {
+	err := Delete(context.Background(), MechanismRef{ID: "not-recorded", Provider: AWS})
+	if !IsCategory(err, ErrCategoryPermission) {
+		t.Fatalf("Delete of an unrecorded mechanism: err = %v, want a permission error", err)
+	}
+}
+
+// List is the SDK's documented way to read what the manager's state store holds.
+func TestManagerListReadsTheStateStore(t *testing.T) {
+	store := NewMemoryStateStore()
+	if err := store.Save(context.Background(), MechanismRef{ID: "a", Provider: AWS}); err != nil {
+		t.Fatal(err)
+	}
+	refs, err := NewManager(WithStateStore(store)).List(context.Background(), ListFilter{Provider: AWS})
+	if err != nil || len(refs) != 1 || refs[0].ID != "a" {
+		t.Fatalf("List = %v, %v; want the one saved AWS mechanism", refs, err)
+	}
+}

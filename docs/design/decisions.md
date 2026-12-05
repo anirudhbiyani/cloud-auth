@@ -105,4 +105,11 @@ or 41 MB with the tag below, and eight fewer modules.
 
 The `grpcnotrace` build tag is gRPC's own switch for dropping the `x/net/trace`
 import. The install instructions use it, and CI tests with it and fails if the
-stripped binary passes 60 MB, so a dependency that undoes this is noticed.
+stripped binary passes 40 MB, so a dependency that undoes this is noticed.
+
+The Kubernetes TokenRequest call in `source/k8stoken.go` follows the same
+reasoning. It is one POST to the API server, and making it through client-go
+linked every Kubernetes API type: about 24 MB of an unstripped 62 MB binary and
+39 modules. It is made with `net/http` instead, with the cluster CA as the only
+trust root, TLS 1.2 or later, no proxy, no redirects and a capped response
+body, each covered by a test in `source/tokenrequest_test.go`.

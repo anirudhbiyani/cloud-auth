@@ -41,8 +41,8 @@ func String(in string) string {
 	return out
 }
 
-// Truncate caps a string at max bytes, marking that it was cut.
-func Truncate(in string, max int) string {
+// truncate caps a string at max bytes, marking that it was cut.
+func truncate(in string, max int) string {
 	if max <= 0 || len(in) <= max {
 		return in
 	}
@@ -50,7 +50,7 @@ func Truncate(in string, max int) string {
 }
 
 // Body prepares an upstream response body for inclusion in an error: pattern redaction, then a length cap.
-func Body(in string, max int) string { return Truncate(String(in), max) }
+func Body(in string, max int) string { return truncate(String(in), max) }
 
 // Scrubber applies the literal pass as well, for callers that hold the secrets and can register them.
 type Scrubber struct {

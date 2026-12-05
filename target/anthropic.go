@@ -52,15 +52,8 @@ func NewAnthropicExchanger(opts ...AnthropicOption) *AnthropicExchanger {
 
 // Exchange performs the jwt-bearer grant against the Claude Platform.
 func (e *AnthropicExchanger) Exchange(ctx context.Context, tok *core.SourceToken, target core.Target) (*core.Credentials, error) {
-	if tok == nil {
-		return nil, fmt.Errorf("anthropic: a source proof is required")
-	}
-	if tok.Kind != core.OIDC {
-		return nil, fmt.Errorf("%w: the Claude Platform verifies a signed JWT against an issuer's "+
-			"JWKS, but the source produced a %s proof. On AWS, enable outbound identity federation "+
-			"for the account (iam:EnableOutboundWebIdentityFederation) so EC2, ECS and Lambda can "+
-			"mint a real OIDC token via sts:GetWebIdentityToken; failing that, use an OIDC-native "+
-			"source such as EKS IRSA or GitHub Actions", core.ErrNoFirstClassPath, tok.Kind)
+	if err := requireOIDC("anthropic", "the Claude Platform verifies a signed JWT against an issuer's JWKS", "EKS IRSA or GitHub Actions", tok); err != nil {
+		return nil, err
 	}
 	// The proof must be pinned to the audience this target names, checked before it leaves the process.
 	t, err := bindTarget[core.AnthropicTarget]("an AnthropicTarget", tok, target)

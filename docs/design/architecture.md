@@ -34,7 +34,7 @@ cloud-auth/
 ├── config/                    # Runtime: declarative federation config + JSON Schema
 ├── internal/                  # cli, jwt, audit, httpx, redact, exchange, providerkit, apidoc
 ├── test/                      # Architecture + live control-plane tests; test/harness is its own Go module (OpenTofu harness, verifier)
-├── docs/                      # MkDocs site; design/ holds baseline + decisions; internal/ is planning history
+├── docs/                      # MkDocs site; design/ holds architecture + decisions
 └── examples/                  # Example spec files
 ```
 

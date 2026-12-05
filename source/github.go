@@ -55,8 +55,6 @@ func NewGitHub(opts ...GitHubOption) *GitHub {
 	return g
 }
 
-func (g *GitHub) Name() string { return "github-actions" }
-
 // Detect reports whether this process is a GitHub Actions job that may request an OIDC token.
 func (g *GitHub) Detect(_ context.Context) (*core.Runtime, error) {
 	requestURL := strings.TrimSpace(g.getenv(requestURLEnv))

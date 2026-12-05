@@ -128,8 +128,8 @@ func TestTruncate(t *testing.T) {
 		{"negative means no cap", "anything at all", -1, "anything at all"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Truncate(tc.in, tc.max); got != tc.want {
-				t.Errorf("Truncate(%q, %d) = %q, want %q", tc.in, tc.max, got, tc.want)
+			if got := truncate(tc.in, tc.max); got != tc.want {
+				t.Errorf("truncate(%q, %d) = %q, want %q", tc.in, tc.max, got, tc.want)
 			}
 		})
 	}
