@@ -177,10 +177,14 @@ func TestProviderIAMPrefersInjectedClient(t *testing.T) {
 }
 
 func TestProviderIAMBuildsLazilyWhenAbsent(t *testing.T) {
+	// Dummy static keys resolve without a network call, so this runs on machines with no AWS login; a developer's AWS_PROFILE must not get in the way.
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_PROFILE", "")
 	p := New() // how init() registers it: no client
 	got, err := p.iam(context.Background())
 	if err != nil {
-		t.Skipf("no ambient AWS config in this environment: %v", err)
+		t.Fatalf("iam(): %v", err)
 	}
 	if got == nil {
 		t.Fatal("iam() returned a nil client with no error")
